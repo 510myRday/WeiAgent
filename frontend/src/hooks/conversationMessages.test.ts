@@ -1,6 +1,8 @@
 import {
   appendReasoningDeltaToAssistant,
   appendTextDeltaToAssistant,
+  collectPlanModeAnswers,
+  findPendingPlanInteraction,
   mergeAssistantEvent,
   upsertToolOnMessages,
   toUiMessageItems,
@@ -166,5 +168,76 @@ test('does not attach a post-compaction tool call to the separator', () => {
   expect(items[1].role === 'assistant' && items[1].blocks?.[0]).toMatchObject({
     type: 'tool',
     tool: { call_id: 'call-after-compaction' },
+  });
+});
+
+const planQuestions = {
+  status: 'questions',
+  questions: [{
+    id: 'route',
+    question: '走哪条？',
+    allow_custom: true,
+    selection_mode: 'single',
+    options: [{ id: 'clip', title: '剪贴板', description: '手动粘贴' }],
+  }],
+};
+
+function planInteraction(callId: string): UiMessage {
+  return assistant({
+    id: `assistant-${callId}`,
+    blocks: [{
+      type: 'tool',
+      tool: {
+        call_id: callId,
+        name: 'plan_mode_interaction',
+        arguments: planQuestions,
+        status: 'completed',
+        result: {
+          runtime: 'builtin_plan_mode',
+          structured_content: planQuestions,
+        },
+      },
+    }],
+  });
+}
+
+function userMessage(content: string): UiMessage {
+  return assistant({
+    id: `user-${content}`,
+    role: 'user',
+    content,
+    blocks: undefined,
+  });
+}
+
+test('treats the newest plan interaction as pending when no user message follows', () => {
+  expect(findPendingPlanInteraction([planInteraction('call-2')])).toEqual(planQuestions);
+});
+
+test('ignores answered plan interactions when a newer one is pending', () => {
+  const messages = [
+    planInteraction('call-1'),
+    userMessage('计划问题回答：\n- route: clip'),
+    planInteraction('call-2'),
+  ];
+  expect(findPendingPlanInteraction(messages)).toEqual(planQuestions);
+});
+
+test('does not resurrect an answered plan interaction after reload', () => {
+  const messages = [
+    planInteraction('call-1'),
+    userMessage('计划问题回答：\n- route: clip'),
+  ];
+  expect(findPendingPlanInteraction(messages)).toBeNull();
+});
+
+test('maps plan answers to their own interaction call id', () => {
+  const messages = [
+    planInteraction('call-1'),
+    userMessage('计划问题回答：\n- route: clip'),
+    planInteraction('call-2'),
+  ];
+  expect(collectPlanModeAnswers(messages)).toEqual({
+    'call-1': '计划问题回答：\n- route: clip',
   });
 });

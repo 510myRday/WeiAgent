@@ -45,7 +45,7 @@ import { compareNames, sortByName } from '../../utils/sort';
 import { createChatDateFormatters, formatChatDateTime, formatChatTimelineTime } from './chatDateFormat';
 import { sortAgentsByRecentConversation } from '../../utils/agentSorting';
 import { HtmlPreviewProvider } from './HtmlPreviewProvider';
-import { listTools } from '../../hooks/conversationMessages';
+import { collectPlanModeAnswers, findPendingPlanInteraction } from '../../hooks/conversationMessages';
 
 interface ChatPanelProps {
   agents: Agent[];
@@ -202,8 +202,6 @@ export function ChatPanel({
   );
   const [generationMode, setGenerationMode] = useState<GenerationMode>('chat');
   const [planMode, setPlanMode] = useState(false);
-  const [planModeInteractionDismissed, setPlanModeInteractionDismissed] = useState(false);
-  const [planModeSubmittedAnswer, setPlanModeSubmittedAnswer] = useState('');
   const [modelTargetAgentId, setModelTargetAgentId] = useState('');
   const [selectedModelValue, setSelectedModelValue] = useState('');
   const [isModelSavePending, setIsModelSavePending] = useState(false);
@@ -353,12 +351,10 @@ export function ChatPanel({
       window.sessionStorage.removeItem(newConversationKey);
     }
     setPlanMode(stored);
-    setPlanModeInteractionDismissed(
-      window.sessionStorage.getItem(`${conversationKey}:interaction-dismissed`) === '1',
-    );
-    setPlanModeSubmittedAnswer(
-      window.sessionStorage.getItem(`${conversationKey}:submitted-answer`) ?? '',
-    );
+    // Old builds stored interaction state globally per conversation. Pending
+    // answers are now derived from the message order, so these are obsolete.
+    window.sessionStorage.removeItem(`${conversationKey}:interaction-dismissed`);
+    window.sessionStorage.removeItem(`${conversationKey}:submitted-answer`);
   }, [activeConversationId, planModeStorageKey]);
   useEffect(() => {
     if (effectiveGenerationMode === 'image') setPlanMode(false);
@@ -399,23 +395,14 @@ export function ChatPanel({
     ? t('chat.imagePromptLabel')
     : t('chat.messageLabel');
   const visibleMessages = activeAgent ? messages : EMPTY_MESSAGES;
-  const persistedPlanInteraction = useMemo(() => {
-    if (planModeInteractionDismissed) return null;
-    for (let index = visibleMessages.length - 1; index >= 0; index -= 1) {
-      const message = visibleMessages[index];
-      if (message.role !== 'assistant') continue;
-      const tool = listTools(message).find((item) => item.name === 'plan_mode_interaction');
-      const structured = tool?.result?.structured_content;
-      if (structured) return structured;
-    }
-    return null;
-  }, [planModeInteractionDismissed, visibleMessages]);
-  useEffect(() => {
-    if (planModeInteraction) {
-      setPlanModeInteractionDismissed(false);
-      window.sessionStorage.removeItem(`${planModeStorageKey(activeConversationId)}:interaction-dismissed`);
-    }
-  }, [activeConversationId, planModeInteraction, planModeStorageKey]);
+  const persistedPlanInteraction = useMemo(
+    () => findPendingPlanInteraction(visibleMessages),
+    [visibleMessages],
+  );
+  const planModeAnswersByCallId = useMemo(
+    () => collectPlanModeAnswers(visibleMessages),
+    [visibleMessages],
+  );
   useEffect(() => {
     const storedMode = activeConversationId
       && window.sessionStorage.getItem(planModeStorageKey(activeConversationId)) === '1';
@@ -1124,8 +1111,6 @@ export function ChatPanel({
 
   const answerPlanModeQuestion = useCallback((answer: string) => {
     if (!answer.trim()) return;
-    setPlanModeInteractionDismissed(true);
-    window.sessionStorage.setItem(`${planModeStorageKey(activeConversationId)}:interaction-dismissed`, '1');
     let content = answer;
     try {
       const parsed = JSON.parse(answer) as unknown;
@@ -1137,11 +1122,6 @@ export function ChatPanel({
     } catch {
       // A legacy single-option answer is already readable text.
     }
-    setPlanModeSubmittedAnswer((current) => {
-      const next = current ? `${current}\n\n${content}` : content;
-      window.sessionStorage.setItem(`${planModeStorageKey(activeConversationId)}:submitted-answer`, next);
-      return next;
-    });
     composerRef.current?.restoreQueuedMessage({
       id: 'plan-answer',
       content,
@@ -1152,7 +1132,7 @@ export function ChatPanel({
       const input = document.querySelector<HTMLTextAreaElement>('.composer-box textarea');
       input?.form?.requestSubmit();
     }, 0);
-  }, [activeConversationId, planModeStorageKey]);
+  }, []);
 
   const handlePlanModeChange = useCallback((enabled: boolean) => {
     setPlanMode(enabled);
@@ -1165,11 +1145,6 @@ export function ChatPanel({
     planModeRestoredConversationRef.current = activeConversationId;
     handlePlanModeChange(false);
     const content = `计划执行确认：${t('chat.planModeExecuteMessage')}`;
-    setPlanModeSubmittedAnswer((current) => {
-      const next = current ? `${current}\n\n已确认执行` : '已确认执行';
-      window.sessionStorage.setItem(`${planModeStorageKey(activeConversationId)}:submitted-answer`, next);
-      return next;
-    });
     composerRef.current?.restoreQueuedMessage({
       id: 'plan-execute',
       content,
@@ -1180,7 +1155,7 @@ export function ChatPanel({
       const input = document.querySelector<HTMLTextAreaElement>('.composer-box textarea');
       input?.form?.requestSubmit();
     }, 0);
-  }, [activeConversationId, handlePlanModeChange, planModeStorageKey, t]);
+  }, [activeConversationId, handlePlanModeChange, t]);
 
   const revisePlanMode = useCallback(() => {
     composerRef.current?.restoreQueuedMessage({
@@ -1424,7 +1399,7 @@ export function ChatPanel({
             retryStatus={retryStatus}
             planModeEvent={planModeEvent}
             planModePending={planModePending}
-            planModeSubmittedAnswer={planModeSubmittedAnswer}
+            planModeAnswersByCallId={planModeAnswersByCallId}
             onPlanModeAnswer={answerPlanModeQuestion}
             onPlanModeExecute={executePlanMode}
             onPlanModeRevise={revisePlanMode}

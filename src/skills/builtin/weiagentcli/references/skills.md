@@ -1,5 +1,7 @@
 # Skill Operations
 
+Skills are prompt-and-resource packages. The catalog contains metadata; the Agent must load the relevant `SKILL.md` or reference file before relying on its instructions. A Skill is not active merely because it appears in `skill list`.
+
 Use this reference for Skill discovery, loading, installation, reloads, removal, groups, and Agent Skill access.
 
 ## Discovery and selective loading
@@ -12,6 +14,15 @@ weiagent --format json skill content SKILL_NAME --path references/FILE.md
 ```
 
 `skill list` returns names, versions, groups, enabled state, and built-in state. `skill show` returns the manifest and file inventories. `skill content` reads `SKILL.md` by default; pass a relative path to load a reference or another bundled file.
+
+Run a Skill through an Agent with:
+
+```bash
+weiagent --format json skill run SKILL_NAME "TASK"
+weiagent --format json skill run SKILL_NAME --agent AGENT_ID "TASK"
+```
+
+If `--agent` is omitted, the CLI selects the built-in Agent. Use an explicit Agent whenever the task depends on a particular model, workspace, or permission set. `skill run` invokes the Skill as an Agent prompt; it does not install, reload, or edit the Skill.
 
 For AI use, prefer this progressive-disclosure sequence:
 
@@ -32,7 +43,7 @@ Installation is service-first: use `weiagent skill install SOURCE` to place the 
 
 `SOURCE` can be a local Skill directory, archive, or supported URL. A valid Skill directory contains a regular `SKILL.md` with `name` and `description` frontmatter. Network imports can use a configured proxy.
 
-Installation is asynchronous. The CLI waits for the import task and prints the final result. If the result reports an error, inspect the source layout and retry with the narrowest supported source path.
+Installation is asynchronous. The CLI waits for the import task and prints the final result. If the result reports an error, inspect the source layout and retry with the narrowest supported source path. After a successful import, run `skill show` and load the content that will actually be used.
 
 Reload rescans the Skill root and is useful after external files were changed. The built-in `weiagentcli` Skill is materialized by the service at startup and belongs to the protected `builtin` group.
 
@@ -52,7 +63,7 @@ weiagent agent skill group-enable AGENT_ID GROUP_ID
 weiagent agent skill group-disable AGENT_ID GROUP_ID
 ```
 
-Do not delete or replace the built-in `weiagentcli` Skill. It is restored from the executable on service startup.
+Do not delete or replace the built-in `weiagentcli` Skill. It is materialized from the executable on service startup. `skill reload` rescans the Skill root, but it does not replace the protected built-in content.
 
 ## Skill groups
 

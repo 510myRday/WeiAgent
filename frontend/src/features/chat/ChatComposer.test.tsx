@@ -300,7 +300,7 @@ test('offers plan mode below a divider and marks plan turns when sending', () =>
   const onSend = vi.fn();
   renderComposer({ onPlanModeChange, onSend });
 
-  fireEvent.click(screen.getByRole('button', { name: '计划模式' }));
+  fireEvent.click(screen.getByRole('button', { name: '意图识别' }));
   expect(onPlanModeChange).toHaveBeenCalledWith(true);
 });
 

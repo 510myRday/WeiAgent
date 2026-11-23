@@ -294,6 +294,9 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
         const disappearedPendingTask = [...pendingImportTasks.current].some(
           (taskId) => !next.some((task) => task.id === taskId),
         );
+        const completedPendingTask = [...pendingImportTasks.current].some(
+          (taskId) => next.some((task) => task.id === taskId && task.status === 'completed'),
+        );
         setImportTasks(next);
         next.forEach((task) => {
           if (task.status === 'queued' || task.status === 'running') {
@@ -302,7 +305,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
             pendingImportTasks.current.delete(task.id);
           }
         });
-        if (disappearedPendingTask) {
+        if (disappearedPendingTask || completedPendingTask) {
           const refreshed = await listSkills();
           if (!disposed) {
             setSettings(refreshed);

@@ -1,5 +1,7 @@
 # Agent Operations
 
+An Agent is the unit that owns a model choice, workspace behavior, tool policy, MCP access, and Skill access. Read the compact Agent record first, then open only the section you need. The current conversation's Agent is a context hint; it is not an implicit target for a new scheduled task.
+
 Use this reference for Agent lifecycle, behavior, tool settings, MCP access, Skill access, and Agent runs.
 
 ## Discovery and inspection
@@ -75,6 +77,8 @@ Creation returns the new Agent ID and changed sections by default. Add `--full` 
 weiagent agent delete AGENT_ID
 ```
 
+Creation applies the top-level Agent first and then applies any supplied profile, tools, MCP, and Skill documents. If a subdocument fails, the CLI removes the newly created Agent and returns the error. Editing a complete document uses the same section boundaries; it does not mean that omitted sections should be invented.
+
 Separate files are also supported: `--profile-file`, `--tools-file`, `--mcp-file`, and `--skills-file`. The complete document is merged by the CLI into the appropriate API requests.
 
 ## Profile and behavior
@@ -96,6 +100,8 @@ The profile file may contain either the workspace object directly or a wrapper:
 
 When changing one field, first read the current profile and preserve the other two fields.
 
+`personality`, `memory`, and `instructions` are workspace prompt inputs. They do not grant tools or bypass terminal permissions. Tool, MCP, and Skill access are controlled by their own sections.
+
 ## Built-in tool settings
 
 ```bash
@@ -112,6 +118,7 @@ The override shape supports `max_llm_iterations`, `terminal`, `web_search`, and 
   "terminal": {
     "enabled": true,
     "permission_mode": "request_approval",
+    "approval_grants": [],
     "default_timeout_ms": 30000,
     "allowed_cwd_roots": ["PATH"]
   },
@@ -128,6 +135,8 @@ The override shape supports `max_llm_iterations`, `terminal`, `web_search`, and 
 ```
 
 Read the existing settings before editing. Submit the complete override document so unrelated grants and source overrides remain intact.
+
+`request_approval` keeps ordinary terminal work inside configured roots and requests approval for expanded access; `full_access` removes that approval boundary and should be treated as a high-impact policy change. `approval_grants` are exact, context-bound grants with optional expiry, so do not fabricate or broaden them. Enabling a tool only makes it available to the Agent; the service still enforces its runtime policy.
 
 ## MCP access for one Agent
 
@@ -190,7 +199,15 @@ weiagent agent run AGENT_ID --thinking-level high "PROMPT"
 weiagent agent run AGENT_ID --thinking-level x-high "PROMPT"
 ```
 
-If the prompt argument is omitted, read it from standard input. `--stream` emits incremental output. With `--format json`, streamed output is one JSON object per line, such as `delta`, `completed`, or `error` events.
+If `PROMPT` is omitted, the CLI reads it from stdin. Without `--conversation`, the CLI creates a new conversation for the run; with it, the run continues the explicitly supplied conversation. `--stream` follows the run event stream until `done`, `cancelled`, or `error`. A successful request that only starts a run is not proof that the Agent completed its work; consume the stream and inspect the final status.
+
+### Task planning and Plan Mode
+
+Normal Agent runs may expose the `task_planning` tool when the Agent's tool settings enable it. For a multi-step task, the model should create one ordered plan before other tools, keep the first unfinished item `in_progress`, update items in order, and pass the six-character `planning_id` returned by `create` to later tool calls. The service rejects tool calls that omit or misuse the active plan ID.
+
+The UI's **Plan Mode** is a separate interactive workflow. It exposes `plan_mode_interaction`, requires at least two focused clarification questions, permits inspection without changes, and waits for explicit UI approval before execution. Plan Mode disables `task_planning` for that turn; never mix the two protocols or emit their JSON/XML protocol payloads as ordinary assistant text.
+
+With `--format json`, streamed output is one JSON object per line, such as `delta`, `tool_call`, `tool_result`, `done`, `cancelled`, or `error` events.
 
 ## Verification
 

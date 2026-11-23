@@ -54,7 +54,7 @@ interface MessageListProps {
   retryStatus: { attempt: number; maxAttempts: number; reason: string } | null;
   planModeEvent: PlanModeEvent | null;
   planModePending: boolean;
-  planModeSubmittedAnswer: string;
+  planModeAnswersByCallId: Record<string, string>;
   onPlanModeAnswer: (answer: string) => void;
   onPlanModeExecute: () => void;
   onPlanModeRevise: () => void;
@@ -122,7 +122,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   retryStatus,
   planModeEvent,
   planModePending,
-  planModeSubmittedAnswer,
+  planModeAnswersByCallId,
   onPlanModeAnswer,
   onPlanModeExecute,
   onPlanModeRevise,
@@ -535,7 +535,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
                     retryStatus={retryStatus}
                     planModeEvent={planModeEvent}
                     planModePending={planModePending}
-                    planModeSubmittedAnswer={planModeSubmittedAnswer}
+                    planModeAnswersByCallId={planModeAnswersByCallId}
                     onPlanModeAnswer={onPlanModeAnswer}
                     onPlanModeExecute={onPlanModeExecute}
                     onPlanModeRevise={onPlanModeRevise}

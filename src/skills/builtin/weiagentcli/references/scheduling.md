@@ -21,7 +21,7 @@ Show the user every available Agent name, together with its ID when needed to di
 
 Heartbeat belongs to one existing conversation and uses that conversation's current Agent configuration. After the user selects an Agent, verify that `CONVERSATION_ID` belongs to that Agent before using it. If it belongs to another Agent, ask the user to identify an existing conversation for the selected Agent or switch to that Agent's conversation, then re-read the service context. Do not silently move the Heartbeat to another Agent or create a replacement conversation for it.
 
-Cron always binds to the exact `agent_id` selected by the user. A Cron task does not accept task-level model, provider, tool, MCP, or Skill overrides. Each execution creates a new conversation and loads the bound Agent's current configuration at execution time.
+Cron always binds to the exact `agent_id` selected by the user. A Cron task does not accept task-level model, provider, tool, MCP, or Skill overrides. Each execution creates a new conversation and loads the bound Agent's current configuration at execution time. `--conversation` is an optional source-conversation reference validated against that Agent; it does not make executions reuse the source conversation.
 
 Cron output is stored in the execution conversation, not in the conversation that created the task. Use `cron executions CRON_ID` to find execution conversation IDs.
 
@@ -83,7 +83,7 @@ The schedule uses exactly five standard fields: minute, hour, day-of-month, mont
 30 8 1 * *
 ```
 
-The task stores the service's local UTC offset at creation time, such as `+08:00`. It does not use an IANA timezone database.
+The task stores a fixed UTC offset at creation time, such as `+08:00`. It accepts `±HH:MM`, not an IANA timezone name, and does not track daylight-saving changes.
 
 For long prompts, use `--prompt-file PATH` instead of putting the prompt in the command line:
 
@@ -102,6 +102,6 @@ weiagent --format json heartbeat run --conversation CONVERSATION_ID
 weiagent --format json heartbeat remove --conversation CONVERSATION_ID
 ```
 
-Heartbeat has at most one configuration per conversation. `set` replaces the existing interval and prompt. The minimum interval is enforced by the service. If the conversation is already running when a Heartbeat fires, it is marked pending and runs once after the conversation becomes idle.
+Heartbeat has at most one configuration per conversation. `set` replaces the existing interval and prompt. The minimum interval is enforced by the service. It uses that conversation's current Agent configuration. If the conversation is already running when a Heartbeat fires, it is marked pending and runs once after the conversation becomes idle.
 
 When the user asks for a schedule without an explicit Agent, stop at the confirmation gate, list the existing Agents, and ask the user to select one. The current Agent is never a fallback. Do not create a new Agent and do not add tool, MCP, Skill, provider, or model configuration to the schedule.

@@ -1246,6 +1246,23 @@
   gap: 16px;
 }
 
+/* 每个分区之间只保留一条分割线，行自身不再重复绘制底边。 */
+.model-agent-settings-card > * + * {
+  padding-top: 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.model-agent-settings-card .setting-row {
+  border-bottom: 0;
+}
+
+@media (max-width: 920px) {
+  .model-agent-settings-card .setting-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
 .settings-panel .form-field-hint {
   margin: 4px 0 0;
   color: var(--color-muted);
@@ -1259,9 +1276,6 @@
   align-items: center;
   gap: 18px;
   min-height: 78px;
-  padding-top: 18px;
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 0;
 }
 
 .settings-field-pair {
@@ -1311,12 +1325,6 @@
 
 .settings-field-pair__control--right {
   grid-area: right-control;
-}
-
-.conversation-title-settings-grid {
-  margin-top: 4px;
-  padding-top: 18px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .settings-context-policy .setting-info label {

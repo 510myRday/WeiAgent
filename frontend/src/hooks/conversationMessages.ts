@@ -64,6 +64,49 @@ export function listTools(message: UiMessage): ToolCallState[] {
     .map((block) => block.tool);
 }
 
+/**
+ * Return the newest Plan Mode interaction that still needs an answer.
+ *
+ * A tool result can be restored long after it streamed (reload, switching
+ * conversations, app restart), so "pending" must come from the message order
+ * rather than tab-scoped UI state: the interaction is pending until a user
+ * message follows it.
+ */
+export function findPendingPlanInteraction(
+  messages: UiMessageItem[],
+): Record<string, unknown> | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== 'assistant') continue;
+    const tool = listTools(message).find(
+      (item) => item.name === 'plan_mode_interaction' && isRecord(item.result?.structured_content),
+    );
+    if (!tool) continue;
+    const answered = messages.slice(index + 1).some((item) => item.role === 'user');
+    if (answered) return null;
+    return tool.result?.structured_content as Record<string, unknown>;
+  }
+  return null;
+}
+
+/** Map each Plan Mode interaction call to the user message that answered it. */
+export function collectPlanModeAnswers(messages: UiMessageItem[]): Record<string, string> {
+  const answers: Record<string, string> = {};
+  let activeCallId = '';
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      const tool = listTools(message).find((item) => item.name === 'plan_mode_interaction');
+      if (tool?.call_id) activeCallId = tool.call_id;
+      continue;
+    }
+    if (message.role === 'user' && activeCallId) {
+      answers[activeCallId] = message.content;
+      activeCallId = '';
+    }
+  }
+  return answers;
+}
+
 function materializeAssistantBlocks(message: UiMessage): AssistantBlock[] {
   const blocks = [...(message.blocks ?? [])];
 

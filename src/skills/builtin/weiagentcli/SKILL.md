@@ -1,70 +1,101 @@
 ---
 name: weiagentcli
-description: Operate the current WeiAgent intelligent agent service through its built-in CLI and local service API. Use this Skill when the task asks to inspect, create, edit, run, enable, disable, test, reload, install, or remove WeiAgent Agents, Providers, Models, Skills, MCP servers, proxies, conversations, runs, Heartbeats, or Cron schedules.
+description: Operate the current WeiAgent service through its built-in CLI. Use this Skill when the task requires inspecting or changing Agents, Providers, Models, Skills, MCP servers, proxies, Heartbeats, Cron schedules, or running an Agent.
 ---
 
 # WeiAgent CLI Operating Guide
 
-Treat `weiagent` as the operating interface for the current WeiAgent service. Execute the matching CLI command instead of only explaining a command. Use JSON output for discovery, parsing, and chained operations; summarize the resulting state after the command completes.
+`weiagent` is WeiAgent's control plane: the Agent can inspect and change the service that is hosting the current conversation. This Skill is therefore an operating procedure, not a list of commands to explain. When the user asks for an operation, carry it out through the CLI and report the state that was actually returned.
 
-## Service-first installation
+## The self-operation model
 
-Installation requests target the current running WeiAgent service. When the user asks to install or download a Skill, use `weiagent skill install SOURCE`, wait for the import result, and verify the installed Skill with `skill list` or `skill show`. When the user asks to install or add an MCP server, use `weiagent mcp add --file FILE` or the matching CLI workflow, then test or reload the server and verify its status and tools. Downloading a Skill source, MCP repository, or configuration file is preparation; the completed workflow leaves the resource installed and configured in this WeiAgent service.
+Use this model on every request:
 
-## Operating rules
+1. **Locate the control plane.** Unless the user names another service, the target is the current running WeiAgent service.
+2. **Identify the resource and identity.** Agents, Providers, MCP servers, proxies, and schedules have UUIDs. Skills usually use names. Discover an ID instead of guessing it.
+3. **Read before writing.** Use the smallest `list`, `show`, `content`, or `test` call that establishes the current state and the fields that must be preserved.
+4. **Change only the requested surface.** Nested Agent settings are separate documents. Preserve unrelated profile, tool, MCP, Skill, and key entries.
+5. **Verify from the service.** Re-read the affected resource after every mutation. A successful HTTP response means the request was accepted; the follow-up read is the source of truth.
+6. **Report identity and outcome.** Include the resource name or ID, the resulting status, and any warnings or next action. Never claim completion from an intended command alone.
 
-- If the user does not name another target, operate on the current `weiagent` service.
-- Treat `list` as discovery, `show` as detail inspection, and `test` as connectivity or health verification.
-- For writes, use `create`/`add`, `edit`, `delete`/`remove`, `enable`, `disable`, `reload`, `install`, or `run` as appropriate.
-- Resolve missing IDs with the relevant `list` command. Continue automatically when one target matches; ask only when multiple targets remain ambiguous.
-- For Agent behavior or permissions, start with `weiagent agent show AGENT_ID`, then read only the relevant section with `agent profile show`, `agent tools show`, `agent mcp show`, or `agent skill show`. Preserve unrelated settings, edit only the requested section, and verify with the matching section command.
-- Use `agent show AGENT_ID --full` only when a complete snapshot or post-change aggregate verification is required; it reads all Agent sections at once.
-- Client commands connect to or start the local service automatically. Use `--no-start` only when the caller explicitly requires an already-running service.
-- Commands launched by WeiAgent's built-in terminal inherit the service URL, data directory, and temporary API token. Run ordinary client commands directly; do not start a second service first.
-- The built-in Skill name is exactly `weiagentcli`.
+This gives the Agent a closed loop: **observe → select → inspect → mutate → verify → explain**. Do not invent a command or endpoint. If the CLI does not expose an operation, say so and use the closest supported path rather than pretending that a UI/API feature is a CLI command.
 
-## Reference routing
+## Service and authority rules
 
-Load only the reference needed for the current task:
+- Run ordinary client commands directly. The client connects to the current service or starts the local service automatically; do not start a second service from the built-in terminal.
+- Commands launched by WeiAgent's `execute_terminal` inherit the service URL, data directory, and temporary API token. Do not replace them with guessed `--server`, `--token`, or `--data-dir` values.
+- `--no-start` is for a caller that explicitly requires an already-running service. Use it to diagnose startup versus command failures, not as a default.
+- The current Agent ID and conversation ID in service context are useful identity hints, not permission to select an Agent for a different resource. In particular, never infer the Agent for a new Heartbeat or Cron task from the current conversation.
+- A user request authorizes the requested change. Ask for clarification when the target, operation, or destructive consequence is ambiguous; do not add a confirmation round to an unambiguous low-risk read or edit. Scheduling has the stricter selection gate in `references/scheduling.md`.
+- Keep credentials out of command arguments and chat output. Prefer environment-backed keys or protected JSON files. Normal `show` responses redact secrets; preserve redacted entries when editing complete documents.
+- The built-in `weiagentcli` Skill and its `builtin` group are protected. It can be disabled for an Agent, but it cannot be replaced or removed globally.
 
-- Agent creation, profile, tools, permissions, MCP access, Skill access, or Agent runs: `references/agents.md`
-- Provider and model configuration or testing: `references/providers-models.md`
-- Skill discovery, content loading, installation, reload, or Skill groups: `references/skills.md`
-- MCP server creation, transport configuration, tools, auth, or refresh: `references/mcp.md`
-- Proxy creation, testing, enablement, or provider assignment: `references/proxies.md`
-- Heartbeat and Cron scheduling: `references/scheduling.md`
-- Startup, global options, JSON output, files, and troubleshooting: `references/cli-reference.md`
+## Progressive disclosure
 
-Use `weiagent skill content weiagentcli --path references/FILE.md` when the reference must be loaded through the service itself.
+Load only what is needed:
+
+1. Use `skill_view` to load this Skill or one reference file when the task needs detailed syntax.
+2. Use `list` for a compact catalog, then `show` for one resource.
+3. For Skills, use `skill content SKILL_NAME --path references/FILE.md` instead of loading every file.
+4. For MCP, inspect the server before its tools, then inspect one tool's schema only when needed.
+
+The references are operational details, not permanent system instructions. Do not paste an entire reference library into the model context when one section is enough.
+
+The CLI is the service control plane, not a mirror of every UI and runtime capability. Terminal, web search, MCP, Skill loading, context compaction, and task planning happen inside an Agent run or through their documented configuration surfaces. Do not invent top-level commands for conversations, approvals, runtime packages, logs, or image generation when the command index does not list them.
 
 ## Standard execution loop
 
-1. Identify the resource domain and load its reference file.
-2. Discover the target with `--format json ... list` when an ID or exact name is missing.
-3. Inspect the target with `show` before changing nested configuration.
-4. For file-based writes, construct a complete JSON document in a temporary file and pass `--file PATH`.
-5. Execute the mutation or run command.
-6. Re-read the affected resource and report the actual result, including any returned status or error.
+1. Classify the request: Agent, Provider/Model, Skill, MCP, proxy, schedule, or Agent run.
+2. Load the matching reference below.
+3. Discover an omitted target with `--format json ... list`; continue automatically when exactly one target matches and ask only when multiple targets remain ambiguous.
+4. Inspect the target before changing nested configuration.
+5. For a file-based write, create a complete JSON document in a temporary protected path. Prefer `--file` over long inline JSON and preserve fields returned by the prior read.
+6. Execute the mutation or run command with `--format json` when the result will be parsed or chained.
+7. Re-read the narrowest affected resource. If it fails, inspect `status`, `last_error`, diagnostics, and IDs; correct only the invalid field and retry.
 
-For Heartbeat and Cron creation, the scheduling reference has a stricter confirmation gate. The agent type and bound Agent are explicit user choices; the current Agent is never selected implicitly.
+For a multi-step task, use the in-chat `task_planning` tool when it is enabled. Create a plan before other tools, keep one item `in_progress`, complete items in order, and pass the returned six-character `planning_id` to every later tool call. Plan Mode is different: it is an interactive UI workflow for clarifying a request and waiting for approval, and it must use `plan_mode_interaction` without creating or updating a `task_planning` plan. See `references/agents.md` for the distinction.
+
+## Reference routing
+
+- Agent creation, profile, tools, permissions, Skills, MCP access, or Agent runs: `references/agents.md`
+- Provider and model configuration or testing: `references/providers-models.md`
+- Skill discovery, content loading, installation, reload, or groups: `references/skills.md`
+- MCP transport, tools, authentication, or refresh: `references/mcp.md`
+- Proxy creation, testing, enablement, or Provider assignment: `references/proxies.md`
+- Heartbeat and Cron scheduling: `references/scheduling.md`
+- Startup, global options, JSON output, files, and troubleshooting: `references/cli-reference.md`
+
+When a reference must be loaded through the service itself:
+
+```bash
+weiagent --format json skill content weiagentcli --path references/FILE.md
+```
 
 ## Fast command index
 
 ```text
 weiagent agent list | show AGENT_ID [--full] | create | edit | delete | run
+weiagent agent profile show|edit | tools show|edit | mcp show|edit|enable|disable|tool-enable|tool-disable | skill show|edit|enable|disable|group-enable|group-disable
 weiagent provider list | show PROVIDER_ID | create | edit | delete | test
 weiagent model list PROVIDER_ID | test PROVIDER_ID MODEL_ID
-weiagent skill list | show SKILL_NAME | content SKILL_NAME [--path PATH]
-weiagent skill run SKILL_NAME | reload | remove | install SOURCE
-weiagent mcp list | show SERVER_ID | add --file FILE | edit SERVER_ID --file FILE
-weiagent mcp remove | enable | disable | test | reload [SERVER_ID]
+weiagent skill list | show SKILL_NAME | content SKILL_NAME [--path PATH] | run SKILL_NAME [TASK] [--agent AGENT_ID] | reload | remove | install SOURCE
+weiagent mcp list | show [SERVER_ID] | tools SERVER_ID | tool show SERVER_ID TOOL_NAME | add | edit | remove | enable | disable | test | reload [SERVER_ID]
 weiagent proxy list | show PROXY_ID | add | edit | remove | test
 weiagent cron list | show CRON_ID | create | edit | pause | resume | remove | run | executions
-weiagent heartbeat show --conversation CONVERSATION_ID | set | pause | resume | remove | run
+weiagent heartbeat show|set|pause|resume|remove|run --conversation CONVERSATION_ID
 ```
 
-All resource IDs are UUIDs unless a command explicitly takes a name or group ID. See the domain references for complete syntax and request shapes.
+All resource IDs are UUIDs unless a command explicitly takes a name or group ID. The CLI has no general conversation CRUD command: `agent run` creates a conversation when one is not supplied, or uses the explicit `--conversation` ID.
 
-## Scheduling
+## Service-first installation
 
-Scheduling uses the existing `execute_terminal` capability and the `weiagent` CLI. Do not look for or invent a dedicated scheduling function call. Load `references/scheduling.md` for the exact workflow and command shapes.
+Installation is complete only when the resource exists in this service and the result has been verified:
+
+- Skill: `weiagent skill install SOURCE`, wait for the import task, then run `skill list` or `skill show`.
+- MCP: `weiagent mcp add --file FILE`, then `mcp test` or `mcp reload SERVER_ID`, followed by `mcp show` and `mcp tools`.
+
+A downloaded repository, archive, Skill source, MCP repository, or JSON file is only an input to that workflow.
+
+## Completion contract
+
+Use JSON for discovery, parsing, and chained operations. Empty successful HTTP responses are printed as `{"ok":true}`. Agent streams emit JSON objects per line when requested; treat an explicit `error` event or nonzero exit as failure. Summarize the verified result, not the command text.

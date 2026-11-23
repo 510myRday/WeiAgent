@@ -228,7 +228,7 @@ export const MessageListItem = memo(function MessageListItem({
   mcpServers,
   planModeEvent,
   planModePending,
-  planModeSubmittedAnswer,
+  planModeAnswersByCallId,
   onPlanModeAnswer,
   onPlanModeExecute,
   onPlanModeRevise,
@@ -250,7 +250,7 @@ export const MessageListItem = memo(function MessageListItem({
   mcpServers: McpServer[];
   planModeEvent: PlanModeEvent | null;
   planModePending: boolean;
-  planModeSubmittedAnswer: string;
+  planModeAnswersByCallId: Record<string, string>;
   onPlanModeAnswer: (answer: string) => void;
   onPlanModeExecute: () => void;
   onPlanModeRevise: () => void;
@@ -296,7 +296,7 @@ export const MessageListItem = memo(function MessageListItem({
       mcpServers={mcpServers}
       planModeEvent={planModeEvent}
       planModePending={planModePending}
-      planModeSubmittedAnswer={planModeSubmittedAnswer}
+      planModeAnswersByCallId={planModeAnswersByCallId}
       onPlanModeAnswer={onPlanModeAnswer}
       onPlanModeExecute={onPlanModeExecute}
       onPlanModeRevise={onPlanModeRevise}
@@ -421,7 +421,7 @@ const MessageRow = memo(function MessageRow({
   mcpServers,
   planModeEvent,
   planModePending,
-  planModeSubmittedAnswer,
+  planModeAnswersByCallId,
   onPlanModeAnswer,
   onPlanModeExecute,
   onPlanModeRevise,
@@ -444,7 +444,7 @@ const MessageRow = memo(function MessageRow({
   mcpServers: McpServer[];
   planModeEvent: PlanModeEvent | null;
   planModePending: boolean;
-  planModeSubmittedAnswer: string;
+  planModeAnswersByCallId: Record<string, string>;
   onPlanModeAnswer: (answer: string) => void;
   onPlanModeExecute: () => void;
   onPlanModeRevise: () => void;
@@ -686,7 +686,7 @@ const MessageRow = memo(function MessageRow({
                   onApproveToolCall={onApproveToolCall}
                   planModeEvent={planModeEvent}
                   planModePending={planModePending}
-                  planModeSubmittedAnswer={planModeSubmittedAnswer}
+                  planModeAnswersByCallId={planModeAnswersByCallId}
                   onPlanModeAnswer={onPlanModeAnswer}
                   onPlanModeExecute={onPlanModeExecute}
                   onPlanModeRevise={onPlanModeRevise}
@@ -768,7 +768,7 @@ function MessageContent({
   onApproveToolCall,
   planModeEvent,
   planModePending,
-  planModeSubmittedAnswer,
+  planModeAnswersByCallId,
   onPlanModeAnswer,
   onPlanModeExecute,
   onPlanModeRevise,
@@ -782,7 +782,7 @@ function MessageContent({
   onApproveToolCall: MessageActions['onApproveToolCall'];
   planModeEvent: PlanModeEvent | null;
   planModePending: boolean;
-  planModeSubmittedAnswer: string;
+  planModeAnswersByCallId: Record<string, string>;
   onPlanModeAnswer: (answer: string) => void;
   onPlanModeExecute: () => void;
   onPlanModeRevise: () => void;
@@ -980,7 +980,7 @@ function MessageContent({
                 tool={row.tool}
                 event={planModeEvent}
                 pending={planModePending}
-                submittedAnswer={planModeSubmittedAnswer}
+                submittedAnswer={planModeAnswersByCallId[row.tool.call_id] ?? ''}
                 disabled={planModePending}
                 onAnswer={onPlanModeAnswer}
                 onExecute={onPlanModeExecute}

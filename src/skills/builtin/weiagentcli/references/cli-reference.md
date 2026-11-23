@@ -1,5 +1,7 @@
 # CLI Reference and Troubleshooting
 
+This page describes the client transport and output contract shared by every resource command. Use the resource-specific references for request shapes.
+
 ## Startup modes
 
 ```bash
@@ -28,6 +30,8 @@ Client commands automatically connect to the default `http://127.0.0.1:18283` or
 
 The token can also come from `WEIAGENT_API_TOKEN`; the server URL can come from `WEIAGENT_SERVER_URL`.
 
+The client also accepts `--timeout SECONDS` (default `30`), `--quiet`, `--verbose`, and `--no-color`. Global options may appear before the resource command. Token lookup uses `--token`, `WEIAGENT_API_TOKEN`, or the selected data directory's runtime token file.
+
 ## Output options
 
 ```text
@@ -54,16 +58,18 @@ weiagent --format json RESOURCE show ID
 
 Use a temporary file for generated JSON. Do not put long JSON or credentials directly in command-line arguments.
 
+When the prompt is omitted from `agent run`, `skill run`, `cron create`, `cron edit`, or `heartbeat set`, the command reads it from stdin. Use `--prompt-file PATH` for a long prompt; do not put multiline instructions or secrets in shell history.
+
 ## Structured completion contract
 
 Mutations that return an empty HTTP response are represented as `{"ok":true}`. Streamed Agent runs use one JSON object per line, for example:
 
 ```json
 {"event":"delta","text":"TEXT"}
-{"event":"completed","run_id":"RUN_ID"}
+{"event":"done","data":"ok"}
 ```
 
-Treat an explicit `error` event or nonzero process exit as failure.
+The human stream ends with `done` or `cancelled`; treat an explicit `error` event or nonzero process exit as failure. A non-streaming JSON result contains the run ID, final content, and terminal status.
 
 ## Common recovery loop
 
@@ -74,6 +80,8 @@ Treat an explicit `error` event or nonzero process exit as failure.
 5. Verify again.
 
 Use `--verbose` for client connection diagnostics. Use `--no-start` to distinguish a service startup problem from a command or API problem.
+
+The CLI has no general `conversation list/show` command. Conversation creation and run streaming are part of `agent run`; use an explicit conversation UUID only when the caller already has one.
 
 ## Scheduling command output
 

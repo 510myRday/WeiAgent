@@ -1898,7 +1898,11 @@ fn github_source_from_raw_url(url: &Url) -> Option<GithubSkillSource> {
         .filter(|item| !item.is_empty())
         .map(str::to_string)
         .collect::<Vec<_>>();
-    if segments.len() < 5 || !segments.last()?.eq_ignore_ascii_case("SKILL.md") {
+    // A repository-root Skill is addressed as /<owner>/<repo>/<branch>/SKILL.md,
+    // so it has four path segments.  Keep the empty directory instead of
+    // dropping GitHub metadata; the importer uses it to fetch the repository
+    // tree and keep root-level resources inside the installed Skill.
+    if segments.len() < 4 || !segments.last()?.eq_ignore_ascii_case("SKILL.md") {
         return None;
     }
     Some(GithubSkillSource {
@@ -2254,7 +2258,8 @@ fn select_github_skill_files(
     referenced: &HashSet<SkillReference>,
 ) -> Vec<GithubSkillFile> {
     let skill_directory = skill_directory.trim_matches('/');
-    let prefix = format!("{skill_directory}/");
+    let repository_root_skill = skill_directory.is_empty();
+    let prefix = (!repository_root_skill).then(|| format!("{skill_directory}/"));
     let (sibling_prefix, skill_name) = skill_directory
         .rsplit_once('/')
         .map(|(parent, name)| (format!("{parent}/"), name))
@@ -2268,16 +2273,25 @@ fn select_github_skill_files(
         .iter()
         .filter(|entry| entry.entry_type == "blob")
         .filter_map(|entry| {
-            let (relative, sibling) = if let Some(relative) = entry.path.strip_prefix(&prefix) {
-                (relative.to_string(), false)
-            } else if let Some(relative) = entry.path.strip_prefix(&sibling_prefix) {
-                let first = relative.split('/').next().unwrap_or_default();
-                // Every directory next to the requested Skill is an attached resource.
-                // Files directly in the parent directory are not sibling directories.
-                if first.is_empty() || first == skill_name || !relative.contains('/') {
+            let (relative, sibling) = if repository_root_skill {
+                // SKILL.md at the repository root is a valid layout. Treat the
+                // repository itself as the Skill directory so its resources do
+                // not get installed under the global skills directory.
+                (entry.path.clone(), false)
+            } else if let Some(prefix) = prefix.as_deref() {
+                if let Some(relative) = entry.path.strip_prefix(prefix) {
+                    (relative.to_string(), false)
+                } else if let Some(relative) = entry.path.strip_prefix(&sibling_prefix) {
+                    let first = relative.split('/').next().unwrap_or_default();
+                    // Every directory next to the requested Skill is an attached resource.
+                    // Files directly in the parent directory are not sibling directories.
+                    if first.is_empty() || first == skill_name || !relative.contains('/') {
+                        return None;
+                    }
+                    (entry.path.clone(), true)
+                } else {
                     return None;
                 }
-                (entry.path.clone(), true)
             } else {
                 return None;
             };
@@ -2582,6 +2596,23 @@ mod tests {
         .unwrap();
         assert!(raw.github.is_some());
 
+        let root_blob = normalize_remote_source(
+            "https://github.com/zarazhangrui/frontend-slides/blob/main/SKILL.md",
+        )
+        .unwrap();
+        assert_eq!(
+            root_blob.github.as_ref().unwrap().skill_directory,
+            ""
+        );
+        let root_raw = normalize_remote_source(
+            "https://raw.githubusercontent.com/zarazhangrui/frontend-slides/main/SKILL.md",
+        )
+        .unwrap();
+        assert_eq!(
+            root_raw.github.as_ref().unwrap().skill_directory,
+            ""
+        );
+
         let cdn = github_jsdelivr_source(&tree).unwrap().unwrap();
         assert_eq!(
             cdn.skill_md_url.as_str(),
@@ -2726,6 +2757,58 @@ mod tests {
                 && file.relative_path == "another-attached-resource/data.json"
                 && file.sibling
         }));
+    }
+
+    #[test]
+    fn keeps_repository_root_skill_resources_inside_the_skill() {
+        let tree = vec![
+            GithubTreeEntry {
+                path: "SKILL.md".to_string(),
+                entry_type: "blob".to_string(),
+                size: Some(10),
+            },
+            GithubTreeEntry {
+                path: "scripts/export-pdf.sh".to_string(),
+                entry_type: "blob".to_string(),
+                size: Some(10),
+            },
+            GithubTreeEntry {
+                path: "templates/title.html".to_string(),
+                entry_type: "blob".to_string(),
+                size: Some(10),
+            },
+            GithubTreeEntry {
+                path: "README.md".to_string(),
+                entry_type: "blob".to_string(),
+                size: Some(10),
+            },
+            GithubTreeEntry {
+                path: "docs/internal.md".to_string(),
+                entry_type: "blob".to_string(),
+                size: Some(10),
+            },
+        ];
+        let referenced = referenced_skill_files("[Docs](docs/internal.md)");
+
+        let files = select_github_skill_files(&tree, "", &referenced);
+
+        assert!(files.iter().any(|file| {
+            file.remote_path == "scripts/export-pdf.sh"
+                && file.relative_path == "scripts/export-pdf.sh"
+                && !file.sibling
+        }));
+        assert!(files.iter().any(|file| {
+            file.remote_path == "templates/title.html"
+                && file.relative_path == "templates/title.html"
+                && !file.sibling
+        }));
+        assert!(files.iter().any(|file| {
+            file.remote_path == "docs/internal.md"
+                && file.relative_path == "docs/internal.md"
+                && !file.sibling
+        }));
+        assert!(!files.iter().any(|file| file.remote_path == "README.md"));
+        assert!(!files.iter().any(|file| file.sibling));
     }
 
     #[test]
