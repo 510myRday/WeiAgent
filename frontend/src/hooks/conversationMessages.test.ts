@@ -4,6 +4,7 @@ import {
   appendTextDeltaToAssistant,
   collectPlanModeAnswers,
   findPendingPlanInteraction,
+  interruptActiveRun,
   mergeAssistantEvent,
   upsertToolOnMessages,
   toUiMessageItems,
@@ -49,6 +50,83 @@ test('does not duplicate streamed reasoning when the completed assistant event a
 
   expect(next[0]).toMatchObject({ reasoning_content: 'thinking 1' });
   expect(next[0].blocks?.map((block) => block.type)).toEqual(['text', 'reasoning']);
+});
+
+test('merges the assistant snapshot into its turn when guidance trails it', () => {
+  const next = mergeAssistantEvent(
+    [
+      assistant({ content: 'streamed', status: 'streaming', blocks: [{ type: 'text', content: 'streamed' }] }),
+      {
+        id: '',
+        agent_id: 'agent-1',
+        conversation_id: 'conversation-1',
+        role: 'user',
+        content: '请调整方向',
+        status: 'done',
+        created_at: '2026-08-15T00:00:01.000Z',
+        clientId: 'client-steer',
+      },
+    ],
+    assistant({ id: 'assistant-2', content: 'streamed' }),
+  );
+
+  expect(next).toHaveLength(2);
+  expect(next[0]).toMatchObject({ id: 'assistant-2', content: 'streamed', status: 'streaming' });
+  expect(next[1]).toMatchObject({ role: 'user', id: '', content: '请调整方向' });
+});
+
+test('starts a new assistant bubble after guidance has been confirmed by the server', () => {
+  const items: UiMessage[] = [
+    assistant({ id: 'assistant-1', content: 'before', status: 'done' }),
+    {
+      id: 'user-2',
+      agent_id: 'agent-1',
+      conversation_id: 'conversation-1',
+      role: 'user',
+      content: '请调整方向',
+      status: 'done',
+      created_at: '2026-08-15T00:00:01.000Z',
+      clientId: 'user-2',
+    },
+  ];
+
+  const next = mergeAssistantEvent(items, assistant({ id: 'assistant-2', content: 'after' }));
+
+  expect(next).toHaveLength(3);
+  expect(next[2]).toMatchObject({ id: 'assistant-2', content: 'after' });
+});
+
+test('interrupts the assistant turn even when guidance is still pending', () => {
+  const next = interruptActiveRun(
+    [
+      {
+        id: 'user-1',
+        agent_id: 'agent-1',
+        conversation_id: 'conversation-1',
+        role: 'user',
+        content: 'start',
+        status: 'done',
+        created_at: '2026-08-15T00:00:00.000Z',
+        clientId: 'user-1',
+      },
+      assistant({ content: 'streaming reply', status: 'streaming' }),
+      {
+        id: '',
+        agent_id: 'agent-1',
+        conversation_id: 'conversation-1',
+        role: 'user',
+        content: 'pending guidance',
+        status: 'done',
+        created_at: '2026-08-15T00:00:01.000Z',
+        clientId: 'client-steer',
+      },
+    ],
+    'stopped',
+    'error',
+  );
+
+  expect(next[1]).toMatchObject({ content: 'streaming reply', status: 'failed' });
+  expect(next[2]).toMatchObject({ role: 'user', id: '', content: 'pending guidance' });
 });
 
 test('keeps failed assistant events failed', () => {

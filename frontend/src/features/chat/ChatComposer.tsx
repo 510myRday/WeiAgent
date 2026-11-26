@@ -105,7 +105,7 @@ interface ChatComposerProps {
     shortcutActions: ChatShortcutAction[],
     planMode?: boolean,
   ) => void;
-  onSteer: (content: string) => void;
+  onSteer: (content: string, attachments: ImageAttachment[]) => void;
   onStop: () => void;
   shortcutItems?: ComposerShortcutItem[];
   planMode?: boolean;
@@ -186,7 +186,9 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     handleDrop,
   } = useImageAttachments({
     supportsImages: supportsImages || (supportsImageGeneration && generationMode === 'image'),
-    interactionDisabled: disabled || isSending,
+    // Images are still useful while a run is active: they travel with queued or
+    // guidance messages instead of starting a new turn immediately.
+    interactionDisabled: disabled,
     onUnsupportedImage,
   });
   const canAttachImages = supportsImages || (supportsImageGeneration && generationMode === 'image');
@@ -275,7 +277,9 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     setAttachments([]);
     writeChatDraft(draftKey, '');
     if (mode === 'steer') {
-      if (content) onSteer(submittedContent);
+      if (content || submittedAttachments.length > 0) {
+        onSteer(submittedContent, submittedAttachments);
+      }
     } else {
       if (planMode) {
         onSend(submittedContent, submittedAttachments, generationMode, shortcutActions, true);
@@ -307,7 +311,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     if (disabled) return;
-    if (isSending && (event.ctrlKey || event.metaKey)) {
+    // Image runs have no guidance channel, so Ctrl+Enter queues instead.
+    if (isSending && generationMode !== 'image' && (event.ctrlKey || event.metaKey)) {
       submitMessage('steer');
       return;
     }
@@ -463,7 +468,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
               type="button"
               className="composer-icon-button composer-add-image"
               onClick={() => fileInputRef.current?.click()}
-              disabled={disabled || isSending}
+              disabled={disabled}
               aria-label={t('chat.addImage')}
               title={t('chat.addImage')}
             >
@@ -736,12 +741,21 @@ export function QueuedMessages({
           </span>
           {message.attachments && message.attachments.length > 0 ? (
             <span
-              className="composer-queue-attachment"
+              className="composer-queue-attachments"
               aria-label={t('chat.queuedMessageImages', { count: message.attachments.length })}
               title={t('chat.queuedMessageImages', { count: message.attachments.length })}
             >
-              <ImageIcon size={14} />
-              {message.attachments.length > 1 ? <span>{message.attachments.length}</span> : null}
+              {message.attachments.slice(0, 3).map((attachment) => (
+                <span className="composer-queue-thumb" key={attachment.id}>
+                  <AttachmentImage attachment={attachment} alt={attachment.name} />
+                </span>
+              ))}
+              {message.attachments.length > 3 ? (
+                <span className="composer-queue-thumb-more">
+                  <ImageIcon size={12} aria-hidden="true" />
+                  {message.attachments.length - 3}
+                </span>
+              ) : null}
             </span>
           ) : null}
           <button

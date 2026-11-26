@@ -5,7 +5,7 @@ import { useState, type ComponentProps } from 'react';
 import { FeedbackProvider } from '../../components/ui';
 import { I18nProvider } from '../../i18n';
 import { CUSTOM_IMAGE_SIZE } from '../../components/ImageSizeControl';
-import { ChatComposer, QueuedMessages } from './ChatComposer';
+import { ChatComposer, QueuedMessages, type QueuedChatMessage } from './ChatComposer';
 
 const usage = {
   input_tokens: 0,
@@ -328,17 +328,90 @@ test('steers the active run with Ctrl+Enter', () => {
   fireEvent.change(input, { target: { value: '请把当前方向调整为这个' } });
   fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
 
-  expect(onSteer).toHaveBeenCalledWith('请把当前方向调整为这个');
+  expect(onSteer).toHaveBeenCalledWith('请把当前方向调整为这个', []);
 });
 
-test('renders queued messages with edit, move, guide, and remove actions', () => {
+test('queues instead of steering while an image run is active', () => {
+  const onSend = vi.fn();
+  const onSteer = vi.fn();
+  renderComposer({
+    isSending: true,
+    supportsImageGeneration: true,
+    generationMode: 'image',
+    onSend,
+    onSteer,
+  });
+  const input = screen.getByRole('textbox', { name: '消息' });
+
+  fireEvent.change(input, { target: { value: '再画一张' } });
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+
+  expect(onSteer).not.toHaveBeenCalled();
+  expect(onSend).toHaveBeenCalledWith('再画一张', [], 'image', []);
+});
+
+test('steers the active run with an attached image', async () => {
+  const onSteer = vi.fn();
+  const { container } = renderComposer({ isSending: true, onSteer });
+  const image = new File(['image-data'], 'steer.png', { type: 'image/png' });
+  fireEvent.drop(container.querySelector('.composer-box')!, {
+    dataTransfer: { types: ['Files'], files: [image], dropEffect: 'none' },
+  });
+  await screen.findByRole('button', { name: '打开原图: steer.png' });
+
+  const input = screen.getByRole('textbox', { name: '消息' });
+  fireEvent.change(input, { target: { value: '看看这张图' } });
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+
+  expect(onSteer).toHaveBeenCalledTimes(1);
+  const [content, attachments] = onSteer.mock.calls[0] as [string, Array<Record<string, unknown>>];
+  expect(content).toBe('看看这张图');
+  expect(attachments).toHaveLength(1);
+  expect(attachments[0]).toMatchObject({
+    name: 'steer.png',
+    media_type: 'image/png',
+    source_type: 'base64',
+  });
+});
+
+test('steers the active run with an image when no text is typed', async () => {
+  const onSteer = vi.fn();
+  const { container } = renderComposer({ isSending: true, onSteer });
+  const image = new File(['image-data'], 'image-only.png', { type: 'image/png' });
+  fireEvent.drop(container.querySelector('.composer-box')!, {
+    dataTransfer: { types: ['Files'], files: [image], dropEffect: 'none' },
+  });
+  await screen.findByRole('button', { name: '打开原图: image-only.png' });
+
+  const input = screen.getByRole('textbox', { name: '消息' });
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+
+  expect(onSteer).toHaveBeenCalledTimes(1);
+  const [content, attachments] = onSteer.mock.calls[0] as [string, Array<Record<string, unknown>>];
+  expect(content).toBe('');
+  expect(attachments).toHaveLength(1);
+  expect(attachments[0]).toMatchObject({ name: 'image-only.png' });
+});
+
+test('renders queued messages with edit, move, guide, and remove actions', async () => {
   const onRemoveQueuedMessage = vi.fn();
   const onSteerQueuedMessage = vi.fn();
   const onEditQueuedMessage = vi.fn();
   const onMoveQueuedMessage = vi.fn();
-  const queuedMessages = [
+  const queuedMessages: QueuedChatMessage[] = [
     { id: 'queued-1', content: '已经在队列中' },
     { id: 'queued-2', content: '第二条消息' },
+    {
+      id: 'queued-3',
+      content: '',
+      attachments: [{
+        id: 'queued-image',
+        name: 'queued.png',
+        media_type: 'image/png',
+        source_type: 'base64',
+        data: 'aW1hZ2U=',
+      }],
+    },
   ];
   render(
     <I18nProvider>
@@ -353,6 +426,8 @@ test('renders queued messages with edit, move, guide, and remove actions', () =>
   );
 
   expect(screen.getByText('已经在队列中')).toBeInTheDocument();
+  expect(screen.getByText('图片消息')).toBeInTheDocument();
+  expect(await screen.findByRole('img', { name: 'queued.png' })).toBeInTheDocument();
   fireEvent.click(screen.getAllByRole('button', { name: '修改排队消息' })[0]);
   expect(onEditQueuedMessage).toHaveBeenCalledWith(queuedMessages[0]);
 

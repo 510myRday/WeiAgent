@@ -313,6 +313,29 @@ export function assistantHasVisibleBody(message: UiMessage): boolean {
 }
 
 /**
+ * Locate the assistant bubble that owns the model turn currently streaming.
+ *
+ * Guidance (steer) messages are inserted optimistically before the backend has
+ * echoed them, so they have no server id yet and trail the assistant bubble.
+ * They must not split the turn or make the next assistant snapshot open a
+ * duplicate bubble when the turn finishes.
+ */
+export function findOpenAssistantTurnIndex(items: UiMessageItem[]): number {
+  let index = items.length - 1;
+  while (index >= 0) {
+    const item = items[index];
+    if (isUserMessage(item) && !item.id) {
+      index -= 1;
+      continue;
+    }
+    break;
+  }
+  if (index < 0) return -1;
+  const candidate = items[index];
+  return isAssistantMessage(candidate) && !candidate.system_event ? index : -1;
+}
+
+/**
  * An assistant event completes one model turn, not necessarily the whole run.
  * Keep the bubble streaming until the run manager emits the terminal `done` event.
  */
@@ -331,40 +354,45 @@ export function mergeAssistantEvent(items: UiMessageItem[], msg: UiMessage): UiM
       status: 'streaming' as const,
     }];
   }
+  const openTurnIndex = findOpenAssistantTurnIndex(items);
+  const openTurn = openTurnIndex >= 0 ? items[openTurnIndex] : undefined;
+
   if (msg.status === 'failed') {
-    if (last && isAssistantMessage(last)) {
-      return [
-        ...items.slice(0, -1),
-        {
-          ...last,
-          id: msg.id || last.id,
-          content: msg.content || last.content,
-          reasoning_content: msg.reasoning_content || last.reasoning_content,
-          usage: msg.usage ?? last.usage,
-          status: 'failed' as const,
-        },
-      ];
+    if (openTurn && isAssistantMessage(openTurn)) {
+      return items.map((item, index) => (
+        index === openTurnIndex
+          ? {
+            ...openTurn,
+            id: msg.id || openTurn.id,
+            content: msg.content || openTurn.content,
+            reasoning_content: msg.reasoning_content || openTurn.reasoning_content,
+            usage: msg.usage ?? openTurn.usage,
+            status: 'failed' as const,
+          }
+          : item
+      ));
     }
     return [...items, { ...msg, status: 'failed' as const }];
   }
 
-  if (last && isAssistantMessage(last)) {
-    const blocks = materializeAssistantBlocks(last);
-    return [
-      ...items.slice(0, -1),
-      {
-        ...last,
-        id: msg.id || last.id,
-        content: msg.content || last.content,
-        reasoning_content: msg.reasoning_content
-          ? mergeReasoningContent(last.reasoning_content, msg.reasoning_content)
-          : last.reasoning_content,
-        attachments: msg.attachments?.length ? msg.attachments : last.attachments,
-        usage: msg.usage ?? last.usage,
-        blocks: blocks.length ? blocks : undefined,
-        status: 'streaming' as const,
-      },
-    ];
+  if (openTurn && isAssistantMessage(openTurn)) {
+    const blocks = materializeAssistantBlocks(openTurn);
+    return items.map((item, index) => (
+      index === openTurnIndex
+        ? {
+          ...openTurn,
+          id: msg.id || openTurn.id,
+          content: msg.content || openTurn.content,
+          reasoning_content: msg.reasoning_content
+            ? mergeReasoningContent(openTurn.reasoning_content, msg.reasoning_content)
+            : openTurn.reasoning_content,
+          attachments: msg.attachments?.length ? msg.attachments : openTurn.attachments,
+          usage: msg.usage ?? openTurn.usage,
+          blocks: blocks.length ? blocks : undefined,
+          status: 'streaming' as const,
+        }
+        : item
+    ));
   }
   const blocks: AssistantBlock[] = [];
   if (msg.reasoning_content) blocks.push({ type: 'reasoning', content: msg.reasoning_content });
@@ -383,7 +411,11 @@ export function interruptActiveRun(
 ): UiMessageItem[] {
   let activeRunStart = -1;
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (isUserMessage(items[index])) {
+    const item = items[index];
+    // Guidance still waiting for the server echo must not hide the assistant
+    // turn that was actually interrupted.
+    if (isUserMessage(item) && !item.id) continue;
+    if (isUserMessage(item)) {
       activeRunStart = index;
       break;
     }

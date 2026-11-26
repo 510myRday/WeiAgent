@@ -485,7 +485,7 @@ async fn apply_pending_steers(
     let mut applied = false;
     while let Ok(input) = receiver.try_recv() {
         let content = input.content.trim();
-        if content.is_empty() {
+        if content.is_empty() && input.attachments.is_empty() {
             continue;
         }
         let message = ChatMessage {
@@ -500,7 +500,7 @@ async fn apply_pending_steers(
             created_at: Utc::now(),
             tool_calls: None,
             tool_call_id: None,
-            attachments: Vec::new(),
+            attachments: input.attachments,
             usage: None,
             shortcut_actions: Vec::new(),
             system_event: None,
@@ -509,7 +509,11 @@ async fn apply_pending_steers(
             .store
             .append_conversation_messages(message.conversation_id, std::slice::from_ref(&message))
             .await?;
-        messages.push(message.clone());
+        // Persist the original bytes for the UI, but send a compacted copy to
+        // the model just like a normally-sent user message.
+        let mut llm_message = message.clone();
+        crate::app::chat::normalize_attachments_for_llm(&mut llm_message.attachments).await?;
+        messages.push(llm_message);
         emit(events, AgentRunEvent::User(message)).await?;
         applied = true;
     }

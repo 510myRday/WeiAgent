@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -14,8 +20,8 @@ use uuid::Uuid;
 use super::*;
 use crate::{
     domain::{
-        Agent, ChatMessage, CreateAgentRequest, CreateConversationRequest,
-        CreateModelProviderRequest, ModelProvider, ProviderType,
+        Agent, ChatMessage, ChatRole, CreateAgentRequest, CreateConversationRequest,
+        CreateModelProviderRequest, ModelConfig, ModelProvider, ProviderType,
     },
     error::{AppError, AppResult},
     llm::{
@@ -77,6 +83,58 @@ impl ChatClient for MockChatClient {
     }
 }
 
+struct GatedChatClient {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    calls: AtomicUsize,
+    received: Mutex<Vec<Vec<ChatMessage>>>,
+}
+
+#[async_trait]
+impl ChatClient for GatedChatClient {
+    async fn complete(
+        &self,
+        _agent: &Agent,
+        _provider: &ModelProvider,
+        messages: &[ChatMessage],
+        _system_prompt: &str,
+        _options: crate::llm::client::RequestOptions,
+        _tools: Option<Vec<ToolDefinition>>,
+    ) -> AppResult<ChatCompletionOutput> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        self.received.lock().unwrap().push(messages.to_vec());
+        if call == 0 {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+        Ok(ChatCompletionOutput {
+            content: format!("turn {}", call + 1),
+            reasoning_content: String::new(),
+            openai_response_items: Vec::new(),
+            usage: Default::default(),
+            tool_calls: Vec::new(),
+        })
+    }
+
+    async fn stream(
+        &self,
+        _agent: &Agent,
+        _provider: &ModelProvider,
+        _messages: &[ChatMessage],
+        _system_prompt: &str,
+        _options: crate::llm::client::RequestOptions,
+        _tools: Option<Vec<ToolDefinition>>,
+    ) -> AppResult<ChatStream> {
+        Err(AppError::BadRequest(
+            "streaming is not used in this test".to_string(),
+        ))
+    }
+
+    async fn list_models(&self, _provider: &ModelProvider) -> AppResult<Vec<String>> {
+        Ok(vec!["test-model".to_string()])
+    }
+}
+
 struct MockLlmRegistry {
     client: DynChatClient,
 }
@@ -97,6 +155,13 @@ impl LlmRegistry for MockLlmRegistry {
 }
 
 async fn test_app() -> (Router, Uuid, Uuid, Uuid) {
+    test_app_with_client(Arc::new(MockChatClient), false).await
+}
+
+async fn test_app_with_client(
+    client: DynChatClient,
+    multimodal: bool,
+) -> (Router, Uuid, Uuid, Uuid) {
     let temp_dir = tempfile::tempdir().unwrap().keep();
     let store = Arc::new(Store::new(&temp_dir).await.unwrap());
     let provider = store
@@ -108,7 +173,21 @@ async fn test_app() -> (Router, Uuid, Uuid, Uuid) {
             api_key_labels: vec![],
             key_strategy: Default::default(),
             models: vec!["test-model".to_string(), "other-model".to_string()],
-            model_configs: Vec::new(),
+            model_configs: if multimodal {
+                vec![ModelConfig {
+                    model_id: "test-model".to_string(),
+                    multimodal: true,
+                    thinking: false,
+                    context_size: 128_000,
+                    input_price: None,
+                    output_price: None,
+                    cache_write_price: None,
+                    cache_read_price: None,
+                    image_options: None,
+                }]
+            } else {
+                Vec::new()
+            },
             extra_body: serde_json::Value::Null,
             prompt_cache: Default::default(),
             cache_capabilities: None,
@@ -143,9 +222,7 @@ async fn test_app() -> (Router, Uuid, Uuid, Uuid) {
     let app = build_router(AppState {
         api_security: ApiSecurity::disabled_for_tests(),
         store,
-        llm_registry: Arc::new(MockLlmRegistry {
-            client: Arc::new(MockChatClient),
-        }),
+        llm_registry: Arc::new(MockLlmRegistry { client }),
         llm_logger: Arc::new(LlmLogger::new(tempfile::tempdir().unwrap().path(), false).unwrap()),
         terminal_manager: TerminalManager::new_for_tests(),
         approval_manager: Arc::new(ApprovalManager::new()),
@@ -289,6 +366,84 @@ async fn sends_non_streaming_message_and_persists_chat() {
     assert_eq!(
         value["assistant"]["conversation_id"],
         conversation_id.to_string()
+    );
+}
+
+fn test_png_base64() -> String {
+    use base64::Engine as _;
+
+    let image = ::image::RgbaImage::from_pixel(1, 1, ::image::Rgba([255, 0, 0, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, ::image::ImageFormat::Png)
+        .expect("test PNG should encode");
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+}
+
+#[tokio::test]
+async fn steering_an_active_run_persists_attachments_and_sends_them_to_the_model() {
+    let client = Arc::new(GatedChatClient {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        calls: AtomicUsize::new(0),
+        received: Mutex::new(Vec::new()),
+    });
+    let (app, _, _, conversation_id) = test_app_with_client(client.clone(), true).await;
+
+    let response = post_message_run(
+        &app,
+        conversation_id,
+        json!({ "content": "start", "stream": false }),
+    )
+    .await;
+    let run_id = started_run_id(response).await;
+    tokio::time::timeout(Duration::from_secs(30), client.started.notified())
+        .await
+        .expect("the first model turn should start");
+
+    let steer_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/runs/{run_id}/steer"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "content": "",
+                        "attachments": [{
+                            "id": "steer-image",
+                            "name": "steer.png",
+                            "media_type": "image/png",
+                            "source_type": "base64",
+                            "data": test_png_base64(),
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(steer_response.status(), StatusCode::OK);
+
+    client.release.notify_one();
+    let status = wait_run_terminal(&app, &run_id).await;
+    assert_eq!(status, "completed");
+
+    let text = run_events_text(&app, &run_id).await;
+    let users = sse_event_payloads(&text, "user");
+    assert_eq!(users.len(), 2, "the run should replay the original and guided turns");
+    assert_eq!(users[1]["content"], "");
+    assert_eq!(users[1]["attachments"].as_array().map(Vec::len), Some(1));
+
+    let calls = client.received.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[1]
+            .iter()
+            .any(|message| message.role == ChatRole::User && message.attachments.len() == 1),
+        "the guided image should be part of the next model request"
     );
 }
 

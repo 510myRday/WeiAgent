@@ -182,6 +182,7 @@ export function ChatPanel({
     enqueueMessage,
     movePendingMessage,
     removePendingMessage,
+    hasActiveRun,
     steerActiveRun,
     steerPendingMessage,
     createNewConversation,
@@ -1105,9 +1106,15 @@ export function ChatPanel({
     }
   }, [activeConversationId, appendContextCompactionEvent, confirm, isCompressing, isSending, t, toast]);
 
-  const handleSteerMessage = useCallback((content: string) => {
-    void steerActiveRun(content);
-  }, [steerActiveRun]);
+  const handleSteerMessage = useCallback((content: string, attachments: ImageAttachment[]) => {
+    // While the initial run request is still in flight there is no run id to
+    // steer yet. Queue the message instead of dropping it.
+    if (!hasActiveRun()) {
+      handleSendMessage(content, attachments, effectiveGenerationMode, []);
+      return;
+    }
+    void steerActiveRun(content, attachments);
+  }, [effectiveGenerationMode, handleSendMessage, hasActiveRun, steerActiveRun]);
 
   const answerPlanModeQuestion = useCallback((answer: string) => {
     if (!answer.trim()) return;

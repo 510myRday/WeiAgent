@@ -53,6 +53,7 @@ pub struct RunRegistration {
 #[derive(Debug, Clone)]
 pub struct SteerMessage {
     pub content: String,
+    pub attachments: Vec<crate::domain::ImageAttachment>,
 }
 
 pub struct RunSubscription {

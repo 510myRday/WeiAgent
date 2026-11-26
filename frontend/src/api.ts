@@ -883,10 +883,14 @@ export function compressConversationContext(
   );
 }
 
-export function steerMessageRun(runId: string, content: string): Promise<void> {
+export function steerMessageRun(
+  runId: string,
+  content: string,
+  attachments: ImageAttachment[] = [],
+): Promise<void> {
   return request(`/api/runs/${encodeURIComponent(runId)}/steer`, {
     method: 'POST',
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, attachments }),
   });
 }
 

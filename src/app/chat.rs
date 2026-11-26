@@ -508,7 +508,9 @@ mod skill_prompt_tests {
     }
 }
 
-async fn normalize_attachments_for_llm(attachments: &mut [ImageAttachment]) -> AppResult<()> {
+pub(crate) async fn normalize_attachments_for_llm(
+    attachments: &mut [ImageAttachment],
+) -> AppResult<()> {
     for attachment in attachments {
         let bytes = match &attachment.source {
             ImageSource::Base64 { data } => STANDARD.decode(data).map_err(|_| {
@@ -584,7 +586,7 @@ fn detect_image_media_type(bytes: &[u8]) -> Option<String> {
     crate::image_util::detect_image_media_type(bytes).map(str::to_string)
 }
 
-fn validate_attachments(attachments: &[ImageAttachment]) -> AppResult<()> {
+pub(crate) fn validate_attachments(attachments: &[ImageAttachment]) -> AppResult<()> {
     if attachments.len() > MAX_IMAGE_ATTACHMENTS {
         return Err(AppError::BadRequest(format!(
             "a message can contain at most {MAX_IMAGE_ATTACHMENTS} images"

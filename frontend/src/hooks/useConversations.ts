@@ -36,6 +36,7 @@ import {
   appendTextDeltaToAssistant,
   appendReasoningDeltaToAssistant,
   assistantHasVisibleBody,
+  findOpenAssistantTurnIndex,
   genClientId,
   interruptActiveRun,
   isAbortError,
@@ -497,15 +498,20 @@ export function useConversations({
   const applyDelta = useCallback((delta: string) => {
     setMessages((current) => {
       const last = current[current.length - 1];
-      if (last && isAssistantMessage(last) && !last.system_event) {
-        // Keep one assistant bubble for the whole run, including post-tool text.
-        return [
-          ...current.slice(0, -1),
-          appendTextDeltaToAssistant(
-            { ...last, status: last.status === 'failed' ? last.status : 'streaming' },
-            delta,
-          ),
-        ];
+      // Keep one assistant bubble for the whole model turn, including
+      // post-tool text. Optimistic guidance messages may trail the bubble;
+      // they must not make the turn's remaining text land in a second bubble.
+      const turnIndex = findOpenAssistantTurnIndex(current);
+      const turn = turnIndex >= 0 ? current[turnIndex] : undefined;
+      if (turn && isAssistantMessage(turn)) {
+        return current.map((item, index) => (
+          index === turnIndex
+            ? appendTextDeltaToAssistant(
+              { ...turn, status: turn.status === 'failed' ? turn.status : 'streaming' },
+              delta,
+            )
+            : item
+        ));
       }
       return [
         ...current,
@@ -527,11 +533,12 @@ export function useConversations({
   const applyReasoningDelta = useCallback((delta: string) => {
     setMessages((current) => {
       const last = current[current.length - 1];
-      if (last && isAssistantMessage(last) && !last.system_event) {
-        return [
-          ...current.slice(0, -1),
-          appendReasoningDeltaToAssistant(last, delta),
-        ];
+      const turnIndex = findOpenAssistantTurnIndex(current);
+      const turn = turnIndex >= 0 ? current[turnIndex] : undefined;
+      if (turn && isAssistantMessage(turn)) {
+        return current.map((item, index) => (
+          index === turnIndex ? appendReasoningDeltaToAssistant(turn, delta) : item
+        ));
       }
       return [
         ...current,
@@ -638,14 +645,17 @@ export function useConversations({
         setPlanModePending(false);
         setRetryStatus(null);
         setMessages((current) => {
-          const last = current[current.length - 1];
-          if (last && isAssistantMessage(last) && last.status === 'streaming') {
-            if (!assistantHasVisibleBody(last)) {
-              return current.slice(0, -1);
-            }
-            return [...current.slice(0, -1), { ...last, status: 'done' as const }];
+          const turnIndex = findOpenAssistantTurnIndex(current);
+          const turn = turnIndex >= 0 ? current[turnIndex] : undefined;
+          if (!turn || !isAssistantMessage(turn) || turn.status !== 'streaming') {
+            return current;
           }
-          return current;
+          if (!assistantHasVisibleBody(turn)) {
+            return current.filter((_, index) => index !== turnIndex);
+          }
+          return current.map((item, index) => (
+            index === turnIndex ? { ...turn, status: 'done' as const } : item
+          ));
         });
         return;
       }
@@ -679,7 +689,16 @@ export function useConversations({
         const msg = toUiMessage(evt.data as Parameters<typeof toUiMessage>[0]);
         setMessages((current) => {
           if (current.some((item) => item.id && item.id === msg.id)) return current;
-          const optimisticIndex = current.findIndex((item) => isUserMessage(item) && !item.id && item.content === msg.content);
+          // Match the newest optimistic message so an image-only steer does not
+          // replace an unrelated older user turn that also has empty text.
+          let optimisticIndex = -1;
+          for (let index = current.length - 1; index >= 0; index -= 1) {
+            const item = current[index];
+            if (isUserMessage(item) && !item.id && item.content === msg.content) {
+              optimisticIndex = index;
+              break;
+            }
+          }
           if (optimisticIndex >= 0) {
             return current.map((item, index) => index === optimisticIndex ? { ...msg, clientId: item.clientId } : item);
           }
@@ -1262,13 +1281,15 @@ export function useConversations({
     });
   }, []);
 
-  const steerActiveRun = useCallback(async (content: string) => {
+  const hasActiveRun = useCallback(() => Boolean(activeRunIdRef.current), []);
+
+  const steerActiveRun = useCallback(async (content: string, attachments: ImageAttachment[] = []) => {
     const runId = activeRunIdRef.current;
-    if (!runId || !content.trim()) return;
+    if (!runId || (!content.trim() && attachments.length === 0)) return;
     const trimmedContent = content.trim();
-    const optimisticClientId = appendOptimisticSteerMessage(trimmedContent);
+    const optimisticClientId = appendOptimisticSteerMessage(trimmedContent, attachments);
     try {
-      await steerMessageRun(runId, trimmedContent);
+      await steerMessageRun(runId, trimmedContent, attachments);
     } catch (cause) {
       removeOptimisticMessage(optimisticClientId);
       onErrorRef.current?.(cause instanceof Error ? cause.message : 'Failed to guide the active run');
@@ -1285,7 +1306,7 @@ export function useConversations({
     setPendingMessages(remaining);
     const optimisticClientId = appendOptimisticSteerMessage(message.content, message.attachments);
     try {
-      await steerMessageRun(runId, message.content.trim());
+      await steerMessageRun(runId, message.content.trim(), message.attachments ?? []);
     } catch (cause) {
       removeOptimisticMessage(optimisticClientId);
       setPendingMessages((current) => {
@@ -1406,6 +1427,7 @@ export function useConversations({
     enqueueMessage,
     movePendingMessage,
     removePendingMessage,
+    hasActiveRun,
     steerActiveRun,
     steerPendingMessage,
     clearChat,

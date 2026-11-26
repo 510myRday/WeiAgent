@@ -2940,17 +2940,42 @@
   font-size: var(--font-size-label);
 }
 
-.composer-queue-attachment {
+.composer-queue-attachments {
   display: inline-flex;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
+  flex: 0 0 auto;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
+  gap: 3px;
   color: var(--color-primary-strong);
   font-size: var(--font-size-micro);
   line-height: 1;
+}
+
+.composer-queue-thumb {
+  display: block;
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--surface-subtle);
+}
+
+.composer-queue-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.composer-queue-thumb-more {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  gap: 1px;
+  padding: 0 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--surface-subtle);
 }
 
 .composer-queue-action {

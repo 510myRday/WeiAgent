@@ -15,7 +15,10 @@ use crate::{
     app::{
         AppState,
         agent_executor::{AgentRunEvent, run_agent},
-        chat::{prepare_chat, prepare_chat_context},
+        chat::{
+            normalize_attachments_for_llm, prepare_chat, prepare_chat_context,
+            validate_attachments,
+        },
         image::run_image,
         run_manager::{SequencedRunEvent, SteerMessage},
         tool_result::sanitize_tool_result_for_llm,
@@ -23,8 +26,8 @@ use crate::{
     domain::{
         AgentRun, AgentRunStatus, ChatMessage, ChatMessageStatus, ChatRole, ChatSystemEvent,
         ContextCompactionEvent, ContextCompactionSource, Conversation, ConversationMessagePage,
-        ConversationUsage, CreateConversationRequest, GenerationMode, SendMessageRequest,
-        ThinkingLevel, UpdateConversationRequest,
+        ConversationUsage, CreateConversationRequest, GenerationMode, ImageAttachment,
+        SendMessageRequest, ThinkingLevel, UpdateConversationRequest,
     },
     error::{AppError, AppResult},
     llm::client::RequestOptions,
@@ -372,6 +375,8 @@ pub async fn create_message_run(
 #[derive(Debug, Deserialize)]
 pub struct SteerRunRequest {
     pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<ImageAttachment>,
 }
 
 pub async fn steer_run(
@@ -380,17 +385,50 @@ pub async fn steer_run(
     Json(request): Json<SteerRunRequest>,
 ) -> AppResult<()> {
     let content = request.content.trim();
-    if content.is_empty() {
-        return Err(AppError::BadRequest(
-            "guidance content cannot be empty".to_string(),
-        ));
+    validate_steer_payload(content, &request.attachments)?;
+    if !request.attachments.is_empty() {
+        let run = state.run_manager.get(run_id)?;
+        let conversation = state.store.get_conversation(run.conversation_id).await?;
+        let agent = state.store.get_agent(conversation.agent_id).await?;
+        let provider = state
+            .store
+            .get_model_provider(agent.model_provider_id)
+            .await?;
+        let supports_multimodal = provider
+            .model_configs
+            .iter()
+            .any(|config| config.model_id == agent.model_id && config.multimodal);
+        if !supports_multimodal {
+            return Err(AppError::BadRequest(
+                "the selected model is not configured for multimodal image input".to_string(),
+            ));
+        }
+        // Decode once before accepting the guidance so a corrupt payload cannot
+        // abort the run that is already in progress when it is applied.
+        let mut probe = request.attachments.clone();
+        normalize_attachments_for_llm(&mut probe).await?;
     }
     state.run_manager.steer(
         run_id,
         SteerMessage {
             content: content.to_string(),
+            attachments: request.attachments,
         },
     )
+}
+
+fn validate_steer_payload(content: &str, attachments: &[ImageAttachment]) -> AppResult<()> {
+    if content.is_empty() && attachments.is_empty() {
+        return Err(AppError::BadRequest(
+            "guidance content and attachments cannot both be empty".to_string(),
+        ));
+    }
+    if content.chars().count() > 100_000 {
+        return Err(AppError::BadRequest(
+            "guidance content is too long".to_string(),
+        ));
+    }
+    validate_attachments(attachments)
 }
 
 pub async fn start_message_run(
@@ -848,4 +886,56 @@ fn json_event<T: serde::Serialize>(name: &'static str, value: &T) -> Event {
                 .event("error")
                 .data(format!("failed to serialize {name} event: {error}"))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image_attachment() -> ImageAttachment {
+        ImageAttachment {
+            id: "steer-image".to_string(),
+            name: "steer.png".to_string(),
+            media_type: "image/png".to_string(),
+            is_mask: false,
+            source: crate::domain::ImageSource::Base64 {
+                data: "iVBORw0KGgo=".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn steer_request_accepts_images_without_text() {
+        let request: SteerRunRequest = serde_json::from_value(serde_json::json!({
+            "content": "",
+            "attachments": [{
+                "id": "steer-image",
+                "name": "steer.png",
+                "media_type": "image/png",
+                "source_type": "base64",
+                "data": "iVBORw0KGgo="
+            }]
+        }))
+        .expect("steer payload with attachments should deserialize");
+
+        assert!(request.content.is_empty());
+        assert_eq!(request.attachments.len(), 1);
+        assert!(validate_steer_payload("", &request.attachments).is_ok());
+    }
+
+    #[test]
+    fn steer_request_rejects_empty_text_and_images() {
+        let error = validate_steer_payload("", &[])
+            .expect_err("steer needs text or an image");
+        assert!(error.to_string().contains("cannot both be empty"));
+    }
+
+    #[test]
+    fn steer_request_validates_attachments() {
+        let mut attachment = image_attachment();
+        attachment.media_type = "image/bmp".to_string();
+        let error = validate_steer_payload("look", &[attachment])
+            .expect_err("unsupported image types should be rejected");
+        assert!(error.to_string().contains("unsupported image type"));
+    }
 }
