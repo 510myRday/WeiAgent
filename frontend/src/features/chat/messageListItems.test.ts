@@ -1,4 +1,4 @@
-import { shouldShowAgentWaitingBubble } from './messageListItems';
+import { isActiveStreamingMessage, shouldShowAgentWaitingBubble } from './messageListItems';
 import type { UiMessageItem } from '../../types';
 
 function assistantMessage(): UiMessageItem {
@@ -30,4 +30,11 @@ test('shows a standalone retry bubble when no assistant bubble exists', () => {
     'waiting_for_model',
     { attempt: 1, maxAttempts: 3, reason: 'upstream error' },
   )).toBe(true);
+});
+
+test('only treats the newest streaming message as active', () => {
+  expect(isActiveStreamingMessage({ status: 'streaming' }, false)).toBe(false);
+  expect(isActiveStreamingMessage({ status: 'streaming' }, true)).toBe(true);
+  expect(isActiveStreamingMessage({ status: 'streaming' }, true, 'compacting_context')).toBe(false);
+  expect(isActiveStreamingMessage({ status: 'done' }, true)).toBe(false);
 });

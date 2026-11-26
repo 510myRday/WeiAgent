@@ -256,7 +256,12 @@ pub async fn compress_conversation_context(
     State(state): State<AppState>,
     Path(conversation_id): Path<Uuid>,
 ) -> AppResult<Json<ContextCompactionEvent>> {
-    let _registration = state.run_manager.create(conversation_id)?;
+    // Manual compaction needs the same conversation-level exclusion as an
+    // agent run, but it is not itself an AgentRun. Creating a run record here
+    // leaves an entry stuck in `running` because this request has no run loop
+    // that can call `RunManager::finish`; the frontend then resumes that ghost
+    // run and keeps showing the Stop button forever.
+    let _conversation_lock = state.run_manager.try_start(conversation_id)?;
     let settings = state.store.read_settings().await?;
     let prepared = prepare_chat_context(&state, conversation_id, ThinkingLevel::Off).await?;
     let history = state

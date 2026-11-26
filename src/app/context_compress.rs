@@ -184,6 +184,7 @@ pub fn build_llm_messages(
             .iter()
             .filter(|message| message.system_event.is_none())
             .cloned()
+            .map(clear_message_usage)
             .collect();
     };
     if checkpoint.summary.trim().is_empty() {
@@ -191,6 +192,7 @@ pub fn build_llm_messages(
             .iter()
             .filter(|message| message.system_event.is_none())
             .cloned()
+            .map(clear_message_usage)
             .collect();
     }
 
@@ -206,6 +208,7 @@ pub fn build_llm_messages(
                 .iter()
                 .filter(|message| message.system_event.is_none())
                 .cloned()
+                .map(clear_message_usage)
                 .collect();
         }
     };
@@ -215,6 +218,7 @@ pub fn build_llm_messages(
             .iter()
             .filter(|message| message.system_event.is_none())
             .cloned()
+            .map(clear_message_usage)
             .collect();
     }
 
@@ -424,39 +428,8 @@ pub fn fixed_request_tokens(system_prompt: &str, tools: Option<&[ToolDefinition]
         .saturating_add(16)
 }
 
-fn usage_context_tokens(message: &ChatMessage) -> Option<u64> {
-    message.usage.as_ref().map(|usage| {
-        let prompt_tokens = if usage.tokens.total_prompt_tokens > 0 {
-            usage.tokens.total_prompt_tokens
-        } else {
-            usage
-                .tokens
-                .input_tokens
-                .saturating_add(usage.tokens.cache_read_tokens)
-                .saturating_add(usage.tokens.cache_write_tokens)
-        };
-        prompt_tokens.saturating_add(usage.tokens.output_tokens)
-    })
-}
-
-fn latest_usage_context_tokens(messages: &[ChatMessage]) -> Option<(usize, u64)> {
-    messages
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, message)| usage_context_tokens(message).map(|tokens| (index, tokens)))
-}
-
 fn projected_context_tokens(messages: &[ChatMessage]) -> u64 {
-    let estimate = estimate_messages_tokens(messages);
-    match latest_usage_context_tokens(messages) {
-        Some((index, usage)) => usage
-            .saturating_add(estimate_messages_tokens(
-                &messages[index.saturating_add(1)..],
-            ))
-            .max(estimate),
-        None => estimate,
-    }
+    estimate_messages_tokens(messages)
 }
 
 fn clear_message_usage(mut message: ChatMessage) -> ChatMessage {
@@ -535,15 +508,7 @@ pub fn projected_request_tokens(
 /// Same as [`projected_request_tokens`] with a precomputed fixed-prompt token
 /// count, so per-iteration callers avoid re-serializing the tool definitions.
 pub fn projected_request_tokens_with_fixed(messages: &[ChatMessage], fixed_tokens: u64) -> u64 {
-    let full_estimate = estimate_messages_tokens(messages).saturating_add(fixed_tokens);
-    match latest_usage_context_tokens(messages) {
-        Some((index, usage)) => usage
-            .saturating_add(estimate_messages_tokens(
-                &messages[index.saturating_add(1)..],
-            ))
-            .max(full_estimate),
-        None => full_estimate,
-    }
+    estimate_messages_tokens(messages).saturating_add(fixed_tokens)
 }
 
 pub fn needs_compaction_with_fixed(
@@ -1306,6 +1271,26 @@ mod tests {
 
         assert!(built.iter().all(|message| message.usage.is_none()));
         assert!(projected_context_tokens(&built) < 1_000);
+    }
+
+    #[test]
+    fn context_window_estimate_ignores_historical_model_usage() {
+        let mut recent = msg(ChatRole::Assistant, "recent answer");
+        recent.usage = Some(ModelUsage {
+            tokens: TokenUsage {
+                total_prompt_tokens: 900_000,
+                input_tokens: 900_000,
+                output_tokens: 4_000,
+                ..TokenUsage::default()
+            },
+            total_tokens: 904_000,
+            cost_usd: None,
+            image_count: None,
+            provider_id: Uuid::new_v4(),
+            model_id: "test".to_string(),
+        });
+        let estimate = projected_request_tokens(&[recent], "system", None);
+        assert!(estimate < 100);
     }
 
     #[test]

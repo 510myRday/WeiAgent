@@ -1,6 +1,8 @@
 import type {
   AssistantBlock,
   ChatMessage,
+  ContextCompactionEvent,
+  ConversationUsage,
   ToolArguments,
   ToolCallState,
   ToolCallStatus,
@@ -19,6 +21,18 @@ export function genClientId(): string {
 
 export function isAbortError(cause: unknown): boolean {
   return cause instanceof DOMException && cause.name === 'AbortError';
+}
+
+/**
+ * The compacted context estimate is the newest snapshot of what the model can
+ * see. Keeping the pre-compaction usage here makes the composer ring disagree
+ * with the compaction separator until another model turn completes.
+ */
+export function applyContextCompactionUsage(
+  usage: ConversationUsage,
+  event: ContextCompactionEvent,
+): ConversationUsage {
+  return { ...usage, total_tokens: event.after_tokens };
 }
 
 export function toUiMessage(msg: ChatMessage & { role: 'user' | 'assistant' }): UiMessage {

@@ -8,7 +8,7 @@ use crate::domain::{
     ApiKeyStrategy, ChatMessage, ChatMessageStatus, ChatRole, ChatShortcutAction, ChatShortcutKind,
     ChatSystemEvent, ContextCheckpoint, ContextCompactionEvent, ContextCompactionSource,
     CreateAgentRequest, CreateConversationRequest, CreateModelProviderRequest, ImageAttachment,
-    ImageSource, ProviderType, UpdateAgentProfileRequest, UpdateAgentRequest,
+    ImageSource, ModelUsage, ProviderType, TokenUsage, UpdateAgentProfileRequest, UpdateAgentRequest,
     UpdateConversationRequest, UpdateModelProviderRequest,
 };
 
@@ -1834,4 +1834,119 @@ async fn rejects_duplicate_agent_avatar_combination() {
         .await;
 
     assert!(duplicate.is_err());
+}
+
+#[tokio::test]
+async fn compaction_marker_updates_conversation_usage_until_next_model_turn() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(temp_dir.path()).await.unwrap();
+    let provider = store
+        .create_model_provider(provider_request("Usage", "usage-model"))
+        .await
+        .unwrap();
+    let agent = store
+        .create_agent(CreateAgentRequest {
+            name: "Usage Agent".to_string(),
+            description: "Tracks context usage.".to_string(),
+            model_provider_id: provider.id,
+            model_id: "usage-model".to_string(),
+            avatar_icon: Some("sparkles".to_string()),
+            avatar_color: Some("#3b82f6".to_string()),
+        })
+        .await
+        .unwrap();
+    let conversation = store
+        .create_conversation(agent.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+
+    let base = |id: Uuid, content: &str| ChatMessage {
+        id,
+        agent_id: agent.id,
+        conversation_id: conversation.id,
+        role: ChatRole::Assistant,
+        content: content.to_string(),
+        reasoning_content: None,
+        openai_response_items: Vec::new(),
+        status: ChatMessageStatus::Done,
+        created_at: Utc::now(),
+        tool_calls: None,
+        tool_call_id: None,
+        attachments: Vec::new(),
+        usage: None,
+        shortcut_actions: Vec::new(),
+        system_event: None,
+    };
+
+    let mut before = base(Uuid::new_v4(), "before compaction");
+    before.usage = Some(ModelUsage {
+        tokens: TokenUsage {
+            total_prompt_tokens: 90_000,
+            input_tokens: 90_000,
+            output_tokens: 5_000,
+            ..TokenUsage::default()
+        },
+        total_tokens: 95_000,
+        cost_usd: None,
+        image_count: None,
+        provider_id: provider.id,
+        model_id: "usage-model".to_string(),
+    });
+    store
+        .append_conversation_messages(conversation.id, std::slice::from_ref(&before))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_conversation_usage(conversation.id).await.unwrap().total_tokens,
+        95_000
+    );
+
+    let mut marker = base(Uuid::new_v4(), "");
+    marker.system_event = Some(ChatSystemEvent::ContextCompacted(ContextCompactionEvent {
+        source: ContextCompactionSource::Automatic,
+        threshold_percent: 85,
+        before_tokens: 95_000,
+        after_tokens: 18_000,
+        created_at: Utc::now(),
+    }));
+    store
+        .append_conversation_messages(conversation.id, std::slice::from_ref(&marker))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_conversation_usage(conversation.id).await.unwrap().total_tokens,
+        18_000
+    );
+    assert_eq!(
+        store
+            .read_conversation_message_page(conversation.id, None, 50)
+            .await
+            .unwrap()
+            .usage
+            .total_tokens,
+        18_000
+    );
+
+    let mut after = base(Uuid::new_v4(), "after compaction");
+    after.usage = Some(ModelUsage {
+        tokens: TokenUsage {
+            total_prompt_tokens: 25_000,
+            input_tokens: 25_000,
+            output_tokens: 1_000,
+            ..TokenUsage::default()
+        },
+        total_tokens: 26_000,
+        cost_usd: None,
+        image_count: None,
+        provider_id: provider.id,
+        model_id: "usage-model".to_string(),
+    });
+    store
+        .append_conversation_messages(conversation.id, std::slice::from_ref(&after))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_conversation_usage(conversation.id).await.unwrap().total_tokens,
+        26_000
+    );
 }

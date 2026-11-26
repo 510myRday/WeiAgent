@@ -13,7 +13,8 @@ use uuid::Uuid;
 use crate::{
     domain::{
         ChatMessage, ChatMessageStatus, ChatRole, ChatShortcutAction, ChatShortcutKind,
-        ContextCheckpoint, Conversation, ConversationMessagePage, ConversationUsage, ModelUsage,
+        ChatSystemEvent, ContextCheckpoint, Conversation, ConversationMessagePage,
+        ConversationUsage, ModelUsage,
     },
     error::{AppError, AppResult},
 };
@@ -83,12 +84,26 @@ pub(super) fn title_from_first_user_message(messages: &[ChatMessage]) -> Option<
 }
 
 pub(super) fn conversation_usage(messages: &[ChatMessage]) -> ConversationUsage {
-    messages
-        .iter()
-        .rev()
-        .find_map(|message| message.usage.as_ref())
-        .map(latest_usage_snapshot)
-        .unwrap_or_default()
+    for message in messages.iter().rev() {
+        if let Some(usage) = message.usage.as_ref() {
+            return latest_usage_snapshot(usage);
+        }
+        if let Some(usage) = compaction_usage_snapshot(message) {
+            return usage;
+        }
+    }
+    ConversationUsage::default()
+}
+
+/// A compaction marker is the newest snapshot of the context window when no
+/// model call has happened since. Without this, the composer's context ring
+/// keeps showing the pre-compaction token count until the next model turn.
+fn compaction_usage_snapshot(message: &ChatMessage) -> Option<ConversationUsage> {
+    let ChatSystemEvent::ContextCompacted(event) = message.system_event.as_ref()?;
+    Some(ConversationUsage {
+        total_tokens: event.after_tokens,
+        ..ConversationUsage::default()
+    })
 }
 
 /// Latest model call is a snapshot of current context-window occupancy.
@@ -805,20 +820,35 @@ pub(super) fn read_usage_conn(
     conversation_id: Uuid,
 ) -> AppResult<ConversationUsage> {
     load_conversation(conn, conversation_id)?;
-    let usage_json: Option<String> = conn
-        .query_row(
-            "SELECT usage_json FROM conversation_messages
-             WHERE conversation_id = ?1 AND usage_json IS NOT NULL
-             ORDER BY seq DESC LIMIT 1",
-            [conversation_id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(usage_json) = usage_json else {
-        return Ok(ConversationUsage::default());
-    };
-    let usage: ModelUsage = serde_json::from_str(&usage_json)?;
-    Ok(latest_usage_snapshot(&usage))
+    // Walk newest-first so a compaction marker wins over the model usage that
+    // preceded it, while any later model call still wins over the marker.
+    let mut stmt = conn.prepare(
+        "SELECT usage_json, system_event_json FROM conversation_messages
+         WHERE conversation_id = ?1
+           AND (usage_json IS NOT NULL OR system_event_json IS NOT NULL)
+         ORDER BY seq DESC",
+    )?;
+    let mut rows = stmt.query([conversation_id.to_string()])?;
+    while let Some(row) = rows.next()? {
+        let usage_json: Option<String> = row.get(0)?;
+        if let Some(usage_json) = usage_json {
+            let usage: ModelUsage = serde_json::from_str(&usage_json)?;
+            return Ok(latest_usage_snapshot(&usage));
+        }
+        let system_event_json: Option<String> = row.get(1)?;
+        let Some(system_event_json) = system_event_json else {
+            continue;
+        };
+        let Ok(event) = serde_json::from_str::<ChatSystemEvent>(&system_event_json) else {
+            continue;
+        };
+        let ChatSystemEvent::ContextCompacted(event) = event;
+        return Ok(ConversationUsage {
+            total_tokens: event.after_tokens,
+            ..ConversationUsage::default()
+        });
+    }
+    Ok(ConversationUsage::default())
 }
 
 pub(super) fn append_messages_conn(

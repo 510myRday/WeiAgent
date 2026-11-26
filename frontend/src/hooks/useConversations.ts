@@ -32,6 +32,7 @@ import {
   updateConversation,
 } from '../api';
 import {
+  applyContextCompactionUsage,
   appendTextDeltaToAssistant,
   appendReasoningDeltaToAssistant,
   assistantHasVisibleBody,
@@ -726,6 +727,7 @@ export function useConversations({
       }
       if (evt.event === 'context_compacted') {
         const event = evt.data as ContextCompactionEvent;
+        setConversationUsage((current) => applyContextCompactionUsage(current, event));
         setMessages((current) => [...current, {
           id: '',
           agent_id: activeStreamRef.current.agentId,
@@ -1184,6 +1186,7 @@ export function useConversations({
     conversationId: string,
     event: ContextCompactionEvent,
   ) => {
+    setConversationUsage((current) => applyContextCompactionUsage(current, event));
     setMessages((current) => {
       if (current.some((item) => (
         item.conversation_id === conversationId

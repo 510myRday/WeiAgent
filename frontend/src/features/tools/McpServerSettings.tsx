@@ -143,7 +143,10 @@ export function McpServerSettings({
   const authActionLabel = authStatus === 'connected' || authStatus === 'authorized'
     ? t('tools.mcp.reauthorize')
     : t('tools.mcp.startLogin');
-  const authSupported = server.transport.type === 'stdio' || ('oauth' in server.transport && Boolean(server.transport.oauth));
+  // Remote MCP servers can advertise OAuth only after the first unauthenticated
+  // request (via WWW-Authenticate), so the auth panel must remain available
+  // even when the saved transport has no static oauth block.
+  const authSupported = server.transport.type === 'stdio' || server.transport.type === 'streamable_http' || server.transport.type === 'sse';
   const lastOperation = server.diagnostics?.last_operation;
   const lastOperationValue = lastOperation
     ? `${lastOperation}${server.diagnostics?.last_duration_ms != null ? ` (${server.diagnostics.last_duration_ms} ms)` : ''}; ${t('tools.mcp.retryCount')}: ${server.diagnostics?.retry_count ?? 0}`

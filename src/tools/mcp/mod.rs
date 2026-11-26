@@ -100,12 +100,12 @@ impl McpManager {
             .auth
             .state(
                 server.id,
-                matches!(server.transport, McpTransport::Stdio { .. })
-                    || matches!(
-                        &server.transport,
-                        McpTransport::StreamableHttp { oauth: Some(_), .. }
-                            | McpTransport::Sse { oauth: Some(_), .. }
-                    ),
+                matches!(
+                    &server.transport,
+                    McpTransport::Stdio { .. }
+                        | McpTransport::StreamableHttp { .. }
+                        | McpTransport::Sse { .. }
+                ),
             )
             .await)
     }
@@ -629,7 +629,7 @@ impl McpManager {
 mod auth_tests {
     use super::*;
     use super::{
-        auth::{contains_any, extract_authorize_url},
+        auth::{contains_any, extract_authorize_url, parse_authenticate_params},
         http::{parse_http_mcp_value, resolve_sse_message_endpoint},
         protocol::{format_mcp_stderr, is_mcp_remote},
         stdio::{normalize_stdio_args, normalize_stdio_launch, parse_content_length},
@@ -694,6 +694,18 @@ mod auth_tests {
             "waiting for authorization",
             &["waiting for authorization"]
         ));
+    }
+
+    #[test]
+    fn parses_mcp_bearer_challenge_parameters() {
+        let params = parse_authenticate_params(
+            r#"Bearer resource_metadata="https://mcp.example/.well-known/oauth-protected-resource",scope="mcp:connect",authorization_uri="https://auth.example/.well-known/oauth-authorization-server""#,
+        );
+        assert_eq!(
+            params.get("resource_metadata").map(String::as_str),
+            Some("https://mcp.example/.well-known/oauth-protected-resource")
+        );
+        assert_eq!(params.get("scope").map(String::as_str), Some("mcp:connect"));
     }
 
     #[test]

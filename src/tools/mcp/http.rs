@@ -57,7 +57,7 @@ pub(super) async fn rpc_streamable_http(
     let mut protocol_version = MCP_PROTOCOL_VERSION.to_string();
     let mut handshake = McpHandshake::default();
     let result = async {
-        let init = http_request(
+        let init = match http_request(
             &client,
             url,
             bearer_token,
@@ -68,7 +68,25 @@ pub(super) async fn rpc_streamable_http(
             identity_header,
             Some(1),
         )
-        .await?;
+        .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let message = error.to_string();
+                let challenge = message
+                    .strip_prefix("MCP_HTTP_UNAUTHORIZED|")
+                    .and_then(|value| value.split('|').next())
+                    .filter(|value| !value.is_empty());
+                if challenge.is_some() || message.starts_with("MCP_HTTP_UNAUTHORIZED|") {
+                    auth.handle_http_unauthorized(server, challenge).await?;
+                    return Err(AppError::Llm(
+                        "MCP authorization is required; the browser login flow has been started. Retry after completing it.".to_string(),
+                    ));
+                } else {
+                    return Err(error);
+                }
+            }
+        };
         session = init.1;
         handshake = parse_mcp_handshake(&init.0);
         if let Some(version) = init.0.get("protocolVersion").and_then(Value::as_str) {
@@ -270,8 +288,20 @@ pub(super) async fn http_request(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let auth_challenge = response
+        .headers()
+        .get(reqwest::header::WWW_AUTHENTICATE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .replace('|', "%7C");
     let text = read_limited_body(response, MAX_HTTP_BODY_BYTES).await?;
     if !status.is_success() {
+        if status.as_u16() == 401 {
+            return Err(AppError::Llm(format!(
+                "MCP_HTTP_UNAUTHORIZED|{auth_challenge}|{}",
+                truncate_error_body(&text)
+            )));
+        }
         return Err(AppError::Llm(format!(
             "MCP HTTP endpoint returned {status}: {}",
             truncate_error_body(&text)

@@ -4,6 +4,10 @@ use crate::domain::ToolResult;
 
 const MAX_TOOL_RESULT_STDOUT_CHARS: usize = 24_000;
 const MAX_TOOL_RESULT_STDERR_CHARS: usize = 4_000;
+// Structured MCP payloads are often a second copy of stdout. Keep them
+// bounded so a large design/document result cannot force compaction again on
+// the very next agent-loop iteration.
+const MAX_TOOL_RESULT_STRUCTURED_CHARS: usize = 24_000;
 const MAX_WEB_SEARCH_SNIPPET_CHARS: usize = 600;
 const MAX_WEB_SEARCH_CONTENT_EXCERPT_CHARS: usize = 2_000;
 const MAX_WEB_SEARCH_RESULTS_FOR_LLM: usize = 15;
@@ -161,27 +165,37 @@ pub(super) fn sanitize_stored_tool_content(content: &str) -> String {
 }
 
 fn sanitize_structured_content(content: &Value) -> Value {
-    let Some(object) = content.as_object() else {
-        return content.clone();
-    };
-    let mut object = object.clone();
-    if let Some(images) = object.get_mut("images").and_then(Value::as_array_mut) {
-        for image in images {
-            if let Some(image_object) = image.as_object_mut() {
-                // ImageAttachment flattens ImageSource, so Base64 data is
-                // stored beside source_type rather than under source.
-                image_object.remove("data");
-                if let Some(source) = image_object
-                    .get_mut("source")
-                    .and_then(Value::as_object_mut)
-                {
-                    source.remove("data");
+    let sanitized = if let Some(object) = content.as_object() {
+        let mut object = object.clone();
+        if let Some(images) = object.get_mut("images").and_then(Value::as_array_mut) {
+            for image in images {
+                if let Some(image_object) = image.as_object_mut() {
+                    // ImageAttachment flattens ImageSource, so Base64 data is
+                    // stored beside source_type rather than under source.
+                    image_object.remove("data");
+                    if let Some(source) = image_object
+                        .get_mut("source")
+                        .and_then(Value::as_object_mut)
+                    {
+                        source.remove("data");
+                    }
+                    image_object.insert("redacted".to_string(), Value::Bool(true));
                 }
-                image_object.insert("redacted".to_string(), Value::Bool(true));
             }
         }
+        Value::Object(object)
+    } else {
+        content.clone()
+    };
+    let serialized = sanitized.to_string();
+    if serialized.chars().count() <= MAX_TOOL_RESULT_STRUCTURED_CHARS {
+        sanitized
+    } else {
+        serde_json::json!({
+            "truncated": true,
+            "preview": trim_chars(&serialized, MAX_TOOL_RESULT_STRUCTURED_CHARS),
+        })
     }
-    Value::Object(object)
 }
 
 fn compact_tool_stdout(stdout: &str) -> String {

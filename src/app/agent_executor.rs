@@ -1862,6 +1862,24 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_tool_structured_content_is_bounded() {
+        let result = ToolResult::Completed {
+            stdout: "short".into(),
+            stderr: String::new(),
+            exit_code: 0,
+            duration_ms: 0,
+            runtime: Some("mcp".into()),
+            cwd: None,
+            output_cursor: 0,
+            structured_content: Some(json!({"content": "x".repeat(100_000)})),
+            is_error: false,
+        };
+        let value = sanitize_tool_result_for_llm(&result);
+        assert_eq!(value["structured_content"]["truncated"], true);
+        assert!(value["structured_content"]["preview"].as_str().unwrap().len() <= 24_000);
+    }
+
+    #[test]
     fn read_images_tool_message_uses_text_without_embedding_image_data() {
         let result = ToolResult::Completed {
             stdout: "图片读取成功：已读取 1 张图片，并已作为视觉上下文附加。".into(),

@@ -24,6 +24,7 @@ use super::env::{expand_mcp_value, safe_baseline_environment};
 use super::protocol::is_mcp_remote;
 use crate::{
     domain::{McpAuthState, McpAuthStatus, McpServer, McpTransport},
+    domain::mcp::McpOAuthConfig,
     error::{AppError, AppResult},
 };
 
@@ -33,6 +34,10 @@ pub(super) struct McpAuthRuntime {
     pub(super) states: Arc<Mutex<HashMap<Uuid, McpAuthState>>>,
     pub(super) browser_opened_at: Arc<Mutex<HashMap<Uuid, Instant>>>,
     pub(super) oauth_tasks: Arc<Mutex<HashMap<Uuid, JoinHandle<()>>>>,
+    /// OAuth metadata discovered from a remote MCP `WWW-Authenticate` challenge.
+    /// It is kept in memory because it is server metadata, while tokens remain
+    /// persisted in the private per-server auth directory.
+    pub(super) oauth_configs: Arc<Mutex<HashMap<Uuid, McpOAuthConfig>>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -53,6 +58,7 @@ impl McpAuthRuntime {
             states: Arc::new(Mutex::new(HashMap::new())),
             browser_opened_at: Arc::new(Mutex::new(HashMap::new())),
             oauth_tasks: Arc::new(Mutex::new(HashMap::new())),
+            oauth_configs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -280,17 +286,28 @@ impl McpAuthRuntime {
         }
         self.states.lock().await.remove(&server_id);
         self.browser_opened_at.lock().await.remove(&server_id);
+        self.oauth_configs.lock().await.remove(&server_id);
         let _ = fs::remove_dir_all(self.session_dir(server_id)).await;
         self.default_state(server_id)
     }
 
     pub(super) async fn oauth_access_token(&self, server: &McpServer) -> Option<String> {
-        let oauth = match &server.transport {
+        let discovered = if let Some(config) = self.oauth_configs.lock().await.get(&server.id).cloned() {
+            Some(config)
+        } else {
+            let path = self.session_dir(server.id).join("oauth-config.json");
+            fs::read_to_string(path)
+                .await
+                .ok()
+                .and_then(|content| serde_json::from_str::<McpOAuthConfig>(&content).ok())
+        };
+        let configured = match &server.transport {
             McpTransport::StreamableHttp { oauth, .. } | McpTransport::Sse { oauth, .. } => {
                 oauth.as_ref()
             }
             McpTransport::Stdio { .. } => None,
-        }?;
+        };
+        let oauth = discovered.as_ref().or(configured)?;
         let path = self.session_dir(server.id).join("oauth-token.json");
         let content = fs::read_to_string(&path).await.ok()?;
         let mut token = serde_json::from_str::<McpOAuthToken>(&content).ok()?;
@@ -344,6 +361,14 @@ impl McpAuthRuntime {
             McpTransport::Stdio { .. } => None,
         }
         .ok_or_else(|| AppError::BadRequest("MCP OAuth configuration is missing".to_string()))?;
+        self.start_oauth_with_config(server, oauth).await
+    }
+
+    async fn start_oauth_with_config(
+        &self,
+        server: &McpServer,
+        oauth: McpOAuthConfig,
+    ) -> AppResult<McpAuthState> {
         if oauth.authorize_url.trim().is_empty()
             || oauth.token_url.trim().is_empty()
             || oauth.client_id.trim().is_empty()
@@ -530,6 +555,149 @@ impl McpAuthRuntime {
         Ok(self.state(server.id, true).await)
     }
 
+    /// Start OAuth from the standard MCP 401 challenge. Figma's remote MCP
+    /// endpoint intentionally omits a static OAuth block from user config and
+    /// advertises the protected-resource and authorization-server metadata in
+    /// `WWW-Authenticate` instead.
+    pub(super) async fn handle_http_unauthorized(
+        &self,
+        server: &McpServer,
+        challenge: Option<&str>,
+    ) -> AppResult<bool> {
+        let current = self.state(server.id, true).await;
+        if matches!(
+            current.status,
+            McpAuthStatus::AuthPending
+                | McpAuthStatus::BrowserOpened
+                | McpAuthStatus::WaitingCallback
+                | McpAuthStatus::Authorized
+        ) {
+            return Ok(true);
+        }
+        let has_configured_oauth = matches!(
+            &server.transport,
+            McpTransport::StreamableHttp { oauth: Some(_), .. }
+                | McpTransport::Sse { oauth: Some(_), .. }
+        );
+        if has_configured_oauth {
+            self.start_oauth(server).await?;
+            return Ok(true);
+        }
+        let challenge = challenge.unwrap_or_default();
+        if !challenge.to_ascii_lowercase().starts_with("bearer") {
+            return Ok(false);
+        }
+        let params = parse_authenticate_params(challenge);
+        let resource_metadata = params.get("resource_metadata").cloned();
+        let authorization_uri = params.get("authorization_uri").cloned();
+        let scope = params
+            .get("scope")
+            .cloned()
+            .unwrap_or_else(|| "mcp:connect".to_string());
+        let client = reqwest::Client::new();
+        let resource = if let Some(url) = resource_metadata {
+            client
+                .get(url)
+                .send()
+                .await
+                .map_err(|error| AppError::Llm(format!("MCP OAuth metadata request failed: {error}")))?
+                .json::<Value>()
+                .await
+                .map_err(|error| AppError::Llm(format!("MCP OAuth metadata response was invalid: {error}")))?
+        } else {
+            Value::Null
+        };
+        let issuer = resource
+            .get("authorization_servers")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(Value::as_str)
+            .or(authorization_uri.as_deref())
+            .ok_or_else(|| AppError::Llm("MCP 401 did not advertise an authorization server".to_string()))?;
+        let metadata_url = if issuer.ends_with("/.well-known/oauth-authorization-server") {
+            issuer.to_string()
+        } else {
+            format!(
+                "{}/.well-known/oauth-authorization-server",
+                issuer.trim_end_matches('/')
+            )
+        };
+        let metadata = client
+            .get(&metadata_url)
+            .send()
+            .await
+            .map_err(|error| AppError::Llm(format!("MCP OAuth server discovery failed: {error}")))?
+            .json::<Value>()
+            .await
+            .map_err(|error| AppError::Llm(format!("MCP OAuth server metadata was invalid: {error}")))?;
+        let authorize_url = metadata
+            .get("authorization_endpoint")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::Llm("MCP OAuth metadata has no authorization endpoint".to_string()))?;
+        let token_url = metadata
+            .get("token_endpoint")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::Llm("MCP OAuth metadata has no token endpoint".to_string()))?;
+        let registration_url = metadata
+            .get("registration_endpoint")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::Llm("MCP OAuth server does not support client registration; configure a pre-registered client_id".to_string()))?;
+        let redirect_port = 8765;
+        let redirect_uri = format!("http://127.0.0.1:{redirect_port}/callback");
+        let registration = client
+            .post(registration_url)
+            .json(&serde_json::json!({
+                "client_name": "WeiAgent",
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+                "scope": scope,
+            }))
+            .send()
+            .await
+            .map_err(|error| AppError::Llm(format!("MCP OAuth client registration failed: {error}")))?;
+        if !registration.status().is_success() {
+            let status = registration.status();
+            let body = registration.text().await.unwrap_or_default();
+            let message = if status.as_u16() == 403 {
+                "Figma rejected WeiAgent as an MCP OAuth client (the Figma MCP Catalog currently requires client approval). Configure an approved client_id or request WeiAgent approval."
+            } else {
+                "MCP OAuth client registration was rejected"
+            };
+            let detail = format!("{message}: {status} {}", truncate_auth_error(&body));
+            self.mark_error(server.id, detail.clone()).await;
+            return Err(AppError::Llm(detail));
+        }
+        let registration = registration
+            .json::<Value>()
+            .await
+            .map_err(|error| AppError::Llm(format!("MCP OAuth registration response was invalid: {error}")))?;
+        let client_id = registration
+            .get("client_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::Llm("MCP OAuth registration response has no client_id".to_string()))?;
+        let config = McpOAuthConfig {
+            authorize_url: authorize_url.to_string(),
+            token_url: token_url.to_string(),
+            client_id: client_id.to_string(),
+            client_secret: registration.get("client_secret").and_then(Value::as_str).map(str::to_string),
+            scopes: vec!["mcp:connect".to_string()],
+            redirect_port: Some(redirect_port),
+            redirect_uri: Some(redirect_uri),
+        };
+        self.oauth_configs.lock().await.insert(server.id, config.clone());
+        let dir = self.session_dir(server.id);
+        if crate::fsutil::ensure_private_dir(&dir).await.is_ok() {
+            if let Ok(serialized) = serde_json::to_string_pretty(&config) {
+                let _ = crate::fsutil::write_atomic(&dir.join("oauth-config.json"), serialized).await;
+                let _ = crate::fsutil::set_private_file(&dir.join("oauth-config.json")).await;
+            }
+        }
+        self.start_oauth_with_config(server, config).await?;
+        Ok(true)
+    }
+
     pub(super) async fn cleanup_orphans(&self, active_server_ids: &HashSet<Uuid>) {
         let Ok(mut entries) = fs::read_dir(&self.root).await else {
             return;
@@ -603,6 +771,30 @@ pub(super) fn extract_authorize_url(line: &str, lower: &str) -> Option<String> {
             token.trim_matches(|ch: char| matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | ','));
         (value.starts_with("http://") || value.starts_with("https://")).then(|| value.to_string())
     })
+}
+
+pub(super) fn parse_authenticate_params(value: &str) -> HashMap<String, String> {
+    let mut result = HashMap::new();
+    let Some(rest) = value.split_once(' ').map(|(_, rest)| rest) else {
+        return result;
+    };
+    for item in rest.split(',') {
+        let Some((key, raw)) = item.trim().split_once('=') else {
+            continue;
+        };
+        let value = raw.trim().trim_matches('"').to_string();
+        result.insert(key.trim().to_ascii_lowercase(), value);
+    }
+    result
+}
+
+fn truncate_auth_error(value: &str) -> String {
+    let value = value.trim();
+    if value.len() <= 240 {
+        value.to_string()
+    } else {
+        format!("{}…", &value[..240])
+    }
 }
 
 pub(super) fn open_browser_url(url: &str) -> Result<(), String> {

@@ -1022,6 +1022,7 @@ function dispatchStreamEvent(
     event === 'user'
     || event === 'assistant'
     || event === 'usage'
+    || event === 'context_compacted'
     || event === 'phase'
     || event === 'retry'
     || event === 'tool_call_started'

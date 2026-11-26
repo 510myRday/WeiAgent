@@ -1,4 +1,5 @@
 import {
+  applyContextCompactionUsage,
   appendReasoningDeltaToAssistant,
   appendTextDeltaToAssistant,
   collectPlanModeAnswers,
@@ -7,7 +8,7 @@ import {
   upsertToolOnMessages,
   toUiMessageItems,
 } from './conversationMessages';
-import type { UiMessage } from '../types';
+import type { ConversationUsage, UiMessage } from '../types';
 
 function assistant(overrides: Partial<UiMessage> = {}): UiMessage {
   return {
@@ -240,4 +241,27 @@ test('maps plan answers to their own interaction call id', () => {
   expect(collectPlanModeAnswers(messages)).toEqual({
     'call-1': '计划问题回答：\n- route: clip',
   });
+});
+
+test('uses the compacted token estimate for the context ring', () => {
+  const usage: ConversationUsage = {
+    input_tokens: 90_000,
+    output_tokens: 5_000,
+    cache_write_tokens: 0,
+    cache_read_tokens: 10_000,
+    total_tokens: 105_000,
+    cost_usd: 0.12,
+  };
+
+  const next = applyContextCompactionUsage(usage, {
+    source: 'automatic',
+    threshold_percent: 85,
+    before_tokens: 105_000,
+    after_tokens: 18_000,
+    created_at: '2026-11-26T02:00:00Z',
+  });
+
+  expect(next.total_tokens).toBe(18_000);
+  expect(next.cost_usd).toBe(0.12);
+  expect(usage.total_tokens).toBe(105_000);
 });

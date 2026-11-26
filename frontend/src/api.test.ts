@@ -94,6 +94,47 @@ test('streamRunEvents keeps blank lines inside a JSON text delta', async () => {
   });
 });
 
+test('streamRunEvents forwards context compaction events while a run is active', async () => {
+  const compaction = {
+    source: 'automatic',
+    threshold_percent: 85,
+    before_tokens: 12000,
+    after_tokens: 5000,
+    created_at: '2026-11-26T02:00:00Z',
+  };
+  const payload = [
+    'id: 1',
+    'event: context_compacted',
+    `data: ${JSON.stringify(compaction)}`,
+    '',
+    'id: 2',
+    'event: done',
+    'data: ok',
+    '',
+    '',
+  ].join('\n');
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(payload));
+      controller.close();
+    },
+  });
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true,
+    body,
+    statusText: 'OK',
+  } as Response)));
+  const events: StreamEvent[] = [];
+
+  await streamRunEvents('run-1', 0, (event) => events.push(event));
+
+  expect(events[0]).toEqual({
+    event: 'context_compacted',
+    data: compaction,
+    sequence: 1,
+  });
+});
+
 test('streamRunEvents reports malformed text deltas as stream errors', async () => {
   const payload = [
     'event: delta',

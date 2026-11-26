@@ -279,6 +279,7 @@ export const MessageListItem = memo(function MessageListItem({
   return (
     <MessageRow
       message={item}
+      isLastMessage={isLastMessage}
       showTimeSeparator={shouldShowTimeSeparator(item, previous)}
       timeSeparatorLabel={formatTimelineTime(item.created_at)}
       participantName={item.role === 'user' ? t('chat.you') : activeAgent ? agentDisplayName(activeAgent, t) : 'Assistant'}
@@ -358,6 +359,14 @@ export function shouldShowAgentWaitingBubble(
   return true;
 }
 
+export function isActiveStreamingMessage(
+  message: Pick<UiMessage, 'status'>,
+  isLastMessage: boolean,
+  runPhase: AgentRunPhase = 'waiting_for_model',
+): boolean {
+  return isLastMessage && message.status === 'streaming' && runPhase !== 'compacting_context';
+}
+
 export function WaitingBubble({
   agent,
   settings,
@@ -404,6 +413,7 @@ export function WaitingBubble({
 
 const MessageRow = memo(function MessageRow({
   message,
+  isLastMessage,
   showTimeSeparator,
   timeSeparatorLabel,
   participantName,
@@ -427,6 +437,7 @@ const MessageRow = memo(function MessageRow({
   onPlanModeRevise,
 }: {
   message: UiMessage;
+  isLastMessage: boolean;
   showTimeSeparator: boolean;
   timeSeparatorLabel: string;
   participantName: string;
@@ -678,6 +689,7 @@ const MessageRow = memo(function MessageRow({
                 ) : null}
                 <MessageContent
                   message={message}
+                  isLastMessage={isLastMessage}
                   agentId={agent?.id ?? ''}
                   mcpServers={mcpServers}
                   retryStatus={retryStatus}
@@ -760,6 +772,7 @@ export function MessageAvatar({
 
 function MessageContent({
   message,
+  isLastMessage,
   agentId,
   mcpServers,
   retryStatus,
@@ -774,6 +787,7 @@ function MessageContent({
   onPlanModeRevise,
 }: {
   message: UiMessage;
+  isLastMessage: boolean;
   agentId: string;
   mcpServers: McpServer[];
   retryStatus: RetryStatus | null;
@@ -792,26 +806,30 @@ function MessageContent({
   const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | null>(null);
   const [imageDisplaySizes, setImageDisplaySizes] = useState<Record<string, MessageImageDisplaySize>>({});
   const blocks = message.blocks ?? [];
+  // A run can leave an older assistant message marked as streaming when the
+  // user steers the run or context compaction inserts a separator. Only the
+  // newest assistant bubble owns transient loading indicators in that case.
+  const isActiveStreaming = isActiveStreamingMessage(message, isLastMessage, runPhase);
   const displayContent = stripPlanModeProtocol(shortcutPresentation(message).content);
   const tools = blocks
     .filter((block): block is Extract<NonNullable<UiMessage['blocks']>[number], { type: 'tool' }> => block.type === 'tool')
     .map((block) => block.tool);
   const showRetryStatus = Boolean(retryStatus) && runPhase !== 'compacting_context';
   const emptyStreaming = (
-    message.status === 'streaming'
+    isActiveStreaming
     && !message.content
     && !message.reasoning_content
     && tools.length === 0
     && !showRetryStatus
   );
   const waitingAfterTool = (
-    message.status === 'streaming'
+    isActiveStreaming
     && blocks[blocks.length - 1]?.type === 'tool'
     && !showRetryStatus
   );
   const messageRows = groupToolBlocks(blocks);
   const showPlanLoading = planModePending
-    && message.status === 'streaming'
+    && isActiveStreaming
     && !blocks.some((block) => block.type === 'tool' && block.tool.name === 'plan_mode_interaction');
   const showPlanStreaming = showPlanLoading && Boolean(planModeEvent);
   if (emptyStreaming) {
@@ -953,14 +971,14 @@ function MessageContent({
                 <ReasoningDisclosure
                   key={`reasoning-${row.sourceIndex}`}
                   content={row.block.content}
-                  isStreaming={message.status === 'streaming' && row.sourceIndex === blocks.length - 1}
+                  isStreaming={isActiveStreaming && row.sourceIndex === blocks.length - 1}
                 />
               );
             }
             if (row.type === 'text') {
               const blockContent = stripPlanModeProtocol(row.block.content);
               if (!blockContent) return null;
-              const isStreamingTail = message.status === 'streaming' && row.sourceIndex === blocks.length - 1;
+              const isStreamingTail = isActiveStreaming && row.sourceIndex === blocks.length - 1;
               return (
                 <div
                   key={`text-${row.sourceIndex}`}
@@ -1011,8 +1029,8 @@ function MessageContent({
           {waitingAfterTool ? <TypingIndicator label={t('chat.sending')} /> : null}
         </>
       ) : displayContent ? (
-        <div className={`message-markdown${message.status === 'streaming' ? ' streaming-content' : ''}`}>
-          {message.status === 'streaming' ? (
+        <div className={`message-markdown${isActiveStreaming ? ' streaming-content' : ''}`}>
+          {isActiveStreaming ? (
             <StreamingMarkdown content={displayContent} />
           ) : (
             <MarkdownContent content={displayContent} />

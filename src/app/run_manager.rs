@@ -488,6 +488,16 @@ mod tests {
     }
 
     #[test]
+    fn conversation_lock_does_not_create_an_active_run() {
+        let manager = RunManager::new();
+        let conversation_id = Uuid::new_v4();
+        let lock = manager.try_start(conversation_id).unwrap();
+        assert!(manager.active_for_conversation(conversation_id).is_none());
+        drop(lock);
+        assert!(manager.create(conversation_id).is_ok());
+    }
+
+    #[test]
     fn replays_events_after_requested_sequence() {
         let manager = RunManager::new();
         let registration = manager.create(Uuid::new_v4()).unwrap();
