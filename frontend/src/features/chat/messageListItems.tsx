@@ -53,6 +53,7 @@ import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { ToolDisclosure } from './ToolDisclosure';
 import { ToolCallGroup } from './ToolCallGroup';
 import { classifyRetryReason } from './retryReason';
+import { getMessageActionState } from './messageActionState';
 import { userErrorMessage } from '../../utils/userError';
 import { parsePlanModeInteraction, stripPlanModeProtocol } from './planModeProtocol';
 import type { PlanModeEvent } from './planModeProtocol';
@@ -214,6 +215,7 @@ type MessageActions = {
 export const MessageListItem = memo(function MessageListItem({
   item,
   previous,
+  previousUser,
   activeAgent,
   settings,
   isSending,
@@ -236,6 +238,7 @@ export const MessageListItem = memo(function MessageListItem({
 }: {
   item: UiMessageItem;
   previous?: UiMessageItem;
+  previousUser?: UiMessageItem;
   activeAgent?: Agent;
   settings: AppSettings;
   isSending: boolean;
@@ -279,6 +282,7 @@ export const MessageListItem = memo(function MessageListItem({
   return (
     <MessageRow
       message={item}
+      previousUser={previousUser}
       isLastMessage={isLastMessage}
       showTimeSeparator={shouldShowTimeSeparator(item, previous)}
       timeSeparatorLabel={formatTimelineTime(item.created_at)}
@@ -413,6 +417,7 @@ export function WaitingBubble({
 
 const MessageRow = memo(function MessageRow({
   message,
+  previousUser,
   isLastMessage,
   showTimeSeparator,
   timeSeparatorLabel,
@@ -437,6 +442,7 @@ const MessageRow = memo(function MessageRow({
   onPlanModeRevise,
 }: {
   message: UiMessage;
+  previousUser?: UiMessageItem;
   isLastMessage: boolean;
   showTimeSeparator: boolean;
   timeSeparatorLabel: string;
@@ -489,9 +495,12 @@ const MessageRow = memo(function MessageRow({
     supportsImages,
     interactionDisabled: actionsDisabled,
   });
-  const canRestart = isUser && Boolean(message.id) && message.status !== 'streaming';
-  const canCopy = isUser && Boolean(message.content);
-  const showMessageActions = isUser && (canCopy || canRestart);
+  const isActiveStreaming = isActiveStreamingMessage(message, isLastMessage, runPhase);
+  const { canCopy, canEdit, canRetry, retrySource } = getMessageActionState(message, previousUser, {
+    isActiveStreaming,
+  });
+  const retryShortcutActions = retrySource ? shortcutPresentation(retrySource).actions : [];
+  const showMessageActions = canCopy || canEdit || canRetry;
 
   useLayoutEffect(() => {
     const input = editInputRef.current;
@@ -707,39 +716,45 @@ const MessageRow = memo(function MessageRow({
               </div>
               {showMessageActions ? (
                 <div className="message-actions">
-                  <button
-                    className="message-action-button"
-                    type="button"
-                    onClick={() => void copy(message.content)}
-                    disabled={!canCopy}
-                    aria-label={t(copied ? 'chat.copied' : 'chat.copy')}
-                    title={t(copied ? 'chat.copied' : 'chat.copy')}
-                  >
-                    {copied ? <Check size={15} /> : <Copy size={15} />}
-                  </button>
-                  {canRestart ? (
-                    <>
-                      <button
-                        className="message-action-button"
-                        type="button"
-                        onClick={beginEditing}
-                        disabled={actionsDisabled}
-                        aria-label={t('chat.editMessage')}
-                        title={t('chat.editMessage')}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        className="message-action-button"
-                        type="button"
-                        onClick={() => onRestart(message.id, message.content, message.attachments, shortcutView.actions)}
-                        disabled={actionsDisabled}
-                        aria-label={t('chat.retryMessage')}
-                        title={t('chat.retryMessage')}
-                      >
-                        <RotateCcw size={15} />
-                      </button>
-                    </>
+                  {canCopy ? (
+                    <button
+                      className="message-action-button"
+                      type="button"
+                      onClick={() => void copy(message.content)}
+                      aria-label={t(copied ? 'chat.copied' : 'chat.copy')}
+                      title={t(copied ? 'chat.copied' : 'chat.copy')}
+                    >
+                      {copied ? <Check size={15} /> : <Copy size={15} />}
+                    </button>
+                  ) : null}
+                  {canEdit ? (
+                    <button
+                      className="message-action-button"
+                      type="button"
+                      onClick={beginEditing}
+                      disabled={actionsDisabled}
+                      aria-label={t('chat.editMessage')}
+                      title={t('chat.editMessage')}
+                    >
+                      <Pencil size={15} />
+                    </button>
+                  ) : null}
+                  {canRetry && retrySource ? (
+                    <button
+                      className="message-action-button"
+                      type="button"
+                      onClick={() => onRestart(
+                        retrySource.id,
+                        retrySource.content,
+                        retrySource.attachments,
+                        retryShortcutActions,
+                      )}
+                      disabled={actionsDisabled}
+                      aria-label={t('chat.retryMessage')}
+                      title={t('chat.retryMessage')}
+                    >
+                      <RotateCcw size={15} />
+                    </button>
                   ) : null}
                 </div>
               ) : null}

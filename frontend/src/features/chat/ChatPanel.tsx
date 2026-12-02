@@ -18,7 +18,7 @@ import type {
   UpdateAgentPayload,
   ChatShortcutAction,
 } from '../../types';
-import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, approveToolCall, compressConversationContext, readAgentMcpConfig, readAgentSkillsConfig, readAgentToolsConfig, readTaskPlans, updateAgentToolsConfig } from '../../api';
+import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, AGENT_TOOLS_CONFIG_CHANGED_EVENT, approveToolCall, compressConversationContext, readAgentMcpConfig, readAgentSkillsConfig, readAgentToolsConfig, readTaskPlans, updateAgentToolsConfig } from '../../api';
 import type { McpServer, SkillSettings, TaskPlan, AgentToolsSettings } from '../../toolTypes';
 import { useI18n } from '../../i18n';
 import { useConversations, usePageVisibility } from '../../hooks';
@@ -36,7 +36,7 @@ import { ChatAgentSelect } from './ChatAgentSelect';
 import { ConversationRow } from './ConversationRow';
 import { TaskPlanPanel } from './TaskPlanPanel';
 import { parsePlanModeInteraction } from './planModeProtocol';
-import { getTaskPlanSyncKey } from './taskPlanSync';
+import { getTaskPlanSyncKey, shouldShowTaskPlanPanel } from './taskPlanSync';
 import { MessageAvatar, MessageList, type MessageListHandle } from './MessageList';
 import { MessageTimeline, type MessageTimelineItem } from './MessageTimeline';
 import { materializeImageAttachment } from './imageAttachments';
@@ -421,6 +421,13 @@ export function ChatPanel({
     return null;
   }, [isSending, persistedPlanInteraction, planMode, planModeInteraction, planModeStreamingInteraction]);
   const taskPlanSyncKey = useMemo(() => getTaskPlanSyncKey(messages), [messages]);
+  const isTaskPlanningEnabled = Boolean(agentTools?.effective.task_planning.enabled);
+  const showTaskPlanPanel = shouldShowTaskPlanPanel({
+    hasActiveConversation: Boolean(activeConversationId),
+    taskPlanningEnabled: isTaskPlanningEnabled,
+    supportsImageGeneration,
+    planMode,
+  });
   const activeConversation = activeAgent
     ? conversations.find((conversation) => conversation.id === activeConversationId)
     : undefined;
@@ -434,7 +441,7 @@ export function ChatPanel({
 
   const refreshTaskPlan = useCallback(async (silent = false) => {
     const requestId = ++taskPlanRequestRef.current;
-    if (!activeConversationId) {
+    if (!activeConversationId || !isTaskPlanningEnabled) {
       setTaskPlans([]);
       setIsTaskPlanLoading(false);
       return;
@@ -453,7 +460,7 @@ export function ChatPanel({
     } finally {
       if (requestId === taskPlanRequestRef.current) setIsTaskPlanLoading(false);
     }
-  }, [activeConversationId, t, toast]);
+  }, [activeConversationId, isTaskPlanningEnabled, t, toast]);
 
   useEffect(() => {
     setTaskPlans([]);
@@ -479,7 +486,19 @@ export function ChatPanel({
           // Keep the current list when a follow-up refresh fails.
         });
     };
+    const handleToolsConfigChanged = (event: Event) => {
+      const agentId = (event as CustomEvent<{ agentId?: string }>).detail?.agentId;
+      if (agentId !== activeAgentId) return;
+      void readAgentToolsConfig(activeAgentId)
+        .then((tools) => {
+          if (!cancelled) setAgentTools(tools);
+        })
+        .catch(() => {
+          // Keep the current tool state when a follow-up refresh fails.
+        });
+    };
     window.addEventListener(AGENT_SKILLS_CONFIG_CHANGED_EVENT, handleSkillsConfigChanged);
+    window.addEventListener(AGENT_TOOLS_CONFIG_CHANGED_EVENT, handleToolsConfigChanged);
 
     void Promise.allSettled([
       readAgentMcpConfig(activeAgentId),
@@ -526,6 +545,7 @@ export function ChatPanel({
     return () => {
       cancelled = true;
       window.removeEventListener(AGENT_SKILLS_CONFIG_CHANGED_EVENT, handleSkillsConfigChanged);
+      window.removeEventListener(AGENT_TOOLS_CONFIG_CHANGED_EVENT, handleToolsConfigChanged);
     };
   }, [activeAgentId, t, toast]);
 
@@ -547,11 +567,11 @@ export function ChatPanel({
   }, [agentSkills, agentTools, mcpServers, t]);
 
   useEffect(() => {
-    if (!activeConversationId || !isPageVisible || !isSending) return;
+    if (!activeConversationId || !isTaskPlanningEnabled || !isPageVisible || !isSending) return;
     const refresh = () => void refreshTaskPlan(true);
     const timer = window.setInterval(refresh, 1200);
     return () => window.clearInterval(timer);
-  }, [activeConversationId, isPageVisible, isSending, refreshTaskPlan]);
+  }, [activeConversationId, isPageVisible, isSending, isTaskPlanningEnabled, refreshTaskPlan]);
 
   useEffect(() => {
     if (!activeConversationId || messages.length === 0) return;
@@ -1430,8 +1450,8 @@ export function ChatPanel({
           />
         ) : null}
 
-        <div className={`chat-composer-stack${activeConversationId && !supportsImageGeneration ? ' has-task-plan' : ''}`}>
-          {activeConversationId && !supportsImageGeneration && !planMode ? (
+        <div className={`chat-composer-stack${showTaskPlanPanel ? ' has-task-plan' : ''}`}>
+          {showTaskPlanPanel ? (
             <TaskPlanPanel
               plans={taskPlans}
               isLoading={isTaskPlanLoading}

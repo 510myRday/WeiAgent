@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import type { UiMessageItem } from '../../types';
-import { getTaskPlanSyncKey } from './taskPlanSync';
+import { getTaskPlanSyncKey, shouldShowTaskPlanPanel } from './taskPlanSync';
 
 function message(status: 'running' | 'completed', result?: Record<string, unknown>): UiMessageItem {
   return {
@@ -54,5 +54,25 @@ describe('getTaskPlanSyncKey', () => {
     };
 
     expect(getTaskPlanSyncKey([base])).toBe(getTaskPlanSyncKey([unrelated]));
+  });
+});
+
+describe('shouldShowTaskPlanPanel', () => {
+  const visible = {
+    hasActiveConversation: true,
+    taskPlanningEnabled: true,
+    supportsImageGeneration: false,
+    planMode: false,
+  };
+
+  test('shows the panel only when the agent enables task planning', () => {
+    expect(shouldShowTaskPlanPanel(visible)).toBe(true);
+    expect(shouldShowTaskPlanPanel({ ...visible, taskPlanningEnabled: false })).toBe(false);
+  });
+
+  test('hides the panel without an active conversation, for image models, or in plan mode', () => {
+    expect(shouldShowTaskPlanPanel({ ...visible, hasActiveConversation: false })).toBe(false);
+    expect(shouldShowTaskPlanPanel({ ...visible, supportsImageGeneration: true })).toBe(false);
+    expect(shouldShowTaskPlanPanel({ ...visible, planMode: true })).toBe(false);
   });
 });

@@ -10,3 +10,21 @@ export function getTaskPlanSyncKey(messages: UiMessageItem[]): string {
     .map((block) => `${block.tool.call_id}:${block.tool.status}:${JSON.stringify(block.tool.result ?? null)}`)
     .join('|');
 }
+
+/** The task plan panel only exists for agents that enabled the tool. */
+export function shouldShowTaskPlanPanel({
+  hasActiveConversation,
+  taskPlanningEnabled,
+  supportsImageGeneration,
+  planMode,
+}: {
+  hasActiveConversation: boolean;
+  taskPlanningEnabled: boolean;
+  supportsImageGeneration: boolean;
+  planMode: boolean;
+}): boolean {
+  return hasActiveConversation
+    && taskPlanningEnabled
+    && !supportsImageGeneration
+    && !planMode;
+}

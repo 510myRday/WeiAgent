@@ -441,14 +441,22 @@ export function readAgentToolsConfig(agentId: string): Promise<AgentToolsSetting
   return request<AgentToolsSettings>(`/api/agents/${encodeURIComponent(agentId)}/tools-config`);
 }
 
-export function updateAgentToolsConfig(
+export const AGENT_TOOLS_CONFIG_CHANGED_EVENT = 'weiagent:agent-tools-config-changed';
+
+export async function updateAgentToolsConfig(
   agentId: string,
   config: AgentToolsOverrides,
 ): Promise<AgentToolsSettings> {
-  return request<AgentToolsSettings>(`/api/agents/${encodeURIComponent(agentId)}/tools-config`, {
+  const settings = await request<AgentToolsSettings>(`/api/agents/${encodeURIComponent(agentId)}/tools-config`, {
     method: 'PUT',
     body: JSON.stringify(config),
   });
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AGENT_TOOLS_CONFIG_CHANGED_EVENT, {
+      detail: { agentId },
+    }));
+  }
+  return settings;
 }
 
 export function readEnvironmentRuntime(): Promise<EnvironmentRuntimeStatus> {

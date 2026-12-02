@@ -150,6 +150,15 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const [isAwayFromBottom, setIsAwayFromBottom] = useState(false);
   const [positionedConversationId, setPositionedConversationId] = useState('');
   const timelineIndexSet = useMemo(() => new Set(timelineMessageIndexes), [timelineMessageIndexes]);
+  const previousUserByIndex = useMemo(() => {
+    const result: Array<UiMessageItem | undefined> = new Array(messages.length);
+    let lastUser: UiMessageItem | undefined;
+    messages.forEach((item, index) => {
+      result[index] = lastUser;
+      if (item.role === 'user') lastUser = item;
+    });
+    return result;
+  }, [messages]);
   const rows = useMemo<VirtualRow[]>(() => {
     const next: VirtualRow[] = [];
     if (activeAgent && hasOlderMessages) {
@@ -528,6 +537,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
                   <MessageListItem
                     item={row.item}
                     previous={messages[row.messageIndex - 1]}
+                    previousUser={previousUserByIndex[row.messageIndex]}
                     activeAgent={activeAgent}
                     settings={settings}
                     isSending={isSending}

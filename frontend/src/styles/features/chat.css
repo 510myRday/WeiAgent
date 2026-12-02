@@ -1088,8 +1088,15 @@
   opacity: 0.58;
 }
 
+.message-row.assistant .message-actions {
+  align-self: flex-start;
+  opacity: 0.58;
+}
+
 .message-row.user:hover .message-actions,
-.message-row.user:focus-within .message-actions {
+.message-row.user:focus-within .message-actions,
+.message-row.assistant:hover .message-actions,
+.message-row.assistant:focus-within .message-actions {
   opacity: 1;
 }
 
