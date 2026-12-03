@@ -97,6 +97,15 @@ impl ApprovalManager {
         }
     }
 
+    /// Return only approvals belonging to an explicitly authorized conversation scope.
+    pub fn pending_for_conversations(&self, conversations: &[uuid::Uuid]) -> Vec<PendingApproval> {
+        self.pending
+            .iter()
+            .filter(|entry| conversations.contains(&entry.approval.conversation_id))
+            .map(|entry| entry.approval.clone())
+            .collect()
+    }
+
     pub fn cancel(&self, approval_id: &str) {
         self.pending.remove(approval_id);
     }

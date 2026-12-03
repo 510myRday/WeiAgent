@@ -12,7 +12,7 @@ const QUERY_INDEXES_SCHEMA_VERSION: i64 = 12;
 const TASK_PLANNING_DEFAULT_SCHEMA_VERSION: i64 = 11;
 const LLM_STREAM_LOG_CLEANUP_SCHEMA_VERSION: i64 = 26;
 #[cfg(test)]
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 29;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 30;
 
 pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     super::db::migrate_base_schema(conn)?;
@@ -35,6 +35,7 @@ pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     ensure_schema_marker(conn, 20, "skills_groups_v1_complete")?;
     super::scheduling::migrate(conn)?;
     super::groups::migrate(conn)?;
+    super::channels::migrate(conn)?;
     Ok(())
 }
 

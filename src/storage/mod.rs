@@ -1,3 +1,4 @@
+mod channels;
 mod agents;
 mod conversation_db;
 mod conversations;

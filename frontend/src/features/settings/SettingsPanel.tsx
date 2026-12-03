@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   KeyRound,
   Network,
+  MessageSquare,
   Plus,
   Server,
   Brain,
@@ -28,6 +29,7 @@ import { AutoSaveIndicator, Button, FormField, ListItem, PaneHeader, useFeedback
 import { userErrorMessage } from '../../utils/userError';
 import { sortByName } from '../../utils/sort';
 import { IpProxySettings } from './IpProxySettings';
+import { ChannelSettings } from './ChannelSettings';
 import { ProxyPickerDialog } from './web-search/ProxyPickerDialog';
 import {
   clearNewProviderDraft,
@@ -853,6 +855,14 @@ export function SettingsPanel({
                 leading={<Network size={18} />}
                 onClick={() => { setActiveSection('proxies'); onOpenMain(); }}
               />
+              <ListItem
+                type="button"
+                active={activeSection === 'channels'}
+                title={t('channels.title')}
+                subtitle={t('channels.navDescription')}
+                leading={<MessageSquare size={18} />}
+                onClick={() => { setActiveSection('channels'); onOpenMain(); }}
+              />
             </div>
           </div>
         )}
@@ -866,6 +876,7 @@ export function SettingsPanel({
               ? t('settings.title')
               : activeSection === 'agent'
                 ? t('settings.agentTitle')
+                : activeSection === 'channels' ? t('channels.title')
                 : activeSection === 'providers' ? (
                   <span className="provider-page-title">
                     {t('provider.title')}
@@ -887,10 +898,11 @@ export function SettingsPanel({
                 ? t('settings.agentDescription')
                 : activeSection === 'providers'
                   ? t('provider.description')
+                  : activeSection === 'channels' ? t('channels.description')
                   : t('ipProxy.description')}
             actions={activeSection === 'providers'
               ? <AutoSaveIndicator status={providerAutoSaveStatus} t={t} onRetry={retryProviderSaveNow} />
-              : activeSection === 'proxies'
+              : (activeSection === 'proxies' || activeSection === 'channels')
                 ? undefined
                 : <AutoSaveIndicator
                   status={activeSection === 'agent' && toolDefaultsAutoSaveStatus !== 'idle'
@@ -914,6 +926,8 @@ export function SettingsPanel({
               onMaxLlmIterationsChange={patchToolLoopIterations}
               onRetryMaxLlmIterations={() => setToolDefaultsRequestKey((current) => current + 1)}
             />
+          ) : activeSection === 'channels' ? (
+            <ChannelSettings />
           ) : activeSection === 'proxies' ? (
             <IpProxySettings onCountChange={setProxyCount} />
           ) : (

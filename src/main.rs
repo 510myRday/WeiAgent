@@ -128,6 +128,7 @@ async fn main() -> AppResult<()> {
     };
     let scheduler = app::scheduler::start(state.clone());
     let group_worker = app::groups::start(state.clone());
+    let channel_worker = app::channels::start(state.clone());
     let app = if is_dev {
         build_router_dev(state.clone())
     } else {
@@ -150,6 +151,7 @@ async fn main() -> AppResult<()> {
         .await?;
     scheduler.abort();
     group_worker.abort();
+    channel_worker.abort();
     skill_monitor.abort();
     mcp_cleanup.abort();
     terminal_cleanup.abort();

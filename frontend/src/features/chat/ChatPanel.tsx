@@ -22,7 +22,7 @@ import type {
   UpdateAgentPayload,
   ChatShortcutAction,
 } from '../../types';
-import { listGroups, deleteGroup, readGroupTasks, cancelGroupTask, stopGroupConversation, retryGroupCoordinator } from '../../api';
+import { listGroups, listConversations, deleteGroup, readActiveConversationRun, readGroupTasks, cancelGroupTask, stopGroupConversation, retryGroupCoordinator } from '../../api';
 import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } from './GroupChat';
 import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, AGENT_TOOLS_CONFIG_CHANGED_EVENT, approveToolCall, compressConversationContext, readAgentMcpConfig, readAgentSkillsConfig, readAgentToolsConfig, readTaskPlans, updateAgentToolsConfig } from '../../api';
 import type { McpServer, SkillSettings, TaskPlan, AgentToolsSettings } from '../../toolTypes';
@@ -847,8 +847,16 @@ export function ChatPanel({
     setInspectedTask(null);
   }, [activeGroupId, activeConversationId]);
 
+  const groupTranscriptVersionsRef = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!activeGroup || !activeConversation) return;
+    if (!groupTranscriptVersionsRef.current.has(activeConversation.id)) {
+      groupTranscriptVersionsRef.current.set(activeConversation.id, `${activeConversation.updated_at}:${activeConversation.message_count}`);
+    }
+  }, [activeGroup, activeConversation]);
+
   // Load the transcript and attach to an already-running coordinator stream
-  // once per group conversation. Polling below only reconciles task status.
+  // once per group conversation. Polling below reconciles external turns and tasks.
   useEffect(() => {
     if (
       !activeGroup
@@ -907,13 +915,22 @@ export function ChatPanel({
         }
         if (groupIsSendingRef.current) return;
 
-        // A child report can wake the coordinator with a fresh run ID. Attach
-        // to that stream once, rather than aborting and reconnecting every poll.
-        const processing = next.find((task) => task.status === 'processing' && task.coordinator_run_id);
-        if (processing?.coordinator_run_id && resumedGroupRunRef.current !== processing.coordinator_run_id) {
-          resumedGroupRunRef.current = processing.coordinator_run_id;
-          void resumeActiveRun(activeConversationId, activeScopeId).catch((error: unknown) => console.warn('Group stream reconnect failed', error));
+        // WeChat and other clients can start ordinary group turns too. Discover
+        // those runs and reconcile fast replies that finished between polls.
+        const externalRun = await readActiveConversationRun(activeConversationId);
+        if (stopped || groupIsSendingRef.current) return;
+        if (externalRun?.status === 'running') {
+          if (resumedGroupRunRef.current !== externalRun.id) {
+            resumedGroupRunRef.current = externalRun.id;
+            void resumeActiveRun(activeConversationId, activeScopeId).catch((error: unknown) => console.warn('External group stream reconnect failed', error));
+          }
+          return;
         }
+        // Compare lightweight conversation metadata before downloading history.
+        const latest = (await listConversations(activeScopeId)).find((item) => item.id === activeConversationId);
+        if (stopped || groupIsSendingRef.current) return;
+        const version = latest ? `${latest.updated_at}:${latest.message_count}` : '';
+        const transcriptChanged = Boolean(latest && groupTranscriptVersionsRef.current.get(activeConversationId) !== version);
 
         // A terminal task can persist its projected message just after the
         // status changes. Reconcile once; unchanged transcripts keep identity.
@@ -923,8 +940,9 @@ export function ChatPanel({
             && previous !== task.status
             && (task.status === 'done' || task.status === 'cancelled');
         });
-        if (terminalTransition) {
-          void loadMessages(activeConversationId, true).catch((error: unknown) => console.warn('Group transcript refresh failed', error));
+        if (terminalTransition || transcriptChanged) {
+          const loaded = await loadMessages(activeConversationId, true);
+          if (loaded && !stopped && latest) groupTranscriptVersionsRef.current.set(activeConversationId, version);
         }
       } catch (error) {
         if (!stopped) console.warn('Group status refresh failed', error);

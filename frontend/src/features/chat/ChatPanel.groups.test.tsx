@@ -172,3 +172,17 @@ test('opens group settings from the group title instead of coordinator settings'
   expect(screen.getByRole('heading', { name: 'Group settings' })).toBeVisible();
   expect(onOpenAgentSettings).not.toHaveBeenCalled();
 });
+
+test('reconciles messages received from WeChat even when group tasks do not change', async () => {
+  vi.clearAllMocks();
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  vi.mocked(api.readGroupTasks).mockResolvedValue([]);
+  const { container } = render(panel({ mode: 'groups', activeAgentId: 'member' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Product team/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /First topic/ }));
+  await waitFor(() => expect(api.readConversationMessages).toHaveBeenCalledWith('topic-a', undefined, expect.any(Number)));
+  await waitFor(() => expect(api.readActiveConversationRun).toHaveBeenCalledWith('topic-a'));
+  vi.mocked(api.listConversations).mockResolvedValue(fixtures.conversations.map((c) => c.id === 'topic-a' ? { ...c, message_count: 2, updated_at: '2026-12-03T01:00:00Z' } : c));
+  vi.mocked(api.readConversationMessages).mockResolvedValue({ messages: [{ id: 'external-reply', agent_id: 'main', conversation_id: 'topic-a', role: 'assistant', content: 'Reply from WeChat', status: 'done', created_at: '2026-12-03T01:00:00Z' }], has_more: false, next_cursor: null, usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0 } });
+  await waitFor(() => expect(container.querySelector('.message-list-virtualizer')).toBeInTheDocument(), { timeout: 3000 });
+});

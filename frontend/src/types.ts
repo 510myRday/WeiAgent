@@ -546,7 +546,7 @@ export type StreamEvent =
 
 export type NavKey = 'chat' | 'groups' | 'monitor' | 'agents' | 'tools' | 'skills' | 'scheduling' | 'settings';
 
-export type SettingsSection = 'runtime' | 'agent' | 'providers' | 'proxies';
+export type SettingsSection = 'runtime' | 'agent' | 'providers' | 'proxies' | 'channels';
 
 export type MobileView = 'list' | 'main';
 
@@ -656,3 +656,27 @@ export type GroupDispatch = {
   created_at: string;
   updated_at: string;
 };
+
+export type ChatChannel = {
+  id: string;
+  kind: 'weixin';
+  name: string;
+  group_id: string;
+  conversation_id: string;
+  enabled: boolean;
+  status: string;
+  last_error: string | null;
+  connected: boolean;
+  binding_valid: boolean;
+  group_name: string | null;
+  conversation_title: string | null;
+  pending_messages: number;
+  failed_messages: number;
+  qr_content: string | null;
+  login_status: string | null;
+  login_expires_at: string | null;
+  last_received_at: string | null;
+  last_sent_at: string | null;
+};
+
+export type ChatChannelPayload = Pick<ChatChannel, 'name' | 'group_id' | 'conversation_id' | 'enabled'>;

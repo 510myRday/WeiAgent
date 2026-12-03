@@ -1117,3 +1117,33 @@ export function stopGroupConversation(conversationId: string): Promise<void> {
 export function retryGroupCoordinator(conversationId: string, dispatchId: string): Promise<void> {
   return request(`/api/conversations/${encodeURIComponent(conversationId)}/group-tasks/${encodeURIComponent(dispatchId)}/retry-coordinator`, { method: 'POST' });
 }
+
+export function listChannels(): Promise<import('./types').ChatChannel[]> {
+  return request('/api/channels');
+}
+
+export function saveChannel(payload: import('./types').ChatChannelPayload, id?: string): Promise<import('./types').ChatChannel> {
+  return request(id ? `/api/channels/${encodeURIComponent(id)}` : '/api/channels', {
+    method: id ? 'PUT' : 'POST', body: JSON.stringify(payload),
+  });
+}
+
+export function deleteChannel(id: string): Promise<void> {
+  return request(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function connectChannel(id: string): Promise<import('./types').ChatChannel> {
+  return request(`/api/channels/${encodeURIComponent(id)}/login`, { method: 'POST' }, undefined, 45000);
+}
+
+export function disconnectChannel(id: string): Promise<void> {
+  return request(`/api/channels/${encodeURIComponent(id)}/disconnect`, { method: 'POST' });
+}
+
+export function submitChannelPin(id: string, pin: string): Promise<void> {
+  return request(`/api/channels/${encodeURIComponent(id)}/pin`, { method: 'POST', body: JSON.stringify({ pin }) });
+}
+
+export function retryChannelMessages(id: string): Promise<void> {
+  return request(`/api/channels/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+}

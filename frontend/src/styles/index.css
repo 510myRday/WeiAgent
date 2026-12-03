@@ -10,6 +10,7 @@
 @import './features/groups.css';
 @import './features/agents.css';
 @import './features/settings.css';
+@import './features/channels.css';
 @import './features/tools.css';
 @import './components/feedback.css';
 @import './features/llm-logs.css';

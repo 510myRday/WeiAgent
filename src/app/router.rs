@@ -11,7 +11,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::app::{
     AppState,
     handlers::{
-        agents, assets, conversations, groups, ip_proxies, llm_logs, providers, scheduling,
+        agents, assets, channels, conversations, groups, ip_proxies, llm_logs, providers, scheduling,
         settings, skills, tools,
     },
     security::enforce_api_security,
@@ -47,6 +47,12 @@ fn no_store() -> SetResponseHeaderLayer<HeaderValue> {
 
 fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppState> {
     Router::new()
+        .route("/api/channels", get(channels::list).post(channels::create))
+        .route("/api/channels/{id}", put(channels::update).delete(channels::delete))
+        .route("/api/channels/{id}/login", post(channels::login))
+        .route("/api/channels/{id}/pin", post(channels::pin))
+        .route("/api/channels/{id}/disconnect", post(channels::disconnect))
+        .route("/api/channels/{id}/retry", post(channels::retry))
         .route("/api/groups", get(groups::list).post(groups::create))
         .route(
             "/api/groups/{group_id}",

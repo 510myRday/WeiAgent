@@ -2865,3 +2865,5 @@ async fn group_delegate_materializes_workspace_images_as_image_model_references(
         expected_bytes
     );
 }
+
+mod channels;

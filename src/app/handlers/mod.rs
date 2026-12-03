@@ -1,3 +1,4 @@
+pub mod channels;
 pub mod agents;
 pub mod assets;
 pub mod conversations;
