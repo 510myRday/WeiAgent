@@ -43,6 +43,52 @@ beforeEach(() => {
   localStorage.setItem('weiagent-locale', 'zh');
 });
 
+test('starts a new agent with a random avatar and color', async () => {
+  const user = userEvent.setup();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+  try {
+    render(
+      <I18nProvider>
+        <FeedbackProvider>
+          <AgentsPanel
+            agents={[builtinAgent]}
+            providers={[{
+              id: 'provider-1',
+              provider_type: 'openai_compatible',
+              name: 'Provider',
+              base_url: 'https://example.com',
+              has_api_key: true,
+              masked_api_keys: ['****'],
+              key_strategy: 'failover',
+              models: ['model-1'],
+              model_configs: [],
+              extra_body: {},
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            }]}
+            activeAgentId=""
+            isLoadingAgents={false}
+            onAgentChange={() => {}}
+            onAgentAdd={vi.fn()}
+            onAgentProfileSave={vi.fn()}
+            onAgentRemove={vi.fn()}
+            onOpenProviderSettings={() => {}}
+            onOpenMain={() => {}}
+            onBackToList={() => {}}
+          />
+        </FeedbackProvider>
+      </I18nProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: '选择头像样式' }));
+
+    expect(screen.getByLabelText('自定义颜色')).toHaveValue('#b12f2f');
+    expect(screen.getByRole('button', { name: '经典机器人' })).toHaveClass('active');
+  } finally {
+    random.mockRestore();
+  }
+});
+
 test('built-in agent fields follow the current locale without changing the stored values', async () => {
   const user = userEvent.setup();
   const { container } = render(

@@ -55,3 +55,77 @@ export function avatarTilePosition(icon: AvatarIcon): string {
   const index = AVATAR_PRESETS.findIndex((preset) => preset.icon === icon);
   return AVATAR_TILE_POSITIONS[index >= 0 ? index : 0];
 }
+
+
+export type AvatarIdentity = {
+  icon: AvatarIcon;
+  color: string;
+};
+
+type ExistingAvatarIdentity = {
+  avatar_icon: string;
+  avatar_color: string;
+};
+
+function normalizedRandom(random: () => number): number {
+  return Math.min(0.999999, Math.max(0, random()));
+}
+
+function hslToHex(hue: number, saturation: number, lightness: number): string {
+  const h = ((hue % 360) + 360) % 360;
+  const s = saturation / 100;
+  const l = lightness / 100;
+  const chroma = (1 - Math.abs(2 * l - 1)) * s;
+  const segment = h / 60;
+  const x = chroma * (1 - Math.abs((segment % 2) - 1));
+  let red = 0;
+  let green = 0;
+  let blue = 0;
+
+  if (segment < 1) {
+    [red, green] = [chroma, x];
+  } else if (segment < 2) {
+    [red, green] = [x, chroma];
+  } else if (segment < 3) {
+    [green, blue] = [chroma, x];
+  } else if (segment < 4) {
+    [green, blue] = [x, chroma];
+  } else if (segment < 5) {
+    [red, blue] = [x, chroma];
+  } else {
+    [red, blue] = [chroma, x];
+  }
+
+  const offset = l - chroma / 2;
+  return `#${[red, green, blue]
+    .map((value) => Math.round((value + offset) * 255).toString(16).padStart(2, '0'))
+    .join('')}`;
+}
+
+/** Generate a vivid random avatar color that remains visible on light surfaces. */
+export function randomAvatarColor(random: () => number = Math.random): string {
+  const hue = normalizedRandom(random) * 360;
+  const saturation = 58 + normalizedRandom(random) * 24;
+  const lightness = 44 + normalizedRandom(random) * 14;
+  return hslToHex(hue, saturation, lightness);
+}
+
+/** Pick a random preset and a color not already used by the same preset. */
+export function randomAvatarIdentity(
+  existing: ExistingAvatarIdentity[] = [],
+  random: () => number = Math.random,
+): AvatarIdentity {
+  const preset = AVATAR_PRESETS[Math.floor(normalizedRandom(random) * AVATAR_PRESETS.length)];
+  let color = randomAvatarColor(random);
+
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    const conflicts = existing.some((identity) => (
+      identity.avatar_icon === preset.icon
+      && identity.avatar_color.toLowerCase() === color.toLowerCase()
+    ));
+    if (!conflicts) break;
+    color = randomAvatarColor(random);
+  }
+
+  return { icon: preset.icon, color };
+}

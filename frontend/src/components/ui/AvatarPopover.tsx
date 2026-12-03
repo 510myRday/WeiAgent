@@ -10,6 +10,7 @@ export function AvatarPopover({
   color,
   title,
   pickerTitle,
+  colorLabel,
   trigger,
   onChange,
   className = '',
@@ -18,6 +19,7 @@ export function AvatarPopover({
   color: string;
   title: string;
   pickerTitle: string;
+  colorLabel: string;
   trigger: (open: boolean) => ReactElement;
   onChange: (next: { icon: AvatarIcon; color: string }) => void;
   className?: string;
@@ -51,7 +53,7 @@ export function AvatarPopover({
       {open ? (
         <div id={panelId} className="avatar-popover-panel" role="dialog" aria-label={pickerTitle}>
           <p className="avatar-popover-title">{pickerTitle}</p>
-          <AvatarPicker icon={icon} color={color} title={title} onChange={onChange} />
+          <AvatarPicker icon={icon} color={color} title={title} colorLabel={colorLabel} onChange={onChange} />
         </div>
       ) : null}
     </div>

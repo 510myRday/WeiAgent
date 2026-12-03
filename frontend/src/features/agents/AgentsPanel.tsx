@@ -13,7 +13,7 @@ import { readAgentWorkspace } from '../../api';
 import { useBeforeUnloadGuard, type AutoSaveStatus } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS, nextAutoSaveRetryDelay } from '../../hooks/useSerializedAutoSave';
 import { useI18n } from '../../i18n';
-import { defaultAvatarColor } from '../../avatarPresets';
+import { defaultAvatarColor, randomAvatarIdentity, type AvatarIdentity } from '../../avatarPresets';
 import { AvatarBadge } from '../../components/AvatarPicker';
 import { AgentListItem, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
 import { PanelShell } from '../../components/layout';
@@ -52,6 +52,14 @@ const defaultAgentForm: CreateAgentPayload = {
   avatar_icon: 'bot',
   avatar_color: defaultAvatarColor('bot'),
 };
+
+function newAgentForm(existingAgents: Agent[], avatar = randomAvatarIdentity(existingAgents)): CreateAgentPayload {
+  return {
+    ...defaultAgentForm,
+    avatar_icon: avatar.icon,
+    avatar_color: avatar.color,
+  };
+}
 
 const EMPTY_PROVIDER_ID = '00000000-0000-0000-0000-000000000000';
 
@@ -98,7 +106,13 @@ export function AgentsPanel({
 }: AgentsPanelProps) {
   const { t } = useI18n();
   const { confirm, toast } = useFeedback();
-  const [agentForm, setAgentForm] = useState<CreateAgentPayload>(defaultAgentForm);
+  const createAvatarRef = useRef<AvatarIdentity | null>(null);
+  const [agentForm, setAgentForm] = useState<CreateAgentPayload>(() => {
+    if (activeAgentId) return defaultAgentForm;
+    const avatar = randomAvatarIdentity(agents);
+    createAvatarRef.current = avatar;
+    return newAgentForm(agents, avatar);
+  });
   const [workspaceForm, setWorkspaceForm] = useState(defaultWorkspaceForm);
   const [activeSection, setActiveSection] = useState<AgentConfigSection>('basic');
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(false);
@@ -106,6 +120,8 @@ export function AgentsPanel({
   const [isSubmittingAgent, setIsSubmittingAgent] = useState(false);
   const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>('idle');
   const activeAgentIdRef = useRef(activeAgentId);
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
   const loadedAgentIdRef = useRef('');
   const loadedWorkspaceAgentIdRef = useRef('');
   const latestSerializedRef = useRef('');
@@ -165,13 +181,16 @@ export function AgentsPanel({
     if (!activeAgent) {
       loadedAgentIdRef.current = '';
       loadedWorkspaceAgentIdRef.current = '';
-      setAgentForm(defaultAgentForm);
+      const avatar = createAvatarRef.current ?? randomAvatarIdentity(agentsRef.current);
+      createAvatarRef.current = avatar;
+      setAgentForm(newAgentForm(agentsRef.current, avatar));
       setWorkspaceForm(defaultWorkspaceForm);
       setAgentFormDirty(false);
       setAutoSaveStatus('idle');
       setActiveSection('basic');
       return;
     }
+    createAvatarRef.current = null;
     if (loadedAgentIdRef.current === activeAgent.id) return;
     loadedAgentIdRef.current = activeAgent.id;
     loadedWorkspaceAgentIdRef.current = '';
@@ -541,6 +560,7 @@ export function AgentsPanel({
                           color={agentForm.avatar_color}
                           title={t('agentConfig.avatarPreview')}
                           pickerTitle={t('agentConfig.avatarChange')}
+                          colorLabel={t('agentConfig.avatarColor')}
                           onChange={(next) => {
                             setAgentForm({ ...agentForm, avatar_icon: next.icon, avatar_color: next.color });
                             setAgentFormDirty(true);

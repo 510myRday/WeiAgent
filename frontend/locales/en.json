@@ -128,6 +128,7 @@
     "noAgents": "No agents yet. Create one to get started.",
     "avatarChange": "Choose Avatar Style",
     "avatarPreview": "Agent avatar",
+    "avatarColor": "Custom color",
     "sectionsLabel": "Agent configuration sections",
     "section": {
       "basic": "Basic info",

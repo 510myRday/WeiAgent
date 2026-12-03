@@ -135,6 +135,7 @@ export function useConversations({
 }: UseConversationsOptions) {
   const { locale } = useI18n();
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationsScopeId, setConversationsScopeId] = useState('');
   const [activeConversationId, setActiveConversationId] = useState('');
   const [messages, setMessages] = useState<UiMessageItem[]>([]);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
@@ -321,8 +322,18 @@ export function useConversations({
         new Map(activeRuns.map((run) => [run.conversation_id, run.id])),
       );
       if (agentId !== activeAgentIdRef.current) continue;
-      setConversations(sortConversationList(next));
-      setRunningConversationIds(new Set(activeRuns.map((run) => run.conversation_id)));
+      const sorted = sortConversationList(next);
+      setConversations((current) => (
+        JSON.stringify(current) === JSON.stringify(sorted) ? current : sorted
+      ));
+      setConversationsScopeId(agentId);
+      setRunningConversationIds((current) => {
+        const nextIds = new Set(activeRuns.map((run) => run.conversation_id));
+        if (current.size === nextIds.size && [...nextIds].every((id) => current.has(id))) {
+          return current;
+        }
+        return nextIds;
+      });
     }
     let snapshotsChanged = false;
     for (const conversationId of Object.keys(conversationSnapshotsRef.current)) {
@@ -380,7 +391,10 @@ export function useConversations({
         : new Map<string, string>();
       reconcileConversationList(agentId, next, activeRunIds);
       const sorted = sortConversationList(next);
-      setConversations(sorted);
+      setConversations((current) => (
+        JSON.stringify(current) === JSON.stringify(sorted) ? current : sorted
+      ));
+      setConversationsScopeId(agentId);
       const storedConversationId = readPersistedConversationId(agentId);
       const currentConversationId = activeConversationIdRef.current;
       const nextActiveConversationId = currentConversationId && sorted.some((conversation) => conversation.id === currentConversationId)
@@ -455,6 +469,7 @@ export function useConversations({
     ++runningRequestIdRef.current;
     ++resumeRequestIdRef.current;
     setConversations([]);
+    setConversationsScopeId('');
     setActiveConversationId('');
     setMessages([]);
     setConversationUsage(EMPTY_USAGE);
@@ -1440,6 +1455,7 @@ export function useConversations({
 
   return {
     conversations,
+    conversationsScopeId,
     activeConversationId,
     selectConversation,
     messages,

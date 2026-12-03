@@ -1,13 +1,30 @@
 import { Check, ChevronLeft, ChevronRight, CircleHelp, ListChecks, LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
-import type { PlanModeEvent } from './planModeProtocol';
+import type { PlanModeEvent, PlanModeReady } from './planModeProtocol';
 
 type Props = { event: PlanModeEvent; disabled: boolean; onAnswer: (answer: string) => void; onExecute: () => void; onRevise: () => void };
 type AnswerValue = string | string[];
 
 function hasAnswer(value: AnswerValue | undefined): boolean {
   return Array.isArray(value) ? value.length > 0 : Boolean(value?.trim());
+}
+
+export function PlanModeReadyDetails({ event }: { event: PlanModeReady }) {
+  return (
+    <>
+      <div className="plan-mode-card__heading">
+        <ListChecks size={18} aria-hidden="true" />
+        <strong>{event.title}</strong>
+      </div>
+      {event.summary ? <p className="plan-mode-card__question">{event.summary}</p> : null}
+      {event.steps.length > 0 ? (
+        <ol className="plan-mode-card__steps">
+          {event.steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
+        </ol>
+      ) : null}
+    </>
+  );
 }
 
 export function PlanModeLoadingCard() {
@@ -60,5 +77,5 @@ export function PlanModeCard({ event, disabled, onAnswer, onExecute, onRevise }:
       <div className="plan-mode-card__actions"><button type="button" disabled={disabled || index === 0} onClick={() => setIndex(current => current - 1)}><ChevronLeft size={15} />{t('chat.planModePrevious')}</button>{last ? <button type="button" className="is-primary" disabled={disabled || !isComplete || event.questions.some(q => !hasAnswer(answers[q.id]))} onClick={() => onAnswer(JSON.stringify(answers))}>{t('chat.planModeContinue')}</button> : <button type="button" className="is-primary" disabled={disabled || !isComplete} onClick={() => setIndex(current => current + 1)}>{t('chat.planModeNext')}<ChevronRight size={15} /></button>}</div>
     </section>;
   }
-  return <section className="plan-mode-card plan-mode-card--ready" aria-label={t('chat.planModeReady')}><div className="plan-mode-card__heading"><ListChecks size={18} /><strong>{event.title}</strong></div><p className="plan-mode-card__question">{event.summary}</p><ol className="plan-mode-card__steps">{event.steps.map((step, i) => <li key={`${i}-${step}`}>{step}</li>)}</ol><div className="plan-mode-card__actions"><button type="button" disabled={disabled} onClick={onRevise}>{t('chat.planModeRevise')}</button><button type="button" className="is-primary" disabled={disabled} onClick={onExecute}><Check size={15} />{t('chat.planModeExecute')}</button></div></section>;
+  return <section className="plan-mode-card plan-mode-card--ready" aria-label={t('chat.planModeReady')}><PlanModeReadyDetails event={event} /><div className="plan-mode-card__actions"><button type="button" disabled={disabled} onClick={onRevise}>{t('chat.planModeRevise')}</button><button type="button" className="is-primary" disabled={disabled} onClick={onExecute}><Check size={15} />{t('chat.planModeExecute')}</button></div></section>;
 }

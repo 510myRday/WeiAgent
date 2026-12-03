@@ -52,6 +52,7 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
           color={settings.avatar_color}
           title={t('sidebar.avatarPreview')}
           pickerTitle={t('agentConfig.avatarChange')}
+          colorLabel={t('agentConfig.avatarColor')}
           onChange={handleAvatarChange}
           className="rail-avatar-popover"
           trigger={() => (

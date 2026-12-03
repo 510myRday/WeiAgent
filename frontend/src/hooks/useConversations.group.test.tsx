@@ -52,3 +52,18 @@ test('restores the conversation selected for this scope on reload', async () => 
 
   expect(result.current.activeConversationId).toBe('persisted-topic');
 });
+
+
+test('keeps the conversation list reference stable when unread refresh data is unchanged', async () => {
+  localStorage.clear();
+  const conversation = { id: 'stable-topic', agent_id: 'member', title: 'Stable topic', message_count: 1, is_pinned: false, created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T01:00:00Z' };
+  vi.mocked(api.listConversations).mockResolvedValue([conversation]);
+
+  const { result } = renderHook(() => useConversations({ activeAgentId: 'member', newConversationTitle: 'New conversation', imageOnlyConversationTitle: 'Image', imageAttachmentTitleNote: 'Image attached', runCancelledMessage: 'Cancelled', runInterruptedMessage: 'Interrupted' }), { wrapper: I18nProvider });
+  await act(async () => { await result.current.loadConversationsForAgent('member'); });
+  const loaded = result.current.conversations;
+
+  await act(async () => { await result.current.refreshUnreadState(['member']); });
+
+  expect(result.current.conversations).toBe(loaded);
+});

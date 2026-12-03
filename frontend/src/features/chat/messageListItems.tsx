@@ -58,7 +58,7 @@ import { getMessageActionState } from './messageActionState';
 import { userErrorMessage } from '../../utils/userError';
 import { parsePlanModeInteraction, stripPlanModeProtocol } from './planModeProtocol';
 import type { PlanModeEvent } from './planModeProtocol';
-import { PlanModeCard, PlanModeLoadingCard } from './PlanModeCard';
+import { PlanModeCard, PlanModeLoadingCard, PlanModeReadyDetails } from './PlanModeCard';
 
 const MAX_MESSAGE_IMAGE_EDGE = 360;
 
@@ -1118,8 +1118,7 @@ function PlanModeHistory({
         </div>
       )) : event.type === 'ready' ? (
         <div className="plan-mode-history__ready">
-          <strong>{event.title}</strong>
-          {event.summary ? <p>{event.summary}</p> : null}
+          <PlanModeReadyDetails event={event} />
         </div>
       ) : (
         <div className="plan-mode-history__question"><strong>{event.question}</strong><ul>{event.options.map((option) => <li key={option.id}>{option.label}</li>)}</ul></div>

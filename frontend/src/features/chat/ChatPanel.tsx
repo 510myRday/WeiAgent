@@ -192,6 +192,7 @@ export function ChatPanel({
   }, [t, toast]);
   const {
     conversations,
+    conversationsScopeId,
     activeConversationId,
     selectConversation,
     messages,
@@ -458,6 +459,9 @@ export function ChatPanel({
   const activeConversation = activeAgent
     ? conversations.find((conversation) => conversation.id === activeConversationId)
     : undefined;
+  const conversationBelongsToActiveScope = Boolean(activeConversationId)
+    && conversationsScopeId === activeScopeId
+    && conversations.some((conversation) => conversation.id === activeConversationId);
 
   const conversationActionError = useCallback((cause: unknown) => {
     return userErrorMessage(cause, {
@@ -816,7 +820,7 @@ export function ChatPanel({
   }, [activeScopeId, conversations, markConversationRead, onConversationOpened, onOpenMain, openConversationId, selectConversation]);
 
   useEffect(() => {
-    if (!activeConversationId || activeGroup) return;
+    if (!activeConversationId || activeGroup || !conversationBelongsToActiveScope) return;
     let cancelled = false;
     void loadMessages(activeConversationId)
       .then((loaded) => {
@@ -833,7 +837,7 @@ export function ChatPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeScopeId, activeGroup, activeConversationId, conversationActionError, loadMessages, resumeActiveRun, toast]);
+  }, [activeScopeId, activeGroup, activeConversationId, conversationBelongsToActiveScope, conversationActionError, loadMessages, resumeActiveRun, toast]);
 
   useEffect(() => {
     groupTasksRef.current = [];
@@ -846,7 +850,14 @@ export function ChatPanel({
   // Load the transcript and attach to an already-running coordinator stream
   // once per group conversation. Polling below only reconciles task status.
   useEffect(() => {
-    if (!activeGroup || !activeConversationId || !isVisible || !isPageVisible || groupIsSendingRef.current) return;
+    if (
+      !activeGroup
+      || !activeConversationId
+      || !conversationBelongsToActiveScope
+      || !isVisible
+      || !isPageVisible
+      || groupIsSendingRef.current
+    ) return;
     let cancelled = false;
     void loadMessages(activeConversationId)
       .then((loaded) => {
@@ -861,7 +872,7 @@ export function ChatPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeGroup, activeConversationId, activeScopeId, isVisible, isPageVisible, loadMessages, resumeActiveRun, conversationActionError, toast]);
+  }, [activeGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun, conversationActionError, toast]);
 
   useEffect(() => {
     if (!pendingChildConversationId || !conversations.some((c) => c.id === pendingChildConversationId)) return;
@@ -871,7 +882,13 @@ export function ChatPanel({
   }, [conversations, pendingChildConversationId, selectConversation, onOpenMain]);
 
   useEffect(() => {
-    if (!activeGroup || !activeConversationId || !isVisible || !isPageVisible) return;
+    if (
+      !activeGroup
+      || !activeConversationId
+      || !conversationBelongsToActiveScope
+      || !isVisible
+      || !isPageVisible
+    ) return;
     let stopped = false;
     let polling = false;
     async function refresh() {
@@ -916,7 +933,7 @@ export function ChatPanel({
     void refresh();
     const timer = window.setInterval(() => void refresh(), 1000);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [activeGroup, activeConversationId, activeScopeId, isVisible, isPageVisible, loadMessages, resumeActiveRun]);
+  }, [activeGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun]);
 
   async function handleCancelGroupTask(task: GroupDispatch) {
     try { await cancelGroupTask(task.conversation_id, task.id); setGroupTasks(await readGroupTasks(task.conversation_id)); }

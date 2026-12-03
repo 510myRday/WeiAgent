@@ -881,11 +881,71 @@
   justify-content: center;
 }
 
-.avatar-color-grid {
+.avatar-color-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
+}
+
+.avatar-color-picker:hover,
+.avatar-color-picker:focus-within {
+  border-color: var(--color-primary-border);
+  background: var(--surface-hover);
+}
+
+.avatar-color-picker:focus-within {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 26%, transparent);
+}
+
+.avatar-color-picker input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.avatar-color-picker input:focus {
+  outline: none;
+}
+
+.avatar-color-swatch {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--color-on-primary);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--color-swatch-ring);
+  pointer-events: none;
+}
+
+.avatar-color-copy {
   display: grid;
-  grid-template-columns: repeat(4, 28px);
-  gap: var(--space-2);
-  justify-content: center;
+  min-width: 0;
+  gap: 1px;
+  color: var(--color-text-soft);
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.avatar-color-copy strong {
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-emphasis);
+}
+
+.avatar-color-copy code {
+  color: var(--color-muted);
+  font-size: 10px;
+  letter-spacing: 0.04em;
 }
 
 .avatar-option {
@@ -916,20 +976,6 @@
   border: none;
   background: transparent;
   box-shadow: none;
-}
-
-.color-swatch {
-  width: 28px;
-  height: 28px;
-  border: 2px solid var(--color-on-primary);
-  border-radius: 50%;
-  box-shadow: 0 0 0 1px var(--color-swatch-ring);
-  padding: 0;
-}
-
-.color-swatch.active,
-.color-swatch:focus-visible {
-  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.22);
 }
 
 .avatar-trigger {

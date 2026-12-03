@@ -88,6 +88,28 @@ test('opens groups and multiple group histories exclusively in the group section
   expect(onAgentChange).not.toHaveBeenCalled();
 });
 
+test('does not carry a group transcript into an agent chat after switching modes', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  const onAgentChange = vi.fn();
+  const { rerender } = render(panel({ mode: 'groups', activeAgentId: 'member', onAgentChange }));
+
+  fireEvent.click(await screen.findByRole('button', { name: /Product team/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /First topic/ }));
+  await waitFor(() => expect(api.readConversationMessages).toHaveBeenCalledWith(
+    'topic-a',
+    undefined,
+    expect.any(Number),
+  ));
+
+  vi.mocked(api.readConversationMessages).mockClear();
+  rerender(panel({ mode: 'agents', activeAgentId: 'member', onAgentChange }));
+
+  await waitFor(() => expect(api.listConversations).toHaveBeenCalledWith('member'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(api.readConversationMessages).not.toHaveBeenCalled();
+  expect(onAgentChange).not.toHaveBeenCalled();
+});
+
 test('places the independent group navigation between chat and agent management', () => {
   localStorage.setItem('weiagent-locale', 'en');
   const navigate = vi.fn();

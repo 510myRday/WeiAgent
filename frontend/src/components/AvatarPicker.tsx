@@ -1,6 +1,5 @@
 import type { AvatarIcon } from '../types';
 import {
-  AVATAR_COLORS,
   AVATAR_PRESETS,
   avatarBackground,
   avatarTilePosition,
@@ -46,11 +45,13 @@ export function AvatarPicker({
   icon,
   color,
   title,
+  colorLabel,
   onChange,
 }: {
   icon: AvatarIcon;
   color: string;
   title: string;
+  colorLabel: string;
   onChange: (next: { icon: AvatarIcon; color: string }) => void;
 }) {
   return (
@@ -82,19 +83,19 @@ export function AvatarPicker({
           </button>
         ))}
       </div>
-      <div className="avatar-color-grid">
-        {AVATAR_COLORS.map((nextColor) => (
-          <button
-            key={nextColor}
-            type="button"
-            className={'color-swatch' + (nextColor === color ? ' active' : '')}
-            style={{ background: nextColor }}
-            onClick={() => onChange({ icon, color: nextColor })}
-            aria-label={nextColor}
-            title={nextColor}
-          />
-        ))}
-      </div>
+      <label className="avatar-color-picker">
+        <input
+          type="color"
+          value={color}
+          onChange={(event) => onChange({ icon, color: event.target.value })}
+          aria-label={colorLabel}
+        />
+        <span className="avatar-color-swatch" style={{ background: color }} aria-hidden="true" />
+        <span className="avatar-color-copy">
+          <strong>{colorLabel}</strong>
+          <code>{color.toUpperCase()}</code>
+        </span>
+      </label>
     </div>
   );
 }

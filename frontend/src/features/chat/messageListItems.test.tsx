@@ -97,6 +97,43 @@ function renderMessage(
   return { onRestart, ...result };
 }
 
+test('keeps an approved plan structured after execution', () => {
+  const plan = {
+    status: 'ready',
+    plan: {
+      title: '重写智能体简介',
+      summary: '第一段说明\n第二段说明',
+      steps: ['备份当前配置', '逐个修改简介'],
+      assumptions: [],
+    },
+  };
+  const { container } = renderMessage(assistantMessage({
+    content: '',
+    blocks: [{
+      type: 'tool',
+      tool: {
+        call_id: 'plan-1',
+        name: 'plan_mode_interaction',
+        arguments: plan,
+        status: 'completed',
+        result: {
+          runtime: 'builtin_plan_mode',
+          structured_content: plan,
+        },
+      },
+    }],
+  }));
+
+  const history = container.querySelector('.plan-mode-history__ready');
+  expect(history).not.toBeNull();
+  expect(history?.querySelector('.plan-mode-card__heading svg')).toBeInTheDocument();
+  expect(history?.querySelector('.plan-mode-card__question')?.textContent).toBe('第一段说明\n第二段说明');
+  expect(Array.from(history?.querySelectorAll('.plan-mode-card__steps li') ?? []).map((item) => item.textContent)).toEqual([
+    '备份当前配置',
+    '逐个修改简介',
+  ]);
+});
+
 describe('message action bar', () => {
   test('shows only copy and edit under user bubbles', () => {
     renderMessage(userMessage());
