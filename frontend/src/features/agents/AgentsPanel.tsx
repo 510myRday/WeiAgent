@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, FormEvent, type KeyboardEvent } from 'react';
-import { ArrowLeft, Brain, FileText, IdCard, Plus, Sparkles, SlidersHorizontal, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, Brain, FileText, IdCard, Image as ImageIcon, Plus, Sparkles, SlidersHorizontal, Trash2, Wrench } from 'lucide-react';
 
 import type {
   Agent,
@@ -145,6 +145,7 @@ export function AgentsPanel({
   const activeAgentRef = useRef<Agent | undefined>(activeAgent);
   activeAgentRef.current = activeAgent;
   const selectedAgentProvider = providers.find((provider) => provider.id === agentForm.model_provider_id);
+  const usesImageGenerationInterface = selectedAgentProvider?.provider_type === 'openai_images';
   const visibleSections = agentConfigSections.filter((section) => activeAgent || !section.requiresAgent);
   const displayedAgentName = activeAgent?.is_builtin && agentForm.name === activeAgent.name
     ? agentDisplayName(activeAgent, t)
@@ -702,7 +703,9 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-tools"
               >
-                <AgentToolsOverview scope="agent" agentId={activeAgent.id} onOpenIpProxies={onOpenIpProxies} />
+                {usesImageGenerationInterface
+                  ? <AgentImageModelNotice model={agentForm.model_id} />
+                  : <AgentToolsOverview scope="agent" agentId={activeAgent.id} onOpenIpProxies={onOpenIpProxies} />}
               </section>
             ) : null}
 
@@ -713,7 +716,9 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-skills"
               >
-                <SkillsPanel embedded embeddedAgentId={activeAgent.id} onOpenMain={() => undefined} onBackToList={() => undefined} onOpenIpProxies={onOpenIpProxies} />
+                {usesImageGenerationInterface
+                  ? <AgentImageModelNotice model={agentForm.model_id} />
+                  : <SkillsPanel embedded embeddedAgentId={activeAgent.id} onOpenMain={() => undefined} onBackToList={() => undefined} onOpenIpProxies={onOpenIpProxies} />}
               </section>
             ) : null}
 
@@ -729,6 +734,26 @@ export function AgentsPanel({
       )}
     />
   );
+}
+
+function AgentImageModelNotice({ model }: { model: string }) {
+  const { t } = useI18n();
+  return <div className="agent-image-model-notice" role="status">
+    <div className="agent-image-model-notice__copy">
+      <span className="agent-image-model-notice__eyebrow"><Sparkles size={13} aria-hidden="true" />{t('agentConfig.imageModelToolsNoticeEyebrow')}</span>
+      <strong>{t('agentConfig.imageModelToolsNoticeTitle')}</strong>
+      <p>{t('agentConfig.imageModelToolsNoticeDescription', { model })}</p>
+      <div className="agent-image-model-notice__tags" aria-label={t('agentConfig.imageModelToolsNoticeTags')}>
+        <span><Wrench size={12} aria-hidden="true" />{t('agentConfig.section.tools')}<small>{t('agentConfig.imageModelToolsNoticeBypass')}</small></span>
+        <span><Sparkles size={12} aria-hidden="true" />{t('agentConfig.section.skills')}<small>{t('agentConfig.imageModelToolsNoticeBypass')}</small></span>
+      </div>
+    </div>
+    <div className="agent-image-model-notice__visual" aria-hidden="true">
+      <span className="agent-image-model-notice__spark is-one" />
+      <span className="agent-image-model-notice__spark is-two" />
+      <span className="agent-image-model-notice__icon"><ImageIcon size={30} /></span>
+    </div>
+  </div>;
 }
 
 function AgentConfigTabs({

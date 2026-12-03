@@ -665,7 +665,7 @@ pub(super) fn list_conversations_conn(
 ) -> AppResult<Vec<Conversation>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {CONVERSATION_COLUMNS} FROM conversations
-         WHERE agent_id = ?1
+         WHERE agent_id = ?1 AND id NOT IN (SELECT conversation_id FROM group_conversations)
          ORDER BY is_pinned DESC, updated_at DESC, created_at ASC, id ASC"
     ))?;
     let rows = stmt.query_map([agent_id.to_string()], map_conversation_row)?;

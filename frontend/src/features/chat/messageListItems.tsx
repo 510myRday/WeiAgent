@@ -5,6 +5,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
   type SyntheticEvent,
 } from 'react';
 import {
@@ -235,6 +236,7 @@ export const MessageListItem = memo(function MessageListItem({
   onPlanModeExecute,
   onPlanModeRevise,
   formatTimelineTime,
+  trailingContent,
 }: {
   item: UiMessageItem;
   previous?: UiMessageItem;
@@ -258,6 +260,7 @@ export const MessageListItem = memo(function MessageListItem({
   onPlanModeExecute: () => void;
   onPlanModeRevise: () => void;
   formatTimelineTime: (value: string) => string;
+  trailingContent?: ReactNode;
 }) {
   const { t } = useI18n();
   if (item.role === 'user' && (
@@ -305,6 +308,7 @@ export const MessageListItem = memo(function MessageListItem({
       onPlanModeAnswer={onPlanModeAnswer}
       onPlanModeExecute={onPlanModeExecute}
       onPlanModeRevise={onPlanModeRevise}
+      trailingContent={trailingContent}
     />
   );
 });
@@ -440,6 +444,7 @@ const MessageRow = memo(function MessageRow({
   onPlanModeAnswer,
   onPlanModeExecute,
   onPlanModeRevise,
+  trailingContent,
 }: {
   message: UiMessage;
   previousUser?: UiMessageItem;
@@ -465,6 +470,7 @@ const MessageRow = memo(function MessageRow({
   onPlanModeAnswer: (answer: string) => void;
   onPlanModeExecute: () => void;
   onPlanModeRevise: () => void;
+  trailingContent?: ReactNode;
 }) {
   const { t } = useI18n();
   const { copied, copy } = useClipboard();
@@ -760,6 +766,7 @@ const MessageRow = memo(function MessageRow({
               ) : null}
             </>
           )}
+          {trailingContent ? <div className="message-body-trailing">{trailingContent}</div> : null}
         </div>
         {isUser ? <MessageAvatar agent={agent} settings={settings} isUser /> : null}
       </article>

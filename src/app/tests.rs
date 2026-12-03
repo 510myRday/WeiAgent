@@ -21,11 +21,12 @@ use super::*;
 use crate::{
     domain::{
         Agent, ChatMessage, ChatRole, CreateAgentRequest, CreateConversationRequest,
-        CreateModelProviderRequest, ModelConfig, ModelProvider, ProviderType,
+        CreateModelProviderRequest, ModelConfig, ModelProvider, ProviderType, UpdateAgentRequest,
     },
     error::{AppError, AppResult},
     llm::{
         client::{ChatClient, ChatStream, DynChatClient},
+        image::{GeneratedImage, GeneratedImages, ImageClient, ImageGenerationRequest},
         registry::LlmRegistry,
         types::{ChatCompletionOutput, StreamEvent, ToolDefinition},
     },
@@ -137,6 +138,57 @@ impl ChatClient for GatedChatClient {
 
 struct MockLlmRegistry {
     client: DynChatClient,
+}
+
+#[derive(Default)]
+struct CapturingImageClient {
+    requests: Mutex<Vec<ImageGenerationRequest>>,
+}
+
+#[async_trait]
+impl ImageClient for CapturingImageClient {
+    async fn generate(&self, request: ImageGenerationRequest) -> AppResult<GeneratedImages> {
+        self.requests.lock().unwrap().push(request);
+        Ok(GeneratedImages {
+            images: vec![GeneratedImage {
+                bytes: png_bytes(),
+                media_type: "image/png".into(),
+            }],
+            usage: None,
+        })
+    }
+
+    async fn list_models(&self, _provider: &ModelProvider) -> AppResult<Vec<String>> {
+        Ok(vec!["image-model".into()])
+    }
+}
+
+struct MockImageRegistry {
+    image_client: Arc<CapturingImageClient>,
+}
+
+impl LlmRegistry for MockImageRegistry {
+    fn client_for(&self, _provider: &ModelProvider) -> AppResult<DynChatClient> {
+        Err(AppError::BadRequest(
+            "chat client is not used in this test".into(),
+        ))
+    }
+
+    fn image_client_for(
+        &self,
+        _provider: &ModelProvider,
+    ) -> AppResult<crate::llm::image::DynImageClient> {
+        Ok(self.image_client.clone())
+    }
+}
+
+fn png_bytes() -> Vec<u8> {
+    let image = ::image::RgbaImage::from_pixel(1, 1, ::image::Rgba([255, 0, 0, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, ::image::ImageFormat::Png)
+        .expect("test PNG should encode");
+    bytes.into_inner()
 }
 
 impl LlmRegistry for MockLlmRegistry {
@@ -372,12 +424,7 @@ async fn sends_non_streaming_message_and_persists_chat() {
 fn test_png_base64() -> String {
     use base64::Engine as _;
 
-    let image = ::image::RgbaImage::from_pixel(1, 1, ::image::Rgba([255, 0, 0, 255]));
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    ::image::DynamicImage::ImageRgba8(image)
-        .write_to(&mut bytes, ::image::ImageFormat::Png)
-        .expect("test PNG should encode");
-    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+    base64::engine::general_purpose::STANDARD.encode(png_bytes())
 }
 
 #[tokio::test]
@@ -433,7 +480,11 @@ async fn steering_an_active_run_persists_attachments_and_sends_them_to_the_model
 
     let text = run_events_text(&app, &run_id).await;
     let users = sse_event_payloads(&text, "user");
-    assert_eq!(users.len(), 2, "the run should replay the original and guided turns");
+    assert_eq!(
+        users.len(),
+        2,
+        "the run should replay the original and guided turns"
+    );
     assert_eq!(users[1]["content"], "");
     assert_eq!(users[1]["attachments"].as_array().map(Vec::len), Some(1));
 
@@ -907,9 +958,21 @@ async fn plan_mode_adds_a_non_execution_workflow_to_the_system_prompt() {
     .unwrap();
 
     assert!(prepared.system_prompt.contains("## Plan Mode"));
-    assert!(prepared.system_prompt.contains("MUST ask at least two focused clarification questions"));
-    assert!(prepared.system_prompt.contains("Wait for the user's explicit approval"));
-    assert!(prepared.system_prompt.contains("Execution begins only after"));
+    assert!(
+        prepared
+            .system_prompt
+            .contains("MUST ask at least two focused clarification questions")
+    );
+    assert!(
+        prepared
+            .system_prompt
+            .contains("Wait for the user's explicit approval")
+    );
+    assert!(
+        prepared
+            .system_prompt
+            .contains("Execution begins only after")
+    );
     assert!(!prepared.tools_config.task_planning.enabled);
     assert!(prepared.tools_config.terminal.enabled);
     assert!(prepared.tools_config.web_search.enabled);
@@ -1887,4 +1950,918 @@ async fn incomplete_llm_stream_is_reported_as_an_error_not_normal_completion() {
         message.status == crate::domain::ChatMessageStatus::Failed
             && message.content == "partial response"
     }));
+}
+
+// Group integration tests use a deterministic local model; no provider/network
+// access is needed to exercise delegation, tool visibility, and reply ordering.
+struct GroupTestClient {
+    members: Vec<Uuid>,
+    seen: Mutex<Vec<(Uuid, Vec<String>)>>,
+    coordinator_active: AtomicUsize,
+    coordinator_peak: AtomicUsize,
+    member_active: AtomicUsize,
+    member_peak: AtomicUsize,
+    member_barrier: tokio::sync::Barrier,
+}
+
+#[async_trait]
+impl ChatClient for GroupTestClient {
+    async fn complete(
+        &self,
+        agent: &Agent,
+        _provider: &ModelProvider,
+        messages: &[ChatMessage],
+        system: &str,
+        _options: crate::llm::client::RequestOptions,
+        tools: Option<Vec<ToolDefinition>>,
+    ) -> AppResult<ChatCompletionOutput> {
+        let names = tools
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.function.name)
+            .collect::<Vec<_>>();
+        self.seen.lock().unwrap().push((agent.id, names));
+        let mut output = ChatCompletionOutput {
+            content: String::new(),
+            reasoning_content: String::new(),
+            openai_response_items: vec![],
+            tool_calls: vec![],
+            usage: Default::default(),
+        };
+        let last = messages.last().map(|m| m.content.as_str()).unwrap_or("");
+        if system.contains("## Group task") {
+            let current = self.member_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.member_peak.fetch_max(current, Ordering::SeqCst);
+            self.member_barrier.wait().await;
+            self.member_active.fetch_sub(1, Ordering::SeqCst);
+            output.tool_calls.push(scripted_tool_call(
+                "member-report",
+                "group_reply",
+                json!({"content":format!("result from {}",agent.name),"status":"completed"}),
+            ));
+        } else if system.contains("## Group coordination")
+            && last.starts_with("A delegated group task")
+        {
+            let current = self.coordinator_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.coordinator_peak.fetch_max(current, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            output.content = format!("coordinator processed {}", last);
+            self.coordinator_active.fetch_sub(1, Ordering::SeqCst);
+        } else if system.contains("## Group coordination") && last == "collaborate" {
+            output.tool_calls = self
+                .members
+                .iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    scripted_tool_call(
+                        &format!("delegate-{i}"),
+                        "group_delegate",
+                        json!({"agent_id":id,"prompt":format!("task-{i}")}),
+                    )
+                })
+                .collect();
+        } else {
+            output.content = format!("reply by {}", agent.name);
+        }
+        Ok(output)
+    }
+    async fn stream(
+        &self,
+        agent: &Agent,
+        provider: &ModelProvider,
+        messages: &[ChatMessage],
+        system: &str,
+        options: crate::llm::client::RequestOptions,
+        tools: Option<Vec<ToolDefinition>>,
+    ) -> AppResult<ChatStream> {
+        let output = self
+            .complete(agent, provider, messages, system, options, tools)
+            .await?;
+        let mut events = Vec::new();
+        if !output.content.is_empty() {
+            events.push(Ok(StreamEvent::TextDelta(output.content)));
+        }
+        for (index, call) in output.tool_calls.iter().enumerate() {
+            events.push(Ok(StreamEvent::ToolCallStart {
+                index,
+                id: call.id.clone(),
+                name: call.function.name.clone(),
+            }));
+            events.push(Ok(StreamEvent::ToolCallArgsDelta {
+                index,
+                arguments: call.function.arguments.clone(),
+            }));
+        }
+        events.push(Ok(if output.tool_calls.is_empty() {
+            StreamEvent::Finished
+        } else {
+            StreamEvent::FinishedWithToolCalls
+        }));
+        Ok(Box::pin(stream::iter(events)))
+    }
+    async fn list_models(&self, _provider: &ModelProvider) -> AppResult<Vec<String>> {
+        Ok(vec![])
+    }
+}
+
+async fn group_test_state() -> (
+    AppState,
+    crate::domain::groups::ChatGroup,
+    Arc<GroupTestClient>,
+) {
+    let (_, mut state, child_conv, _, _) = scripted_test_app(vec![]).await;
+    let member_id = state
+        .store
+        .get_conversation(child_conv)
+        .await
+        .unwrap()
+        .agent_id;
+    let member = state.store.get_agent(member_id).await.unwrap();
+    let second = state
+        .store
+        .create_agent(CreateAgentRequest {
+            name: "Second member".into(),
+            description: "Second specialist".into(),
+            model_provider_id: member.model_provider_id,
+            model_id: member.model_id.clone(),
+            avatar_icon: Some("star".into()),
+            avatar_color: Some("#123456".into()),
+        })
+        .await
+        .unwrap();
+    let coordinator = state
+        .store
+        .list_agents()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.is_builtin)
+        .unwrap();
+    state
+        .store
+        .update_agent(
+            coordinator.id,
+            serde_json::from_value(
+                json!({"model_provider_id":member.model_provider_id,"model_id":member.model_id}),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let config = state
+        .store
+        .read_agent_tools_config(member.id)
+        .await
+        .unwrap();
+    state
+        .store
+        .update_agent_tools_config(coordinator.id, config.clone())
+        .await
+        .unwrap();
+    state
+        .store
+        .update_agent_tools_config(second.id, config)
+        .await
+        .unwrap();
+    let group = state
+        .store
+        .save_group(
+            None,
+            crate::domain::groups::SaveGroupRequest {
+                name: "Collaboration".into(),
+                member_ids: vec![member.id, second.id],
+            },
+        )
+        .await
+        .unwrap();
+    let client = Arc::new(GroupTestClient {
+        members: group.member_ids.clone(),
+        seen: Mutex::new(vec![]),
+        coordinator_active: AtomicUsize::new(0),
+        coordinator_peak: AtomicUsize::new(0),
+        member_active: AtomicUsize::new(0),
+        member_peak: AtomicUsize::new(0),
+        member_barrier: tokio::sync::Barrier::new(2),
+    });
+    state.llm_registry = Arc::new(MockLlmRegistry {
+        client: client.clone(),
+    });
+    (state, group, client)
+}
+
+#[tokio::test]
+async fn group_delegation_keeps_histories_tools_and_serializes_member_replies() {
+    let (state, group, client) = group_test_state().await;
+    let conv = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let other = state
+        .store
+        .create_group_conversation(
+            group.id,
+            CreateConversationRequest {
+                title: Some("Other subject".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        state
+            .store
+            .list_group_conversations(group.id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        state
+            .store
+            .list_conversations(group.coordinator_agent_id)
+            .await
+            .unwrap()
+            .iter()
+            .all(|c| c.id != conv.id && c.id != other.id)
+    );
+    let config_before = state
+        .store
+        .read_agent_tools_config(group.coordinator_agent_id)
+        .await
+        .unwrap();
+    let skills_before = state
+        .skill_manager
+        .settings(Some(group.coordinator_agent_id))
+        .await
+        .unwrap();
+    let worker = crate::app::groups::start(state.clone());
+    let mut input = crate::app::groups::request("collaborate".into());
+    input.stream = false;
+    let run = crate::app::handlers::conversations::start_message_run(state.clone(), conv.id, input)
+        .await
+        .unwrap();
+    state.run_manager.wait_for_terminal(run.id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let tasks = state
+                .store
+                .list_group_dispatches(Some(conv.id))
+                .await
+                .unwrap();
+            if tasks.len() == 2 && tasks.iter().all(|d| d.status == "done") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let tasks = state
+        .store
+        .list_group_dispatches(Some(conv.id))
+        .await
+        .unwrap();
+    let history = state
+        .store
+        .read_conversation_messages(conv.id)
+        .await
+        .unwrap();
+    for d in &tasks {
+        assert_eq!(d.outcome.as_deref(), Some("completed"));
+        assert!(
+            history
+                .iter()
+                .any(|m| m.id == d.id && m.agent_id == d.agent_id)
+        );
+        assert!(
+            state
+                .store
+                .list_conversations(d.agent_id)
+                .await
+                .unwrap()
+                .iter()
+                .any(|c| c.id == d.child_conversation_id)
+        );
+        let child_history = state
+            .store
+            .read_conversation_messages(d.child_conversation_id)
+            .await
+            .unwrap();
+        assert!(
+            child_history
+                .iter()
+                .any(|m| m.content.contains("result from"))
+        );
+    }
+    assert_eq!(client.coordinator_peak.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        client.member_peak.load(Ordering::SeqCst),
+        2,
+        "members must execute concurrently"
+    );
+    assert_eq!(
+        history
+            .iter()
+            .filter(|m| m.agent_id == group.coordinator_agent_id
+                && m.content.starts_with("coordinator processed"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        history.iter().filter(|m| m.role == ChatRole::User).count(),
+        1,
+        "notifications must not impersonate the user"
+    );
+    assert!(
+        state
+            .store
+            .read_conversation_messages(other.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        serde_json::to_value(config_before).unwrap(),
+        serde_json::to_value(
+            state
+                .store
+                .read_agent_tools_config(group.coordinator_agent_id)
+                .await
+                .unwrap()
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(skills_before).unwrap(),
+        serde_json::to_value(
+            state
+                .skill_manager
+                .settings(Some(group.coordinator_agent_id))
+                .await
+                .unwrap()
+        )
+        .unwrap()
+    );
+    let seen = client.seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|(id, names)| *id == group.coordinator_agent_id
+                && names.contains(&"group_delegate".into())
+                && names.contains(&"execute_terminal".into()))
+    );
+    assert!(seen.iter().any(|(id, names)| group.member_ids.contains(id)
+        && names.contains(&"group_reply".into())
+        && names.contains(&"execute_terminal".into())
+        && !names.contains(&"group_delegate".into())));
+}
+
+#[tokio::test]
+async fn group_direct_mentions_reuse_member_history_without_waking_coordinator() {
+    let (state, group, client) = group_test_state().await;
+    let conv = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    for text in ["direct one", "direct two"] {
+        let mut input = crate::app::groups::request(text.into());
+        input.mention_agent_id = Some(group.member_ids[0]);
+        let run =
+            crate::app::handlers::conversations::start_message_run(state.clone(), conv.id, input)
+                .await
+                .unwrap();
+        assert_eq!(
+            state
+                .run_manager
+                .wait_for_terminal(run.id)
+                .await
+                .unwrap()
+                .status,
+            crate::domain::AgentRunStatus::Completed
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let tasks = state
+        .store
+        .list_group_dispatches(Some(conv.id))
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|d| d.direct && d.status == "done"));
+    assert_eq!(
+        tasks[0].child_conversation_id,
+        tasks[1].child_conversation_id
+    );
+    let seen = client.seen.lock().unwrap();
+    assert!(
+        seen.iter().all(|(id, names)| *id == group.member_ids[0]
+            && !names.iter().any(|n| n.starts_with("group_")))
+    );
+    let ordinary = state
+        .store
+        .create_conversation(
+            group.coordinator_agent_id,
+            CreateConversationRequest { title: None },
+        )
+        .await
+        .unwrap();
+    let prepared = crate::app::chat::prepare_chat(
+        &state,
+        ordinary.id,
+        "normal",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(prepared.group_context.is_none());
+}
+
+#[tokio::test]
+async fn group_direct_mentions_target_multiple_members_concurrently() {
+    let (state, group, client) = group_test_state().await;
+    let conv = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let prompt = "shared multi-member brief";
+    let mut input = crate::app::groups::request(prompt.into());
+    input.mention_agent_ids = group.member_ids.clone();
+
+    let run = crate::app::handlers::conversations::start_message_run(state.clone(), conv.id, input)
+        .await
+        .unwrap();
+    assert_eq!(
+        state
+            .run_manager
+            .wait_for_terminal(run.id)
+            .await
+            .unwrap()
+            .status,
+        crate::domain::AgentRunStatus::Completed
+    );
+
+    let tasks = state
+        .store
+        .list_group_dispatches(Some(conv.id))
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|d| d.direct && d.status == "done"));
+    assert!(tasks.iter().all(|d| d.prompt == prompt));
+    let mut task_agents = tasks.iter().map(|d| d.agent_id).collect::<Vec<_>>();
+    task_agents.sort();
+    let mut expected_agents = group.member_ids.clone();
+    expected_agents.sort();
+    assert_eq!(task_agents, expected_agents);
+    assert_ne!(
+        tasks[0].child_conversation_id,
+        tasks[1].child_conversation_id
+    );
+    assert!(tasks.iter().all(|d| {
+        d.report
+            .as_deref()
+            .is_some_and(|report| !report.trim().is_empty())
+    }));
+
+    let transcript = state
+        .store
+        .read_conversation_messages(conv.id)
+        .await
+        .unwrap();
+    let users = transcript
+        .iter()
+        .filter(|m| m.role == ChatRole::User)
+        .collect::<Vec<_>>();
+    let assistants = transcript
+        .iter()
+        .filter(|m| m.role == ChatRole::Assistant)
+        .collect::<Vec<_>>();
+    assert_eq!(users.len(), 2);
+    assert_eq!(assistants.len(), 2);
+    assert!(users.iter().all(|m| m.content.ends_with(prompt)));
+
+    let seen = client.seen.lock().unwrap();
+    assert!(group.member_ids.iter().all(|member_id| {
+        seen.iter()
+            .any(|(id, names)| id == member_id && !names.iter().any(|n| n.starts_with("group_")))
+    }));
+}
+
+#[tokio::test]
+async fn stopping_group_cancels_queued_work_and_prevents_late_wakeups() {
+    let (state, group, client) = group_test_state().await;
+    let conv = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let prepared = crate::app::chat::prepare_chat(
+        &state,
+        conv.id,
+        "assign",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    let result = crate::app::groups::execute(
+        &state,
+        &prepared,
+        "group_delegate",
+        json!({"agent_id":group.member_ids[0],"prompt":"pending work"}),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        crate::domain::ToolResult::Completed { .. }
+    ));
+    crate::app::groups::stop(&state, conv.id).await.unwrap();
+    let worker = crate::app::groups::start(state.clone());
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    worker.abort();
+    let tasks = state
+        .store
+        .list_group_dispatches(Some(conv.id))
+        .await
+        .unwrap();
+    assert_eq!(tasks[0].status, "cancelled");
+    assert!(client.seen.lock().unwrap().is_empty());
+    assert!(
+        state
+            .store
+            .read_conversation_messages(tasks[0].child_conversation_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let result = crate::app::groups::execute(
+        &state,
+        &prepared,
+        "group_delegate",
+        json!({"agent_id":group.member_ids[0],"prompt":"must not run"}),
+    )
+    .await;
+    assert!(matches!(result, crate::domain::ToolResult::Error { .. }));
+}
+
+#[tokio::test]
+async fn group_restart_reports_interrupted_children_without_replaying_claimed_coordinator_work() {
+    let (state, group, client) = group_test_state().await;
+    let conv = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let prepared = crate::app::chat::prepare_chat(
+        &state,
+        conv.id,
+        "assign",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    for id in &group.member_ids {
+        crate::app::groups::execute(
+            &state,
+            &prepared,
+            "group_delegate",
+            json!({"agent_id":id,"prompt":"interrupted"}),
+        )
+        .await;
+    }
+    let tasks = state
+        .store
+        .list_group_dispatches(Some(conv.id))
+        .await
+        .unwrap();
+    state
+        .store
+        .update_group_dispatch(tasks[0].id, |d| d.status = "running".into())
+        .await
+        .unwrap();
+    state
+        .store
+        .update_group_dispatch(tasks[1].id, |d| {
+            d.status = "processing".into();
+            d.report = Some("already delivered".into());
+            d.outcome = Some("completed".into());
+        })
+        .await
+        .unwrap();
+    let worker = crate::app::groups::start(state.clone());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let current = state.store.get_group_dispatch(tasks[0].id).await.unwrap();
+            if current.status == "done" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let first = state.store.get_group_dispatch(tasks[0].id).await.unwrap();
+    assert_eq!(first.outcome.as_deref(), Some("failed"));
+    assert!(first.report.unwrap().contains("restart"));
+    let second = state.store.get_group_dispatch(tasks[1].id).await.unwrap();
+    assert_eq!(second.status, "done");
+    assert!(second.coordinator_error.is_some());
+    assert_eq!(
+        client
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| *id == group.coordinator_agent_id)
+            .count(),
+        1
+    );
+    assert!(
+        client
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(id, _)| *id == group.coordinator_agent_id)
+    );
+    crate::app::handlers::groups::retry_coordinator(
+        axum::extract::State(state.clone()),
+        axum::extract::Path((conv.id, tasks[1].id)),
+    )
+    .await
+    .unwrap();
+    let retry_worker = crate::app::groups::start(state.clone());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if state
+                .store
+                .get_group_dispatch(tasks[1].id)
+                .await
+                .unwrap()
+                .status
+                == "done"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    retry_worker.abort();
+    let retried = state.store.get_group_dispatch(tasks[1].id).await.unwrap();
+    assert!(retried.coordinator_error.is_none());
+    assert_eq!(
+        client.seen.lock().unwrap().len(),
+        2,
+        "retry only wakes the coordinator; it must not rerun member side effects"
+    );
+}
+
+#[tokio::test]
+async fn cancelling_one_group_task_notifies_coordinator_without_starting_the_member() {
+    let (state, group, client) = group_test_state().await;
+    let conv = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let prepared = crate::app::chat::prepare_chat(
+        &state,
+        conv.id,
+        "assign",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    crate::app::groups::execute(
+        &state,
+        &prepared,
+        "group_delegate",
+        json!({"agent_id":group.member_ids[0],"prompt":"cancel this"}),
+    )
+    .await;
+    let task = state
+        .store
+        .list_group_dispatches(Some(conv.id))
+        .await
+        .unwrap()
+        .remove(0);
+    crate::app::groups::cancel_dispatch(&state, task.id)
+        .await
+        .unwrap();
+    let worker = crate::app::groups::start(state.clone());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if state
+                .store
+                .get_group_dispatch(task.id)
+                .await
+                .unwrap()
+                .status
+                == "done"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let task = state.store.get_group_dispatch(task.id).await.unwrap();
+    assert_eq!(task.outcome.as_deref(), Some("cancelled"));
+    assert!(
+        client
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(id, _)| *id == group.coordinator_agent_id)
+    );
+    assert!(!client.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn group_delegate_materializes_workspace_images_as_image_model_references() {
+    let (_, mut state, child_conversation_id, _, _) = scripted_test_app(vec![]).await;
+    let member_id = state
+        .store
+        .get_conversation(child_conversation_id)
+        .await
+        .unwrap()
+        .agent_id;
+    let member = state.store.get_agent(member_id).await.unwrap();
+    let coordinator = state
+        .store
+        .list_agents()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.is_builtin)
+        .unwrap();
+    state
+        .store
+        .update_agent(
+            coordinator.id,
+            UpdateAgentRequest {
+                name: None,
+                description: None,
+                model_provider_id: Some(member.model_provider_id),
+                model_id: Some(member.model_id.clone()),
+                avatar_icon: None,
+                avatar_color: None,
+            },
+        )
+        .await
+        .unwrap();
+    let tools_config = state
+        .store
+        .read_agent_tools_config(member_id)
+        .await
+        .unwrap();
+    state
+        .store
+        .update_agent_tools_config(coordinator.id, tools_config)
+        .await
+        .unwrap();
+    let image_provider = state
+        .store
+        .create_model_provider(CreateModelProviderRequest {
+            provider_type: ProviderType::OpenAiImages,
+            name: "Image Provider".into(),
+            base_url: "https://example.test/v1".into(),
+            api_keys: vec!["test-key".into()],
+            api_key_labels: vec![],
+            key_strategy: Default::default(),
+            models: vec!["image-model".into()],
+            model_configs: vec![],
+            extra_body: serde_json::Value::Null,
+            prompt_cache: Default::default(),
+            cache_capabilities: None,
+            proxy_url: None,
+            image_generation_url: None,
+            image_edit_url: None,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .update_agent(
+            member_id,
+            UpdateAgentRequest {
+                name: None,
+                description: None,
+                model_provider_id: Some(image_provider.id),
+                model_id: Some("image-model".into()),
+                avatar_icon: None,
+                avatar_color: None,
+            },
+        )
+        .await
+        .unwrap();
+    let group = state
+        .store
+        .save_group(
+            None,
+            crate::domain::groups::SaveGroupRequest {
+                name: "Image group".into(),
+                member_ids: vec![member_id],
+            },
+        )
+        .await
+        .unwrap();
+    let conversation = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let image_path = state.store.terminal_workspace_dir.join("poster-v1.png");
+    let expected_bytes = png_bytes();
+    tokio::fs::write(&image_path, &expected_bytes)
+        .await
+        .unwrap();
+    let prepared = crate::app::chat::prepare_chat(
+        &state,
+        conversation.id,
+        "Refine the existing poster",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    let result = crate::app::groups::execute(
+        &state,
+        &prepared,
+        "group_delegate",
+        json!({
+            "agent_id": member_id,
+            "prompt": "Refine the existing poster",
+            "images": [image_path],
+        }),
+    )
+    .await;
+    assert!(
+        matches!(result, crate::domain::ToolResult::Completed { .. }),
+        "delegation failed: {result:?}"
+    );
+
+    let dispatch = state
+        .store
+        .list_group_dispatches(Some(conversation.id))
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(dispatch.attachments.len(), 1);
+    assert_eq!(dispatch.attachments[0].name, "poster-v1.png");
+    assert!(matches!(
+        dispatch.attachments[0].source,
+        crate::domain::ImageSource::Local { .. }
+    ));
+
+    let image_client = Arc::new(CapturingImageClient::default());
+    state.llm_registry = Arc::new(MockImageRegistry {
+        image_client: image_client.clone(),
+    });
+    let worker = crate::app::groups::start(state.clone());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !image_client.requests.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("image member should receive the delegation");
+    worker.abort();
+
+    let requests = image_client.requests.lock().unwrap();
+    let request = &requests[0];
+    assert_eq!(request.model, "image-model");
+    assert_eq!(request.prompt, "Refine the existing poster");
+    assert_eq!(request.references.len(), 1);
+    assert_eq!(request.references[0].name, "poster-v1.png");
+    let crate::domain::ImageSource::Base64 { data } = &request.references[0].source else {
+        panic!("local image path must be materialized before reaching the image model");
+    };
+    use base64::Engine as _;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap(),
+        expected_bytes
+    );
 }

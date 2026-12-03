@@ -340,6 +340,8 @@ export function findOpenAssistantTurnIndex(items: UiMessageItem[]): number {
  * Keep the bubble streaming until the run manager emits the terminal `done` event.
  */
 export function mergeAssistantEvent(items: UiMessageItem[], msg: UiMessage): UiMessageItem[] {
+  const existing = msg.id ? items.findIndex((item) => item.id === msg.id) : -1;
+  if (existing >= 0) return items.map((item, index) => index === existing ? { ...item, ...msg, clientId: item.clientId } : item);
   const last = items[items.length - 1];
   // A compaction marker is rendered as its own separator. The assistant
   // response that follows it starts a new visible bubble, even though both
@@ -355,7 +357,8 @@ export function mergeAssistantEvent(items: UiMessageItem[], msg: UiMessage): UiM
     }];
   }
   const openTurnIndex = findOpenAssistantTurnIndex(items);
-  const openTurn = openTurnIndex >= 0 ? items[openTurnIndex] : undefined;
+  const candidate = openTurnIndex >= 0 ? items[openTurnIndex] : undefined;
+  const openTurn = candidate && (!candidate.id || candidate.agent_id === msg.agent_id) ? candidate : undefined;
 
   if (msg.status === 'failed') {
     if (openTurn && isAssistantMessage(openTurn)) {
@@ -381,6 +384,7 @@ export function mergeAssistantEvent(items: UiMessageItem[], msg: UiMessage): UiM
       index === openTurnIndex
         ? {
           ...openTurn,
+          agent_id: msg.agent_id,
           id: msg.id || openTurn.id,
           content: msg.content || openTurn.content,
           reasoning_content: msg.reasoning_content
@@ -480,7 +484,7 @@ export function toUiMessageItems(raw: ChatMessage[]): UiMessageItem[] {
       }));
 
       // One bubble per user turn: fold all assistant/tool steps into the latest assistant.
-      if (lastAssistantIndex >= 0 && isAssistantMessage(items[lastAssistantIndex])) {
+      if (lastAssistantIndex >= 0 && isAssistantMessage(items[lastAssistantIndex]) && items[lastAssistantIndex].agent_id === msg.agent_id) {
         let merged = items[lastAssistantIndex];
         if (msg.reasoning_content?.trim()) {
           const reasoningContent = mergeReasoningContent(
@@ -559,7 +563,7 @@ export function toUiMessageItems(raw: ChatMessage[]): UiMessageItem[] {
             result,
           });
         }
-      } else if (lastAssistantIndex >= 0 && isAssistantMessage(items[lastAssistantIndex])) {
+      } else if (lastAssistantIndex >= 0 && isAssistantMessage(items[lastAssistantIndex]) && items[lastAssistantIndex].agent_id === msg.agent_id) {
         items[lastAssistantIndex] = upsertToolOnAssistant(items[lastAssistantIndex], {
           call_id: callId,
           name: 'tool',

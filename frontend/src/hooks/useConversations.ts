@@ -69,6 +69,7 @@ import {
   type ConversationRunSnapshotMap,
   type UnreadConversationMap,
 } from './conversationStorage';
+import { readPersistedConversationId, writePersistedConversationId } from '../utils/navigationState';
 
 const EMPTY_USAGE: ConversationUsage = {
   input_tokens: 0,
@@ -89,6 +90,7 @@ export type PendingChatMessage = {
   generationMode: GenerationMode;
   shortcutActions: ChatShortcutAction[];
   planMode: boolean;
+  mentionAgentIds?: string[];
 };
 
 export type PendingMessageMoveDirection = 'up' | 'down';
@@ -163,7 +165,7 @@ export function useConversations({
   const sendAbortControllerRef = useRef<AbortController | null>(null);
   const unreadRefreshRequestIdRef = useRef(0);
   const activeRunIdRef = useRef('');
-  const activeStreamRef = useRef({ agentId: '', conversationId: '' });
+  const activeStreamRef = useRef({ agentId: '', conversationId: '', responderId: '' });
   const suppressNextLoadConversationIdRef = useRef('');
   const pendingDeltaRef = useRef('');
   const deltaTimerRef = useRef<number | undefined>(undefined);
@@ -204,6 +206,7 @@ export function useConversations({
     restartFromMessageId?: string,
     shortcutActions?: ChatShortcutAction[],
     planMode?: boolean,
+    mentionAgentIds?: string[],
   ) => Promise<void>)>();
 
   const updateUnreadConversationIds = useCallback(
@@ -348,6 +351,7 @@ export function useConversations({
     ++olderMessagesRequestIdRef.current;
     ++resumeRequestIdRef.current;
     setActiveConversationId(conversationId);
+    writePersistedConversationId(activeAgentId, conversationId);
     setMessages([]);
     setConversationUsage(EMPTY_USAGE);
     setHasOlderMessages(false);
@@ -357,7 +361,7 @@ export function useConversations({
     setPendingMessages([]);
     olderMessagesCursorRef.current = '';
     setIsLoadingChat(Boolean(conversationId));
-  }, []);
+  }, [activeAgentId]);
 
   const loadConversationsForAgent = useCallback(async (agentId: string) => {
     const requestId = ++conversationsRequestIdRef.current;
@@ -377,9 +381,15 @@ export function useConversations({
       reconcileConversationList(agentId, next, activeRunIds);
       const sorted = sortConversationList(next);
       setConversations(sorted);
-      setActiveConversationId((current) =>
-        current && sorted.some((c) => c.id === current) ? current : sorted[0]?.id ?? '',
-      );
+      const storedConversationId = readPersistedConversationId(agentId);
+      const currentConversationId = activeConversationIdRef.current;
+      const nextActiveConversationId = currentConversationId && sorted.some((conversation) => conversation.id === currentConversationId)
+        ? currentConversationId
+        : sorted.some((conversation) => conversation.id === storedConversationId)
+          ? storedConversationId
+          : sorted[0]?.id ?? '';
+      setActiveConversationId(nextActiveConversationId);
+      writePersistedConversationId(agentId, nextActiveConversationId);
     } else {
       const message = conversationsResult.reason instanceof Error
         ? conversationsResult.reason.message
@@ -401,7 +411,8 @@ export function useConversations({
     setIsLoadingConversations(false);
   }, [reconcileConversationList]);
 
-  const loadMessages = useCallback(async (conversationId: string) => {
+  const loadMessages = useCallback(async (conversationId: string, silent = false) => {
+    const sendGeneration = sendRequestIdRef.current;
     resumeRequestIdRef.current += 1;
     olderMessagesRequestIdRef.current += 1;
     const requestId = ++loadChatIdRef.current;
@@ -410,14 +421,19 @@ export function useConversations({
       setIsLoadingChat(false);
       return true;
     }
-    setIsLoadingChat(true);
-    setMessages([]);
-    setHasOlderMessages(false);
-    olderMessagesCursorRef.current = '';
+    if (!silent) {
+      setIsLoadingChat(true);
+      setMessages([]);
+      setHasOlderMessages(false);
+      olderMessagesCursorRef.current = '';
+    }
     try {
-      const page = await readConversationMessages(conversationId);
-      if (requestId !== loadChatIdRef.current) return false;
-      setMessages(toUiMessageItems(page.messages));
+      const page = await readConversationMessages(conversationId, undefined, silent ? Math.max(80, messagesRef.current.length * 4) : 80);
+      if (requestId !== loadChatIdRef.current || (silent && sendGeneration !== sendRequestIdRef.current)) return false;
+      const nextMessages = toUiMessageItems(page.messages);
+      if (!silent || JSON.stringify(messagesRef.current) !== JSON.stringify(nextMessages)) {
+        setMessages(nextMessages);
+      }
       setConversationUsage(page.usage ?? EMPTY_USAGE);
       olderMessagesCursorRef.current = page.next_cursor ?? '';
       setHasOlderMessages(page.has_more);
@@ -503,7 +519,7 @@ export function useConversations({
       // they must not make the turn's remaining text land in a second bubble.
       const turnIndex = findOpenAssistantTurnIndex(current);
       const turn = turnIndex >= 0 ? current[turnIndex] : undefined;
-      if (turn && isAssistantMessage(turn)) {
+      if (turn && isAssistantMessage(turn) && (!activeStreamRef.current.agentId.startsWith('group:') || turn.status === 'streaming')) {
         return current.map((item, index) => (
           index === turnIndex
             ? appendTextDeltaToAssistant(
@@ -517,7 +533,7 @@ export function useConversations({
         ...current,
         {
           id: '',
-          agent_id: last?.agent_id ?? activeStreamRef.current.agentId,
+          agent_id: activeStreamRef.current.responderId || last?.agent_id || activeStreamRef.current.agentId,
           conversation_id: last?.conversation_id ?? activeStreamRef.current.conversationId,
           role: 'assistant' as const,
           content: delta,
@@ -535,7 +551,7 @@ export function useConversations({
       const last = current[current.length - 1];
       const turnIndex = findOpenAssistantTurnIndex(current);
       const turn = turnIndex >= 0 ? current[turnIndex] : undefined;
-      if (turn && isAssistantMessage(turn)) {
+      if (turn && isAssistantMessage(turn) && (!activeStreamRef.current.agentId.startsWith('group:') || turn.status === 'streaming')) {
         return current.map((item, index) => (
           index === turnIndex ? appendReasoningDeltaToAssistant(turn, delta) : item
         ));
@@ -544,7 +560,7 @@ export function useConversations({
         ...current,
         {
           id: '',
-          agent_id: last?.agent_id ?? activeStreamRef.current.agentId,
+          agent_id: activeStreamRef.current.responderId || last?.agent_id || activeStreamRef.current.agentId,
           conversation_id: last?.conversation_id ?? activeStreamRef.current.conversationId,
           role: 'assistant' as const,
           content: '',
@@ -694,7 +710,7 @@ export function useConversations({
           let optimisticIndex = -1;
           for (let index = current.length - 1; index >= 0; index -= 1) {
             const item = current[index];
-            if (isUserMessage(item) && !item.id && item.content === msg.content) {
+            if (isUserMessage(item) && !item.id && (item.content === msg.content || (activeStreamRef.current.agentId.startsWith('group:') && msg.content.startsWith('@') && msg.content.endsWith(` ${item.content}`)))) {
               optimisticIndex = index;
               break;
             }
@@ -907,7 +923,7 @@ export function useConversations({
     replayFromStart: boolean,
   ) => {
     activeRunIdRef.current = run.id;
-    activeStreamRef.current = { agentId, conversationId: run.conversation_id };
+    activeStreamRef.current = { agentId, conversationId: run.conversation_id, responderId: run.agent_id ?? agentId };
     conversationRunSnapshotsRef.current[run.conversation_id] = run.id;
     writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
     setRunningConversationIds((current) => new Set(current).add(run.conversation_id));
@@ -917,9 +933,18 @@ export function useConversations({
     if (replayFromStart && run.user_message_id) {
       setMessages((current) => {
         const runStart = current.findIndex(
-          (item) => isUserMessage(item) && item.id === run.user_message_id,
+          (item) => item.id === run.user_message_id,
         );
-        return runStart >= 0 ? current.slice(0, runStart) : current;
+        return runStart >= 0 ? current.slice(0, runStart + (isUserMessage(current[runStart]) ? 0 : 1)) : current;
+      });
+    }
+    if (agentId.startsWith('group:')) {
+      setMessages((current) => {
+        const last = current[current.length - 1];
+        if (last?.role === 'assistant' && !last.id && last.status === 'streaming') {
+          return current.map((item, index) => index === current.length - 1 ? { ...item, agent_id: run.agent_id ?? item.agent_id } : item);
+        }
+        return [...current, { id: '', agent_id: run.agent_id ?? agentId, conversation_id: run.conversation_id, role: 'assistant' as const, content: '', status: 'streaming' as const, created_at: new Date().toISOString(), clientId: genClientId() }];
       });
     }
     try {
@@ -933,6 +958,10 @@ export function useConversations({
         controller.signal,
       );
       await loadConversationsForAgent(agentId);
+      if (agentId.startsWith('group:') && requestId === sendRequestIdRef.current) {
+        const page = await readConversationMessages(run.conversation_id);
+        if (requestId === sendRequestIdRef.current) setMessages(toUiMessageItems(page.messages));
+      }
       try {
         setConversationUsage(await readConversationUsage(run.conversation_id));
       } catch {
@@ -982,6 +1011,15 @@ export function useConversations({
     sendAbortControllerRef.current?.abort();
     sendAbortControllerRef.current = controller;
     await followRun(run, agentId, controller, requestId, true);
+    if (requestId === sendRequestIdRef.current && activeAgentIdRef.current === agentId && activeConversationIdRef.current === conversationId) {
+      const next = pendingMessagesRef.current[0];
+      if (next) {
+        const remaining = pendingMessagesRef.current.slice(1);
+        pendingMessagesRef.current = remaining;
+        setPendingMessages(remaining);
+        void sendRef.current?.(next.content, next.agentId, next.isStreamMode, next.attachments, next.thinkingLevel, next.generationMode, undefined, next.shortcutActions, next.planMode, next.mentionAgentIds);
+      }
+    }
   }, [followRun]);
 
   useEffect(() => () => {
@@ -1008,6 +1046,7 @@ export function useConversations({
       restartFromMessageId?: string,
       shortcutActions: ChatShortcutAction[] = [],
       planMode = false,
+      mentionAgentIds?: string[],
     ) => {
       const requestId = ++sendRequestIdRef.current;
       const controller = new AbortController();
@@ -1072,6 +1111,7 @@ export function useConversations({
           setConversations((current) => [created, ...current]);
           suppressNextLoadConversationIdRef.current = created.id;
           setActiveConversationId(created.id);
+          writePersistedConversationId(agentId, created.id);
           conversationId = created.id;
           setMessages((current) => current.map((msg) => (
             msg.clientId === optimisticUserClientId || msg.clientId === optimisticAssistantClientId
@@ -1096,7 +1136,7 @@ export function useConversations({
           }
         }
 
-        activeStreamRef.current = { agentId, conversationId };
+        activeStreamRef.current = { agentId, conversationId, responderId: mentionAgentIds?.[0] ?? agentId };
         const run = await createMessageRun(
           conversationId,
           content,
@@ -1108,6 +1148,7 @@ export function useConversations({
           shortcutActions,
           planMode,
           controller.signal,
+          mentionAgentIds,
         );
         if (isFirstUserMessage && content.trim()) {
           const titleInput = attachments.length > 0
@@ -1164,6 +1205,7 @@ export function useConversations({
                 undefined,
                 next.shortcutActions,
                 next.planMode,
+      next.mentionAgentIds,
               );
             });
           }
@@ -1217,7 +1259,7 @@ export function useConversations({
       const last = current[current.length - 1];
       return [...current, {
         id: '',
-        agent_id: last?.agent_id ?? activeStreamRef.current.agentId,
+        agent_id: activeStreamRef.current.responderId || last?.agent_id || activeStreamRef.current.agentId,
         conversation_id: conversationId,
         role: 'assistant' as const,
         content: '',
@@ -1242,6 +1284,7 @@ export function useConversations({
     generationMode: GenerationMode,
     shortcutActions: ChatShortcutAction[] = [],
     planMode = false,
+    mentionAgentIds?: string[],
   ) => {
     const message: PendingChatMessage = {
       id: genClientId(),
@@ -1253,6 +1296,7 @@ export function useConversations({
       generationMode,
       shortcutActions,
       planMode,
+      mentionAgentIds,
     };
     setPendingMessages((current) => {
       const next = [...current, message];

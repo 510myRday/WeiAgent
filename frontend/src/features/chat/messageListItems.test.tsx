@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import type { ReactNode } from 'react';
 
 import type { AppSettings, UiMessageItem } from '../../types';
 import { FeedbackProvider } from '../../components/ui';
@@ -59,10 +60,11 @@ function renderMessage(
     previousUser,
     isSending = false,
     isLastMessage = true,
-  }: { previousUser?: UiMessageItem; isSending?: boolean; isLastMessage?: boolean } = {},
+    trailingContent,
+  }: { previousUser?: UiMessageItem; isSending?: boolean; isLastMessage?: boolean; trailingContent?: ReactNode } = {},
 ) {
   const onRestart = vi.fn();
-  render(
+  const result = render(
     <I18nProvider>
       <FeedbackProvider>
         <MessageListItem
@@ -87,11 +89,12 @@ function renderMessage(
           onPlanModeExecute={vi.fn()}
           onPlanModeRevise={vi.fn()}
           formatTimelineTime={(value) => value}
+          trailingContent={trailingContent}
         />
       </FeedbackProvider>
     </I18nProvider>,
   );
-  return { onRestart };
+  return { onRestart, ...result };
 }
 
 describe('message action bar', () => {
@@ -136,5 +139,18 @@ describe('message action bar', () => {
     });
 
     expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+  });
+
+  test('renders delegated task cards inside the message body so they share the bubble width', () => {
+    const { container } = renderMessage(assistantMessage(), {
+      trailingContent: <div className="group-timeline-task">Delegated task</div>,
+    });
+
+    const body = container.querySelector('.message-body');
+    const task = container.querySelector('.group-timeline-task');
+    expect(body).not.toBeNull();
+    expect(task).not.toBeNull();
+    expect(task?.parentElement).toHaveClass('message-body-trailing');
+    expect(task?.parentElement?.parentElement).toBe(body);
   });
 });

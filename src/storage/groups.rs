@@ -1,0 +1,344 @@
+use chrono::Utc;
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use super::{Store, conversation_db};
+use crate::{
+    domain::{
+        Conversation, CreateConversationRequest,
+        groups::{ChatGroup, GroupDispatch, GroupRunContext, SaveGroupRequest},
+    },
+    error::{AppError, AppResult},
+};
+
+pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS chat_groups (
+        id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS group_conversations (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        group_id TEXT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS idx_group_conversations_group ON group_conversations(group_id);
+        CREATE TABLE IF NOT EXISTS group_dispatches (
+        id TEXT PRIMARY KEY NOT NULL,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        child_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        payload TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_group_dispatch_conversation ON group_dispatches(conversation_id);
+        CREATE INDEX IF NOT EXISTS idx_group_dispatch_status ON group_dispatches(json_extract(payload,'$.status'));
+        CREATE TABLE IF NOT EXISTS group_execution_state (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        stopped INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS group_direct_sessions (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        child_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        PRIMARY KEY(conversation_id, agent_id));")?;
+    conn.execute("INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES(29, 'group_chat_v1', ?1)", [Utc::now().to_rfc3339()])?;
+    Ok(())
+}
+
+fn read_group(conn: &Connection, id: Uuid) -> AppResult<ChatGroup> {
+    let json: String = conn
+        .query_row(
+            "SELECT payload FROM chat_groups WHERE id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(AppError::NotFound)?;
+    Ok(serde_json::from_str(&json)?)
+}
+
+fn read_dispatch(conn: &Connection, id: Uuid) -> AppResult<GroupDispatch> {
+    let json: String = conn
+        .query_row(
+            "SELECT payload FROM group_dispatches WHERE id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(AppError::NotFound)?;
+    Ok(serde_json::from_str(&json)?)
+}
+
+impl Store {
+    pub async fn list_groups(&self) -> AppResult<Vec<ChatGroup>> {
+        self.database.read(|conn| {
+            let mut stmt = conn.prepare("SELECT payload FROM chat_groups ORDER BY json_extract(payload, '$.updated_at') DESC")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        }).await
+    }
+
+    pub async fn get_group(&self, id: Uuid) -> AppResult<ChatGroup> {
+        self.database.read(move |conn| read_group(conn, id)).await
+    }
+
+    pub async fn save_group(
+        &self,
+        id: Option<Uuid>,
+        request: SaveGroupRequest,
+    ) -> AppResult<ChatGroup> {
+        let name = request.name.trim();
+        if name.is_empty()
+            || name.chars().count() > 80
+            || request.member_ids.is_empty()
+            || request.member_ids.len() > 32
+        {
+            return Err(AppError::BadRequest(
+                "group requires a name (1-80 characters) and 1-32 members".into(),
+            ));
+        }
+        let agents = self.read_agents().await?;
+        let coordinator = agents
+            .iter()
+            .find(|a| a.is_builtin)
+            .ok_or(AppError::NotFound)?;
+        let mut member_ids = Vec::new();
+        for member in request.member_ids {
+            if member == coordinator.id || !agents.iter().any(|a| a.id == member) {
+                return Err(AppError::BadRequest(
+                    "group member must be an existing non-coordinator agent".into(),
+                ));
+            }
+            if !member_ids.contains(&member) {
+                member_ids.push(member);
+            }
+        }
+        let now = Utc::now();
+        let group = if let Some(id) = id {
+            let mut group = self.get_group(id).await?;
+            // Membership changes only affect future dispatches, not accepted jobs.
+            group.name = name.into();
+            group.member_ids = member_ids;
+            group.updated_at = now;
+            group
+        } else {
+            ChatGroup {
+                id: Uuid::new_v4(),
+                name: name.into(),
+                coordinator_agent_id: coordinator.id,
+                member_ids,
+                created_at: now,
+                updated_at: now,
+            }
+        };
+        let stored = group.clone();
+        self.database.call(move |conn| {
+            conn.execute("INSERT INTO chat_groups(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", params![stored.id.to_string(), serde_json::to_string(&stored)?])?;
+            Ok(())
+        }).await?;
+        Ok(group)
+    }
+
+    pub async fn group_for_conversation(
+        &self,
+        conversation_id: Uuid,
+    ) -> AppResult<Option<ChatGroup>> {
+        self.database
+            .read(move |conn| {
+                let id: Option<String> = conn
+                    .query_row(
+                        "SELECT group_id FROM group_conversations WHERE conversation_id=?1",
+                        [conversation_id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                id.map(|id| {
+                    read_group(
+                        conn,
+                        Uuid::parse_str(&id).map_err(|e| AppError::Database(e.to_string()))?,
+                    )
+                })
+                .transpose()
+            })
+            .await
+    }
+
+    pub async fn group_run_context(
+        &self,
+        conversation_id: Uuid,
+    ) -> AppResult<Option<GroupRunContext>> {
+        if let Some(group) = self.group_for_conversation(conversation_id).await? {
+            return Ok(Some(GroupRunContext {
+                group,
+                conversation_id,
+                dispatch_id: None,
+            }));
+        }
+        let dispatch = self.database.read(move |conn| {
+            let json: Option<String> = conn.query_row("SELECT payload FROM group_dispatches WHERE child_conversation_id=?1 AND json_extract(payload,'$.status')='running' AND json_extract(payload,'$.direct')=0 ORDER BY rowid DESC LIMIT 1", [conversation_id.to_string()], |r| r.get(0)).optional()?;
+            json.map(|json| serde_json::from_str::<GroupDispatch>(&json).map_err(AppError::from)).transpose()
+        }).await?;
+        if let Some(d) = dispatch {
+            return Ok(Some(GroupRunContext {
+                group: self.get_group(d.group_id).await?,
+                conversation_id: d.conversation_id,
+                dispatch_id: Some(d.id),
+            }));
+        }
+        Ok(None)
+    }
+
+    pub async fn create_group_conversation(
+        &self,
+        group_id: Uuid,
+        request: CreateConversationRequest,
+    ) -> AppResult<Conversation> {
+        let group = self.get_group(group_id).await?;
+        let now = Utc::now();
+        let conversation = Conversation {
+            id: Uuid::new_v4(),
+            agent_id: group.coordinator_agent_id,
+            title: request
+                .title
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "New Conversation".into()),
+            message_count: 0,
+            is_pinned: false,
+            context_checkpoint: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let stored = conversation.clone();
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                conversation_db::create_conversation_conn(&tx, &stored)?;
+                tx.execute(
+                    "INSERT INTO group_conversations(conversation_id,group_id) VALUES(?1,?2)",
+                    params![stored.id.to_string(), group_id.to_string()],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(conversation)
+    }
+
+    pub async fn list_group_conversations(&self, group_id: Uuid) -> AppResult<Vec<Conversation>> {
+        self.get_group(group_id).await?;
+        self.database.read(move |conn| {
+            let mut stmt = conn.prepare("SELECT c.conversation_id FROM group_conversations c JOIN conversations v ON v.id=c.conversation_id WHERE c.group_id=?1 ORDER BY v.is_pinned DESC,v.updated_at DESC")?;
+            let ids = stmt.query_map([group_id.to_string()], |r| r.get::<_,String>(0))?;
+            ids.map(|id| conversation_db::get_conversation_conn(conn, Uuid::parse_str(&id?).map_err(|e| AppError::Database(e.to_string()))?)).collect()
+        }).await
+    }
+
+    pub async fn insert_group_dispatch(&self, dispatch: GroupDispatch) -> AppResult<()> {
+        self.database.call(move |conn| {
+            conn.execute("INSERT INTO group_dispatches(id,conversation_id,child_conversation_id,payload) VALUES(?1,?2,?3,?4)", params![dispatch.id.to_string(),dispatch.conversation_id.to_string(),dispatch.child_conversation_id.to_string(),serde_json::to_string(&dispatch)?])?;
+            Ok(())
+        }).await
+    }
+
+    pub async fn get_group_dispatch(&self, id: Uuid) -> AppResult<GroupDispatch> {
+        self.database
+            .read(move |conn| read_dispatch(conn, id))
+            .await
+    }
+
+    pub async fn list_group_dispatches(
+        &self,
+        conversation_id: Option<Uuid>,
+    ) -> AppResult<Vec<GroupDispatch>> {
+        self.database.read(move |conn| {
+            let mut stmt = conn.prepare("SELECT payload FROM group_dispatches WHERE (?1 IS NULL OR conversation_id=?1) ORDER BY rowid")?;
+            let rows = stmt.query_map([conversation_id.map(|id|id.to_string())], |r| r.get::<_, String>(0))?;
+            rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        }).await
+    }
+
+    pub async fn active_group_dispatches(&self) -> AppResult<Vec<GroupDispatch>> {
+        self.database.read(|conn| {
+            let mut stmt = conn.prepare("SELECT payload FROM group_dispatches WHERE json_extract(payload,'$.status') IN ('queued','running','replied','processing') ORDER BY rowid")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        }).await
+    }
+
+    /// Compare-and-update under the database worker lock: report/cancel/poll races
+    /// must never resurrect a cancelled dispatch or enqueue its result twice.
+    pub async fn update_group_dispatch<F>(&self, id: Uuid, update: F) -> AppResult<GroupDispatch>
+    where
+        F: FnOnce(&mut GroupDispatch) + Send + 'static,
+    {
+        self.database
+            .call(move |conn| {
+                let mut dispatch = read_dispatch(conn, id)?;
+                update(&mut dispatch);
+                dispatch.updated_at = Utc::now();
+                conn.execute(
+                    "UPDATE group_dispatches SET payload=?2 WHERE id=?1",
+                    params![id.to_string(), serde_json::to_string(&dispatch)?],
+                )?;
+                Ok(dispatch)
+            })
+            .await
+    }
+
+    pub async fn direct_group_session(
+        &self,
+        conversation_id: Uuid,
+        agent_id: Uuid,
+    ) -> AppResult<Uuid> {
+        let existing = self.database.read(move |conn| {
+            Ok(conn.query_row("SELECT child_conversation_id FROM group_direct_sessions WHERE conversation_id=?1 AND agent_id=?2",params![conversation_id.to_string(),agent_id.to_string()],|r|r.get::<_,String>(0)).optional()?)
+        }).await?;
+        if let Some(id) = existing {
+            return Uuid::parse_str(&id).map_err(|e| AppError::Database(e.to_string()));
+        }
+        let group = self
+            .group_for_conversation(conversation_id)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let child = self
+            .create_conversation(
+                agent_id,
+                CreateConversationRequest {
+                    title: Some(format!("[{}] @", group.name)),
+                },
+            )
+            .await?;
+        self.database.call(move |conn| {
+            conn.execute("INSERT OR IGNORE INTO group_direct_sessions VALUES(?1,?2,?3)",params![conversation_id.to_string(),agent_id.to_string(),child.id.to_string()])?;
+            let id:String=conn.query_row("SELECT child_conversation_id FROM group_direct_sessions WHERE conversation_id=?1 AND agent_id=?2",params![conversation_id.to_string(),agent_id.to_string()],|r|r.get(0))?;
+            Uuid::parse_str(&id).map_err(|e|AppError::Database(e.to_string()))
+        }).await
+    }
+
+    pub async fn set_group_stopped(&self, id: Uuid, stopped: bool) -> AppResult<()> {
+        self.database.call(move |conn| {
+            conn.execute("INSERT INTO group_execution_state(conversation_id,stopped) VALUES(?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET stopped=excluded.stopped", params![id.to_string(),stopped])?;
+            Ok(())
+        }).await
+    }
+
+    pub async fn group_stopped(&self, id: Uuid) -> AppResult<bool> {
+        self.database
+            .read(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT stopped FROM group_execution_state WHERE conversation_id=?1",
+                        [id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false))
+            })
+            .await
+    }
+
+    pub async fn delete_group(&self, id: Uuid) -> AppResult<()> {
+        let conversations = self.list_group_conversations(id).await?;
+        for conversation in conversations {
+            self.delete_conversation(conversation.id).await?;
+        }
+        self.database
+            .call(move |conn| {
+                conn.execute("DELETE FROM chat_groups WHERE id=?1", [id.to_string()])?;
+                Ok(())
+            })
+            .await
+    }
+}

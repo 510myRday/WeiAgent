@@ -208,8 +208,12 @@ impl ChatRole {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct SendMessageRequest {
+    #[serde(default)]
+    pub mention_agent_id: Option<Uuid>,
+    #[serde(default)]
+    pub mention_agent_ids: Vec<Uuid>,
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<ImageAttachment>,
@@ -249,6 +253,8 @@ impl AgentRunStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRun {
+    #[serde(default)]
+    pub agent_id: Option<Uuid>,
     pub id: Uuid,
     pub conversation_id: Uuid,
     pub user_message_id: Option<Uuid>,

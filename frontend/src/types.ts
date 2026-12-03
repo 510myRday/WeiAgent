@@ -149,6 +149,7 @@ export type AgentWorkspace = {
 };
 
 export type Conversation = {
+  active_task_count?: number;
   id: string;
   agent_id: string;
   title: string;
@@ -413,6 +414,7 @@ export type AgentRunPhase = 'idle' | 'waiting_for_model' | 'compacting_context' 
 export type AgentRunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
 export type AgentRun = {
+  agent_id?: string | null;
   id: string;
   conversation_id: string;
   user_message_id?: string | null;
@@ -542,7 +544,7 @@ export type StreamEvent =
       };
     };
 
-export type NavKey = 'chat' | 'monitor' | 'agents' | 'tools' | 'skills' | 'scheduling' | 'settings';
+export type NavKey = 'chat' | 'groups' | 'monitor' | 'agents' | 'tools' | 'skills' | 'scheduling' | 'settings';
 
 export type SettingsSection = 'runtime' | 'agent' | 'providers' | 'proxies';
 
@@ -622,3 +624,35 @@ export {
   MAX_WEB_SEARCH_KEYS_PER_SOURCE,
 } from './toolTypes';
 export type * from './toolTypes';
+
+export type ChatGroup = {
+  active_task_count?: number;
+  id: string;
+  name: string;
+  coordinator_agent_id: string;
+  member_ids: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type GroupDispatch = {
+  id: string;
+  group_id: string;
+  conversation_id: string;
+  agent_id: string;
+  child_conversation_id: string;
+  prompt: string;
+  attachments?: ImageAttachment[];
+  direct: boolean;
+  status: 'queued' | 'running' | 'replied' | 'processing' | 'done' | 'cancelled';
+  outcome: 'completed' | 'blocked' | 'failed' | 'cancelled' | null;
+  report: string | null;
+  run_id: string | null;
+  coordinator_run_id: string | null;
+  coordinator_error?: string | null;
+  phase?: string | null;
+  child_user_message_id?: string | null;
+  reported_at?: string | null;
+  created_at: string;
+  updated_at: string;
+};

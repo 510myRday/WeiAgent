@@ -227,7 +227,7 @@ pub(super) fn tool_definition(name: &str, description: &str, parameters: Value) 
     }
 }
 
-pub(super) fn add_planning_id_parameter(definition: &mut ToolDefinition) {
+pub(crate) fn add_planning_id_parameter(definition: &mut ToolDefinition) {
     let Some(schema) = definition.function.parameters.as_object_mut() else {
         return;
     };

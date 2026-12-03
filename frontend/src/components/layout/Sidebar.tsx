@@ -1,4 +1,4 @@
-import { BookOpen, Bot, CalendarClock, ChartColumn, Globe, Settings, Wrench } from 'lucide-react';
+import { BookOpen, Bot, CalendarClock, ChartColumn, Globe, Settings, Users, Wrench } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import type { AppSettings, AvatarIcon, NavKey } from '../../types';
@@ -10,12 +10,13 @@ import { userErrorMessage } from '../../utils/userError';
 interface SidebarProps {
   activeNav: NavKey;
   chatUnreadCount?: number;
+  groupUnreadCount?: number;
   settings: AppSettings;
   onNavChange: (nav: NavKey) => void;
   onSettingsSave: (settings: AppSettings) => Promise<AppSettings>;
 }
 
-export function Sidebar({ activeNav, chatUnreadCount = 0, settings, onNavChange, onSettingsSave }: SidebarProps) {
+export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, settings, onNavChange, onSettingsSave }: SidebarProps) {
   const { t, locale, setLocale } = useI18n();
   const { toast } = useFeedback();
 
@@ -72,6 +73,13 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, settings, onNavChange,
           icon={<ChatBubbleMoreIcon />}
           label={t('nav.chat')}
           showUnread={chatUnreadCount > 0}
+        />
+        <NavButton
+          active={activeNav === 'groups'}
+          onClick={() => onNavChange('groups')}
+          icon={<Users size={21} />}
+          label={t('nav.groups')}
+          showUnread={groupUnreadCount > 0}
         />
         <NavButton active={activeNav === 'agents'} onClick={() => onNavChange('agents')} icon={<Bot size={21} />} label={t('nav.agents')} />
         <NavButton active={activeNav === 'tools'} onClick={() => onNavChange('tools')} icon={<Wrench size={21} />} label={t('nav.tools')} />

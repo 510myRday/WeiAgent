@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  type ReactNode,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -19,6 +20,7 @@ import {
 
 import type {
   Agent,
+  GroupDispatch,
   AgentRunPhase,
   AppSettings,
   ChatShortcutAction,
@@ -27,6 +29,7 @@ import type {
 } from '../../types';
 import type { PlanModeEvent } from './planModeProtocol';
 import type { McpServer } from '../../toolTypes';
+import { GroupTaskCard } from './GroupChat';
 import { Button, EmptyState } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import {
@@ -42,6 +45,13 @@ interface MessageListProps {
   conversationId: string;
   messages: UiMessageItem[];
   activeAgent?: Agent;
+  agents?: Agent[];
+  emptyTitle?: string;
+  emptyDescription?: ReactNode;
+  emptyIcon?: ReactNode;
+  groupTasks?: GroupDispatch[];
+  onInspectGroupTask?: (task: GroupDispatch) => void;
+  onCancelGroupTask?: (task: GroupDispatch) => void;
   settings: AppSettings;
   isLoading: boolean;
   hasOlderMessages: boolean;
@@ -110,6 +120,13 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   conversationId,
   messages,
   activeAgent,
+  agents,
+  emptyTitle,
+  emptyDescription,
+  emptyIcon,
+  groupTasks,
+  onInspectGroupTask,
+  onCancelGroupTask,
   settings,
   isLoading,
   hasOlderMessages,
@@ -476,14 +493,14 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
         {activeAgent && isLoading ? <p className="muted centered">{t('chat.loading')}</p> : null}
         {(!activeAgent || !isLoading) && messages.length === 0 ? (
           <EmptyState
-            icon={activeAgent ? <MessageSquare size={34} /> : <Bot size={34} />}
-            title={activeAgent ? t('chat.emptyTitle') : t('chat.noAgent')}
-            description={activeAgent ? t('chat.emptyHint') : (
+            icon={emptyIcon ?? (activeAgent ? <MessageSquare size={34} /> : <Bot size={34} />)}
+            title={emptyTitle ?? (activeAgent ? t('chat.emptyTitle') : t('chat.noAgent'))}
+            description={emptyDescription ?? (activeAgent ? t('chat.emptyHint') : (
               <span className="empty-state-no-agent-hint">
                 <ArrowLeft size={18} aria-hidden="true" />
                 <span>{t('chat.noAgentHint')}</span>
               </span>
-            )}
+            ))}
           />
         ) : null}
       </div>
@@ -538,7 +555,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
                     item={row.item}
                     previous={messages[row.messageIndex - 1]}
                     previousUser={previousUserByIndex[row.messageIndex]}
-                    activeAgent={activeAgent}
+                    activeAgent={agents?.find((agent) => agent.id === row.item.agent_id) ?? activeAgent}
                     settings={settings}
                     isSending={isSending}
                     isLastMessage={row.messageIndex === messages.length - 1}
@@ -557,6 +574,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
                     onApproveToolCall={onApproveToolCall}
                     mcpServers={mcpServers}
                     formatTimelineTime={formatTimelineTime}
+                    trailingContent={groupTasks?.filter((task) => row.item.blocks?.some((block) => block.type === 'tool' && block.tool.name === 'group_delegate' && (block.tool.result?.structured_content as { dispatch_id?: string } | undefined)?.dispatch_id === task.id)).map((task) => <div className="group-timeline-task" key={task.id}><GroupTaskCard task={task} agents={agents ?? []} onInspect={(value) => onInspectGroupTask?.(value)} onCancel={(value) => onCancelGroupTask?.(value)} /></div>)}
                   />
                 )}
               </div>

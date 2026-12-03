@@ -9,6 +9,13 @@ import { Button, useFeedback } from './components/ui';
 import { isLocale, useI18n } from './i18n';
 import { userErrorMessage } from './utils/userError';
 import { sortAgentsByRecentConversation } from './utils/agentSorting';
+import {
+  readPersistedActiveAgentId,
+  readPersistedActiveNav,
+  readPersistedMobileView,
+  writePersistedActiveNav,
+  writePersistedMobileView,
+} from './utils/navigationState';
 
 const AgentsPanel = lazy(() => import('./features/agents/AgentsPanel').then((module) => ({ default: module.AgentsPanel })));
 const ToolsPanel = lazy(() => import('./features/tools/ToolsPanel').then((module) => ({ default: module.ToolsPanel })));
@@ -21,15 +28,22 @@ const SchedulingPanel = lazy(() => import('./features/scheduling/SchedulingPanel
 export function App() {
   const { t, locale, setLocale } = useI18n();
   const { toast } = useFeedback();
-  const [activeNav, setActiveNav] = useState<NavKey>('chat');
+  const [activeNav, setActiveNav] = useState<NavKey>(readPersistedActiveNav);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('runtime');
-  const [mobileView, setMobileView] = useState<MobileView>('list');
+  const [mobileView, setMobileView] = useState<MobileView>(() => (
+    window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView()
+  ));
   const [pendingConversationId, setPendingConversationId] = useState('');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const [groupUnreadCount, setGroupUnreadCount] = useState(0);
   const [initialLoadError, setInitialLoadError] = useState('');
   const [isRefreshingInitialData, setIsRefreshingInitialData] = useState(false);
   const hasRestoredInitialChatSelectionRef = useRef(false);
   const hasUserSelectedAgentRef = useRef(false);
+  const persistedActiveAgentIdRef = useRef(readPersistedActiveAgentId());
+
+  useEffect(() => { writePersistedActiveNav(activeNav); }, [activeNav]);
+  useEffect(() => { writePersistedMobileView(mobileView); }, [mobileView]);
 
   useEffect(() => {
     const desktopQuery = window.matchMedia('(min-width: 921px)');
@@ -90,6 +104,13 @@ export function App() {
       || !isAgentActivityReady
       || agents.length === 0
     ) return;
+
+    const persistedAgentExists = persistedActiveAgentIdRef.current
+      && agents.some((agent) => agent.id === persistedActiveAgentIdRef.current);
+    if (persistedAgentExists) {
+      hasRestoredInitialChatSelectionRef.current = true;
+      return;
+    }
 
     const preferredAgent = sortAgentsByRecentConversation(
       agents,
@@ -229,6 +250,7 @@ export function App() {
       <Sidebar
         activeNav={activeNav}
         chatUnreadCount={chatUnreadCount}
+        groupUnreadCount={groupUnreadCount}
         settings={settingsForm}
         onNavChange={handleNavChange}
         onSettingsSave={saveSettingsWithLocale}
@@ -237,7 +259,8 @@ export function App() {
         <ChatPanel
           agents={agents}
           providers={providers}
-          isVisible={activeNav === 'chat'}
+          isVisible={activeNav === 'chat' || activeNav === 'groups'}
+          mode={activeNav === 'groups' ? 'groups' : 'agents'}
           activeAgentId={activeAgentId}
           onAgentChange={handleAgentChange}
           onAgentEdit={editAgent}
@@ -252,6 +275,8 @@ export function App() {
           latestConversationUpdatedAtByAgent={latestConversationUpdatedAtByAgent}
           onAgentActivity={touchAgentActivity}
           onUnreadCountChange={setChatUnreadCount}
+          onGroupUnreadCountChange={setGroupUnreadCount}
+          onOpenConversation={openConversation}
         />
         <Suspense fallback={<PanelLoading label={t('sidebar.loading')} />}>
         {activeNav === 'monitor' && (

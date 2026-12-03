@@ -30,12 +30,15 @@ import {
 
 import type {
   ConversationUsage,
+  Agent,
   GenerationMode,
   ImageAttachment,
   ImageModelConfig,
   ThinkingLevel,
   ChatShortcutAction,
 } from '../../types';
+import { AvatarBadge } from '../../components/AvatarPicker';
+import { agentDisplayName } from '../../components/AgentListItem';
 import { ImageSizeControl } from '../../components/ImageSizeControl';
 import { Button, Dialog, useDismissiblePopover } from '../../components/ui';
 import { useI18n } from '../../i18n';
@@ -61,6 +64,7 @@ export type QueuedChatMessage = {
   generationMode?: GenerationMode;
   shortcutActions?: ChatShortcutAction[];
   planMode?: boolean;
+  mentionAgentIds?: string[];
 };
 
 export type ComposerShortcutItem = ChatShortcutAction & { label: string };
@@ -77,6 +81,7 @@ interface QueuedMessagesProps {
 
 interface ChatComposerProps {
   disabled: boolean;
+  mentionMembers?: Agent[];
   placeholder: string;
   inputLabel: string;
   isSending: boolean;
@@ -104,6 +109,7 @@ interface ChatComposerProps {
     generationMode: GenerationMode,
     shortcutActions: ChatShortcutAction[],
     planMode?: boolean,
+    mentionAgentIds?: string[],
   ) => void;
   onSteer: (content: string, attachments: ImageAttachment[]) => void;
   onStop: () => void;
@@ -125,6 +131,7 @@ export type ChatComposerHandle = {
 
 export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProps>(function ChatComposer({
   disabled,
+  mentionMembers,
   placeholder,
   inputLabel,
   isSending,
@@ -160,6 +167,12 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
 }: ChatComposerProps, ref) {
   const { t, locale } = useI18n();
   const [draft, setDraft] = useState('');
+  const [mentionAgentIds, setMentionAgentIds] = useState<string[]>([]);
+  useEffect(() => { setMentionAgentIds([]); }, [draftKey]);
+  const mentionedAgents = (mentionMembers ?? []).filter((agent) => mentionAgentIds.includes(agent.id));
+  const availableMembers = (mentionMembers ?? []).filter((agent) => !mentionAgentIds.includes(agent.id));
+  const showMentions = Boolean(mentionMembers && availableMembers.length > 0 && /^@[^\n]*$/.test(draft));
+  const filteredMembers = availableMembers.filter((agent) => agentDisplayName(agent, t).toLowerCase().includes(draft.slice(1).toLowerCase()));
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
@@ -218,6 +231,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
         ? message.content.slice(serializedPrefix.length)
         : message.content;
       setDraft(content);
+      setMentionAgentIds(message.mentionAgentIds ?? []);
       setShortcutActions(shortcutActions);
       setAttachments((message.attachments ?? []).slice(0, MAX_IMAGE_COUNT).map((attachment) => ({
         ...attachment,
@@ -273,6 +287,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     const submittedContent = prefix ? `${prefix}\n\n${content}` : content;
     const submittedAttachments = attachments;
     setDraft('');
+    setMentionAgentIds([]);
     setShortcutActions([]);
     setAttachments([]);
     writeChatDraft(draftKey, '');
@@ -281,7 +296,9 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
         onSteer(submittedContent, submittedAttachments);
       }
     } else {
-      if (planMode) {
+      if (mentionAgentIds.length > 0) {
+        onSend(submittedContent, submittedAttachments, generationMode, shortcutActions, planMode, mentionAgentIds);
+      } else if (planMode) {
         onSend(submittedContent, submittedAttachments, generationMode, shortcutActions, true);
       } else {
         onSend(submittedContent, submittedAttachments, generationMode, shortcutActions);
@@ -307,7 +324,25 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     submitMessage('send');
   }
 
+  function addMention(agent: Agent) {
+    setMentionAgentIds((current) => current.includes(agent.id) ? current : [...current, agent.id]);
+    setDraft('');
+    inputRef.current?.focus();
+  }
+
+  function removeMention(agentId: string) {
+    setMentionAgentIds((current) => current.filter((id) => id !== agentId));
+    inputRef.current?.focus();
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (showMentions && event.key === 'Enter' && !event.shiftKey && filteredMembers.length) {
+      event.preventDefault(); addMention(filteredMembers[0]); return;
+    }
+    if (mentionAgentIds.length > 0 && !draft && event.key === 'Backspace') {
+      setMentionAgentIds((current) => current.slice(0, -1));
+    }
+
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     if (disabled) return;
@@ -394,6 +429,48 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   </button>
                 </span>
               ))}
+            </div>
+          ) : null}
+          {mentionedAgents.length > 0 ? (
+            <div className="group-member-mentions" aria-label={t('group.selectedMentions')}>
+              {mentionedAgents.map((agent) => (
+                <span className="group-member-mention" key={agent.id}>
+                  <AvatarBadge
+                    icon={agent.avatar_icon}
+                    color={agent.avatar_color}
+                    className="group-mention-avatar"
+                  />
+                  <span className="group-member-mention-label">@{agentDisplayName(agent, t)}</span>
+                  <button
+                    type="button"
+                    aria-label={t('group.clearMention')}
+                    title={t('group.clearMention')}
+                    onClick={() => removeMention(agent.id)}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {showMentions ? (
+            <div className="group-mention-menu" aria-label={t('group.mentionMember')}>
+              {filteredMembers.length ? filteredMembers.map((agent) => (
+                <button
+                  type="button"
+                  key={agent.id}
+                  aria-label={agentDisplayName(agent, t)}
+                  onClick={() => addMention(agent)}
+                >
+                  <AvatarBadge icon={agent.avatar_icon} color={agent.avatar_color} />
+                  <span className="group-mention-option-copy">
+                    <strong>{agentDisplayName(agent, t)}</strong>
+                    {agent.description.trim() ? (
+                      <small title={agent.description.trim()}>{agent.description.trim()}</small>
+                    ) : null}
+                  </span>
+                </button>
+              )) : <span>{t('group.noMatchingMember')}</span>}
             </div>
           ) : null}
           <textarea
@@ -791,6 +868,7 @@ export function QueuedMessages({
             type="button"
             className="composer-queue-action"
             onClick={() => onSteerQueuedMessage(message.id)}
+            disabled={Boolean(message.mentionAgentIds?.length)}
             aria-label={t('chat.steerQueuedMessage')}
             title={t('chat.steerQueuedMessage')}
           >

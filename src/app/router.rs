@@ -11,8 +11,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::app::{
     AppState,
     handlers::{
-        agents, assets, conversations, ip_proxies, llm_logs, providers, scheduling, settings,
-        skills, tools,
+        agents, assets, conversations, groups, ip_proxies, llm_logs, providers, scheduling,
+        settings, skills, tools,
     },
     security::enforce_api_security,
     static_assets::serve_frontend,
@@ -47,6 +47,29 @@ fn no_store() -> SetResponseHeaderLayer<HeaderValue> {
 
 fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppState> {
     Router::new()
+        .route("/api/groups", get(groups::list).post(groups::create))
+        .route(
+            "/api/groups/{group_id}",
+            put(groups::update).delete(groups::delete),
+        )
+        .route(
+            "/api/groups/{group_id}/conversations",
+            get(groups::conversations).post(groups::create_conversation),
+        )
+        .route("/api/groups/{group_id}/runs", get(groups::runs))
+        .route(
+            "/api/conversations/{conversation_id}/group-tasks",
+            get(groups::tasks),
+        )
+        .route(
+            "/api/conversations/{conversation_id}/group-tasks/{dispatch_id}",
+            axum::routing::delete(groups::cancel_task),
+        )
+        .route("/api/conversations/{conversation_id}/group-tasks/{dispatch_id}/retry-coordinator", post(groups::retry_coordinator))
+        .route(
+            "/api/conversations/{conversation_id}/group-stop",
+            post(groups::stop),
+        )
         .route(
             "/api/settings",
             get(settings::read_settings).put(settings::update_settings),

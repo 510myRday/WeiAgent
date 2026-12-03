@@ -1,0 +1,152 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { expect, test, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { FeedbackProvider } from '../../components/ui';
+import type { Agent, AppSettings, GroupDispatch } from '../../types';
+import * as api from '../../api';
+import { ChatPanel } from './ChatPanel';
+import { Sidebar } from '../../components/layout';
+import type { ComponentProps } from 'react';
+import { writePersistedActiveGroupId, writePersistedConversationId } from '../../utils/navigationState';
+
+const fixtures = vi.hoisted(() => ({
+  group: { id: 'team', name: 'Product team', coordinator_agent_id: 'main', member_ids: ['member'], created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z' },
+  conversations: [
+    { id: 'topic-a', agent_id: 'main', title: 'First topic', message_count: 1, is_pinned: false, created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z' },
+    { id: 'topic-b', agent_id: 'main', title: 'Second topic', message_count: 1, is_pinned: false, created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z' },
+  ],
+}));
+vi.mock('../../api', async (original) => ({
+  ...await original<typeof import('../../api')>(),
+  listGroups: vi.fn(async () => [fixtures.group]),
+  listConversations: vi.fn(async (scope: string) => scope === 'group:team' ? fixtures.conversations : []),
+  listActiveAgentRuns: vi.fn(async () => []),
+  createConversation: vi.fn(async () => ({ ...fixtures.conversations[0], id: 'new-topic', title: 'New conversation', message_count: 0 })),
+  readConversationMessages: vi.fn(async () => ({ messages: [], has_more: false })),
+  readActiveConversationRun: vi.fn(async () => null),
+  readGroupTasks: vi.fn(async () => []),
+  readTaskPlans: vi.fn(async () => []),
+  readAgentMcpConfig: vi.fn(async () => { throw new Error('No MCP fixture'); }),
+  readAgentSkillsConfig: vi.fn(async () => { throw new Error('No skill fixture'); }),
+  readAgentToolsConfig: vi.fn(async () => { throw new Error('No tools fixture'); }),
+}));
+
+const agents: Agent[] = [
+  { id: 'main', name: 'Coordinator', description: '', is_builtin: true, avatar_icon: 'crown', avatar_color: '#2563eb', model_provider_id: '', model_id: '', created_at: '', updated_at: '' },
+  { id: 'member', name: 'Specialist', description: '', is_builtin: false, avatar_icon: 'bot', avatar_color: '#22c55e', model_provider_id: '', model_id: '', created_at: '', updated_at: '' },
+];
+const settings: AppSettings = { host: '127.0.0.1', port: 18283, log_level: 'info', avatar_icon: 'bot', avatar_color: '#22c55e', language: 'en', request_timeout_seconds: 30, request_retry_attempts: 1, context_compress_threshold_percent: 80, llm_log_enabled: false, conversation_title_provider_id: null, conversation_title_model_id: null };
+
+function panel(overrides: Partial<ComponentProps<typeof ChatPanel>> = {}) {
+  return <I18nProvider><FeedbackProvider><ChatPanel agents={agents} providers={[]} activeAgentId="" isVisible onAgentChange={vi.fn()} onAgentEdit={vi.fn()} onProviderEdit={vi.fn()} onOpenAgentSettings={vi.fn()} onOpenMain={vi.fn()} onBackToList={vi.fn()} onCreateAgent={vi.fn()} settings={settings} latestConversationUpdatedAtByAgent={{}} onAgentActivity={vi.fn()} onUnreadCountChange={vi.fn()} {...overrides} /></FeedbackProvider></I18nProvider>;
+}
+
+test('keeps the original chat list limited to agents without a create-group button', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  render(panel());
+  await waitFor(() => expect(api.listGroups).toHaveBeenCalled());
+  expect(screen.getByRole('button', { name: /Specialist/ })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Create group' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Product team/ })).not.toBeInTheDocument();
+});
+
+test('uses the same muted avatar and hint layout when no group is selected', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  const { container } = render(panel({ mode: 'groups', activeAgentId: '' }));
+  await waitFor(() => expect(api.listGroups).toHaveBeenCalled());
+  await waitFor(() => expect(container.querySelector('.empty-state')).not.toBeNull());
+
+  expect(container.querySelector('.chat-main-identity .chat-avatar')).toHaveClass('avatar-muted');
+  expect(container.querySelector('.empty-state-no-agent-hint')).toBeInTheDocument();
+  expect(container.querySelector('.empty-state-no-agent-hint svg')).toBeInTheDocument();
+});
+
+test('opens groups and multiple group histories exclusively in the group section', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  const onAgentChange = vi.fn();
+  const { rerender } = render(panel({ mode: 'groups', activeAgentId: 'member', onAgentChange }));
+  const group = await screen.findByRole('button', { name: /Product team/ });
+  expect(screen.getByRole('button', { name: 'Create group' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: /Specialist/ })).not.toBeInTheDocument();
+  fireEvent.click(group);
+  await waitFor(() => expect(api.listConversations).toHaveBeenCalledWith('group:team'));
+  expect(await screen.findByRole('button', { name: /First topic/ })).toBeVisible();
+  expect(screen.getByRole('button', { name: /Second topic/ })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /Second topic/ }));
+  await waitFor(() => expect(api.readConversationMessages).toHaveBeenCalledWith('topic-b', undefined, expect.any(Number)));
+  fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+  await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith('group:team', expect.any(Object)));
+  expect(screen.getByRole('button', { name: 'Group settings' })).toBeVisible();
+  expect(onAgentChange).not.toHaveBeenCalled();
+
+  rerender(panel({ mode: 'agents', activeAgentId: 'member', onAgentChange }));
+  await waitFor(() => expect(api.listConversations).toHaveBeenCalledWith('member'));
+  expect(screen.queryByRole('button', { name: 'Group settings' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Create group' })).not.toBeInTheDocument();
+  rerender(panel({ mode: 'groups', activeAgentId: 'member', onAgentChange }));
+  expect(await screen.findByRole('button', { name: 'Group settings' })).toBeVisible();
+  expect(onAgentChange).not.toHaveBeenCalled();
+});
+
+test('places the independent group navigation between chat and agent management', () => {
+  localStorage.setItem('weiagent-locale', 'en');
+  const navigate = vi.fn();
+  const { container } = render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
+  expect([...container.querySelectorAll('nav button')].slice(0, 3).map((button) => button.getAttribute('aria-label'))).toEqual(['Chat', 'Group chats', 'Agents']);
+  const group = screen.getByRole('button', { name: 'Group chats' });
+  expect(group).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('button', { name: 'Chat' })).not.toHaveAttribute('aria-current');
+  fireEvent.click(group);
+  expect(navigate).toHaveBeenCalledWith('groups');
+});
+
+test('polls group task status without reloading the same transcript', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  const finishedTask: GroupDispatch = {
+    id: 'finished-task', group_id: 'team', conversation_id: 'topic-a', child_conversation_id: 'child',
+    agent_id: 'member', prompt: 'Draw the poster', direct: false, status: 'done', outcome: 'completed',
+    report: 'Poster ready', run_id: null, coordinator_run_id: null, created_at: '2026-12-03T00:00:00Z',
+    updated_at: '2026-12-03T00:00:01Z',
+  };
+  vi.mocked(api.readGroupTasks).mockResolvedValue([finishedTask]);
+  render(panel({ mode: 'groups', activeAgentId: 'member' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Product team/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /First topic/ }));
+  await waitFor(() => expect(api.readConversationMessages).toHaveBeenCalledWith('topic-a', undefined, expect.any(Number)));
+  await waitFor(() => expect(api.readGroupTasks).toHaveBeenCalledWith('topic-a'));
+
+  const transcriptCalls = vi.mocked(api.readConversationMessages).mock.calls.length;
+  const taskPolls = vi.mocked(api.readGroupTasks).mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+
+  expect(vi.mocked(api.readGroupTasks).mock.calls.length).toBeGreaterThan(taskPolls);
+  expect(vi.mocked(api.readConversationMessages).mock.calls.length).toBe(transcriptCalls);
+});
+
+
+test('restores the current group and its selected conversation after a refresh', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  writePersistedActiveGroupId('team');
+  writePersistedConversationId('group:team', 'topic-b');
+
+  render(panel({ mode: 'groups', activeAgentId: 'member' }));
+
+  expect(await screen.findByRole('button', { name: 'Group settings' })).toBeVisible();
+  await waitFor(() => expect(api.readConversationMessages).toHaveBeenCalledWith('topic-b', undefined, expect.any(Number)));
+  expect(screen.getByRole('button', { name: /Second topic/ }).closest('.conversation-row')).toHaveClass('is-active');
+});
+
+
+test('opens group settings from the group title instead of coordinator settings', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  const onOpenAgentSettings = vi.fn();
+  render(panel({ mode: 'groups', activeAgentId: 'member', onOpenAgentSettings }));
+
+  fireEvent.click(await screen.findByRole('button', { name: /Product team/ }));
+  const settingsButton = await screen.findByRole('button', { name: 'Group settings' });
+  fireEvent.click(settingsButton);
+
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Group settings' })).toBeVisible();
+  expect(onOpenAgentSettings).not.toHaveBeenCalled();
+});

@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import type {
   Agent,
   AgentProfile,
@@ -13,11 +13,16 @@ import {
   deleteAgent,
   updateAgentProfile,
 } from '../api';
+import { readPersistedActiveAgentId, writePersistedActiveAgentId } from '../utils/navigationState';
 
 export function useAgents() {
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [activeAgentId, setActiveAgentId] = useState('');
+  const [activeAgentId, setActiveAgentId] = useState(readPersistedActiveAgentId);
   const [isLoadingAgents, setIsLoadingAgents] = useState(true);
+
+  useEffect(() => {
+    writePersistedActiveAgentId(activeAgentId);
+  }, [activeAgentId]);
 
   const refreshAgents = useCallback(async () => {
     setIsLoadingAgents(true);

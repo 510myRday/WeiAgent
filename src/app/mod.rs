@@ -1,6 +1,7 @@
 mod agent_executor;
 mod chat;
 pub(crate) mod context_compress;
+pub(crate) mod groups;
 pub mod handlers;
 mod image;
 mod router;

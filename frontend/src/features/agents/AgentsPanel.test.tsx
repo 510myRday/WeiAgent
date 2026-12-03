@@ -158,3 +158,63 @@ test('keeps the workspace editor focused when saving updates the agent list', as
   expect(personality).toHaveValue(' keep editing');
   expect(personality).toHaveFocus();
 });
+
+test('replaces tool and skill configuration with a notice for image generation interfaces', async () => {
+  const user = userEvent.setup();
+  const imageAgent: Agent = {
+    ...builtinAgent,
+    id: 'image-agent',
+    name: '画图',
+    description: '画图接口，只能文生图和图生成图。',
+    model_provider_id: 'image-provider',
+    model_id: 'gpt-image-2.5-flare',
+  };
+  const { container } = render(
+    <I18nProvider>
+      <FeedbackProvider>
+        <AgentsPanel
+          agents={[imageAgent]}
+          providers={[{
+            id: 'image-provider',
+            provider_type: 'openai_images',
+            name: 'hy-image',
+            base_url: 'https://example.com',
+            has_api_key: true,
+            masked_api_keys: ['****'],
+            key_strategy: 'failover',
+            models: ['gpt-image-2.5-flare'],
+            model_configs: [{
+              model_id: 'gpt-image-2.5-flare',
+              multimodal: false,
+              thinking: false,
+              context_size: 128000,
+              image_options: { size: '1024x1024' },
+            }],
+            extra_body: {},
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+          }]}
+          activeAgentId={imageAgent.id}
+          isLoadingAgents={false}
+          onAgentChange={() => {}}
+          onAgentAdd={vi.fn()}
+          onAgentProfileSave={vi.fn()}
+          onAgentRemove={vi.fn()}
+          onOpenProviderSettings={() => {}}
+          onOpenMain={() => {}}
+          onBackToList={() => {}}
+        />
+      </FeedbackProvider>
+    </I18nProvider>,
+  );
+
+  await user.click(screen.getByRole('tab', { name: '工具权限' }));
+  expect(screen.getByText('当前智能体只处理图片')).toBeVisible();
+  expect(screen.getByText('纯生图模式')).toBeVisible();
+  expect(screen.getByText(/gpt-image-2\.5-flare/)).toBeVisible();
+  expect(container.querySelector('.agent-tools-overview')).toBeNull();
+
+  await user.click(screen.getByRole('tab', { name: '技能' }));
+  expect(screen.getByText('当前智能体只处理图片')).toBeVisible();
+  expect(container.querySelector('.skills-agent-overview')).toBeNull();
+});

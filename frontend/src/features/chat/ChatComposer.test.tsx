@@ -439,3 +439,35 @@ test('renders queued messages with edit, move, guide, and remove actions', async
   expect(onSteerQueuedMessage).toHaveBeenCalledWith('queued-1');
   expect(onRemoveQueuedMessage).toHaveBeenCalledWith('queued-1');
 });
+
+test('selects multiple group members and sends one direct mention batch', () => {
+  const onSend = vi.fn();
+  const { container } = renderComposer({
+    onSend,
+    mentionMembers: [
+      { id: 'member-stable-id', name: 'Specialist', description: 'Poster and visual specialist', is_builtin: false, avatar_icon: 'bot', avatar_color: '#22c55e', model_provider_id: 'p', model_id: 'm', created_at: '', updated_at: '' },
+      { id: 'member-second-id', name: 'Reviewer', description: '', is_builtin: false, avatar_icon: 'star', avatar_color: '#2563eb', model_provider_id: 'p', model_id: 'm', created_at: '', updated_at: '' },
+    ],
+  });
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: '@Spe' } });
+  expect(screen.getByText('Poster and visual specialist')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Specialist' }));
+  fireEvent.change(input, { target: { value: '@' } });
+  expect(screen.queryByRole('button', { name: 'Specialist' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }));
+  expect(container.querySelectorAll('.group-member-mention')).toHaveLength(2);
+  expect(screen.queryByText('直接对话，不触发主智能体')).not.toBeInTheDocument();
+  fireEvent.change(input, { target: { value: 'Please review this' } });
+  fireEvent.submit(container.querySelector('form')!);
+  expect(onSend).toHaveBeenCalledWith(
+    'Please review this',
+    [],
+    'chat',
+    [],
+    false,
+    ['member-stable-id', 'member-second-id'],
+  );
+  expect(screen.queryByText('@Specialist')).not.toBeInTheDocument();
+  expect(screen.queryByText('@Reviewer')).not.toBeInTheDocument();
+});

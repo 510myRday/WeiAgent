@@ -3,6 +3,7 @@ mod conversation_db;
 mod conversations;
 mod db;
 mod files;
+mod groups;
 mod ip_proxies;
 pub mod llm_logs;
 mod mcp;

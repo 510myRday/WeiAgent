@@ -16,8 +16,7 @@ use crate::{
         AppState,
         agent_executor::{AgentRunEvent, run_agent},
         chat::{
-            normalize_attachments_for_llm, prepare_chat, prepare_chat_context,
-            validate_attachments,
+            normalize_attachments_for_llm, prepare_chat, prepare_chat_context, validate_attachments,
         },
         image::run_image,
         run_manager::{SequencedRunEvent, SteerMessage},
@@ -79,6 +78,14 @@ pub async fn delete_conversation(
     State(state): State<AppState>,
     Path(conversation_id): Path<Uuid>,
 ) -> AppResult<()> {
+    if state
+        .store
+        .group_for_conversation(conversation_id)
+        .await?
+        .is_some()
+    {
+        crate::app::groups::stop(&state, conversation_id).await?;
+    }
     state
         .run_manager
         .cancel_conversation_and_wait(conversation_id)
@@ -386,8 +393,32 @@ pub async fn steer_run(
 ) -> AppResult<()> {
     let content = request.content.trim();
     validate_steer_payload(content, &request.attachments)?;
+    let proxy = state.run_manager.get(run_id)?;
+    let direct = if state
+        .store
+        .group_for_conversation(proxy.conversation_id)
+        .await?
+        .is_some()
+    {
+        state
+            .store
+            .list_group_dispatches(Some(proxy.conversation_id))
+            .await?
+            .into_iter()
+            .find(|task| {
+                task.direct && task.coordinator_run_id == Some(run_id) && task.status == "running"
+            })
+    } else {
+        None
+    };
+    let target_run_id = if let Some(task) = &direct {
+        task.run_id
+            .ok_or_else(|| AppError::Conflict("the mentioned member is still queued".into()))?
+    } else {
+        run_id
+    };
     if !request.attachments.is_empty() {
-        let run = state.run_manager.get(run_id)?;
+        let run = state.run_manager.get(target_run_id)?;
         let conversation = state.store.get_conversation(run.conversation_id).await?;
         let agent = state.store.get_agent(conversation.agent_id).await?;
         let provider = state
@@ -409,12 +440,30 @@ pub async fn steer_run(
         normalize_attachments_for_llm(&mut probe).await?;
     }
     state.run_manager.steer(
-        run_id,
+        target_run_id,
         SteerMessage {
             content: content.to_string(),
-            attachments: request.attachments,
+            attachments: request.attachments.clone(),
         },
-    )
+    )?;
+    if let Some(task) = direct {
+        let agent = state.store.get_agent(task.agent_id).await?;
+        let mut message = crate::app::groups::message(
+            proxy.conversation_id,
+            task.agent_id,
+            ChatRole::User,
+            format!("@{} {}", agent.name, content),
+        );
+        message.attachments = request.attachments;
+        state
+            .store
+            .append_conversation_messages(proxy.conversation_id, &[message.clone()])
+            .await?;
+        state
+            .run_manager
+            .record_event(run_id, AgentRunEvent::User(message));
+    }
+    Ok(())
 }
 
 fn validate_steer_payload(content: &str, attachments: &[ImageAttachment]) -> AppResult<()> {
@@ -435,6 +484,43 @@ pub async fn start_message_run(
     state: AppState,
     conversation_id: Uuid,
     request: SendMessageRequest,
+) -> AppResult<AgentRun> {
+    validate_message_request(&request)?;
+    let mut mention_agent_ids = request.mention_agent_ids.clone();
+    if let Some(agent_id) = request.mention_agent_id {
+        mention_agent_ids.push(agent_id);
+    }
+    let mut unique_mentions = Vec::new();
+    for agent_id in mention_agent_ids {
+        if !unique_mentions.contains(&agent_id) {
+            unique_mentions.push(agent_id);
+        }
+    }
+    if !unique_mentions.is_empty() {
+        if request.restart_from_message_id.is_some() {
+            return Err(AppError::BadRequest(
+                "restart is unavailable for direct group mentions".into(),
+            ));
+        }
+        return crate::app::groups::start_direct(state, conversation_id, request, unique_mentions)
+            .await;
+    }
+    let group = state.store.group_for_conversation(conversation_id).await?;
+    let run = start_agent_run(state.clone(), conversation_id, request, None).await?;
+    if group.is_some() {
+        state
+            .store
+            .set_group_stopped(conversation_id, false)
+            .await?;
+    }
+    Ok(run)
+}
+
+pub(crate) async fn start_agent_run(
+    state: AppState,
+    conversation_id: Uuid,
+    request: SendMessageRequest,
+    trigger: Option<ChatMessage>,
 ) -> AppResult<AgentRun> {
     validate_message_request(&request)?;
     // Image runs intentionally bypass prepare_chat and run_agent: image models
@@ -475,7 +561,11 @@ pub async fn start_message_run(
             return Err(error);
         }
     };
+    state.run_manager.set_responder(run_id, prepared.agent.id);
     prepared.user_message.shortcut_actions = request.shortcut_actions;
+    if let Some(trigger) = trigger {
+        prepared.user_message = trigger;
+    }
     state
         .run_manager
         .set_user_message(run_id, prepared.user_message.id);
@@ -925,8 +1015,7 @@ mod tests {
 
     #[test]
     fn steer_request_rejects_empty_text_and_images() {
-        let error = validate_steer_payload("", &[])
-            .expect_err("steer needs text or an image");
+        let error = validate_steer_payload("", &[]).expect_err("steer needs text or an image");
         assert!(error.to_string().contains("cannot both be empty"));
     }
 

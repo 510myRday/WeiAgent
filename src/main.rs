@@ -127,6 +127,7 @@ async fn main() -> AppResult<()> {
         run_manager: Arc::new(app::RunManager::new()),
     };
     let scheduler = app::scheduler::start(state.clone());
+    let group_worker = app::groups::start(state.clone());
     let app = if is_dev {
         build_router_dev(state.clone())
     } else {
@@ -148,6 +149,7 @@ async fn main() -> AppResult<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     scheduler.abort();
+    group_worker.abort();
     skill_monitor.abort();
     mcp_cleanup.abort();
     terminal_cleanup.abort();

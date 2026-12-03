@@ -1,4 +1,6 @@
 import type {
+  ChatGroup,
+  GroupDispatch,
   Agent,
   AgentProfile,
   AgentRun,
@@ -198,14 +200,14 @@ export function readAgentWorkspace(agentId: string): Promise<AgentWorkspace> {
 }
 
 export function listConversations(agentId: string): Promise<Conversation[]> {
-  return request<Conversation[]>(`/api/agents/${encodeURIComponent(agentId)}/conversations`);
+  return request<Conversation[]>(`${conversationScopePath(agentId)}/conversations`);
 }
 
 export function createConversation(
   agentId: string,
   payload: CreateConversationPayload,
 ): Promise<Conversation> {
-  return request<Conversation>(`/api/agents/${encodeURIComponent(agentId)}/conversations`, {
+  return request<Conversation>(`${conversationScopePath(agentId)}/conversations`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -865,6 +867,7 @@ export function createMessageRun(
   shortcutActions: ChatShortcutAction[] = [],
   planMode = false,
   signal?: AbortSignal,
+  mentionAgentIds?: string[],
 ): Promise<AgentRun> {
   return request(`/api/conversations/${encodeURIComponent(conversationId)}/runs`, {
     method: 'POST',
@@ -876,6 +879,7 @@ export function createMessageRun(
       generation_mode: generationMode,
       shortcut_actions: shortcutActions,
       plan_mode: planMode,
+      ...(mentionAgentIds?.length ? { mention_agent_ids: mentionAgentIds } : {}),
       ...(restartFromMessageId ? { restart_from_message_id: restartFromMessageId } : {}),
     }),
     signal,
@@ -915,7 +919,7 @@ export function readActiveConversationRun(conversationId: string): Promise<Agent
 }
 
 export function listActiveAgentRuns(agentId: string): Promise<AgentRun[]> {
-  return request(`/api/agents/${encodeURIComponent(agentId)}/runs`, undefined, agentRunListRuntimeSchema);
+  return request(`${conversationScopePath(agentId)}/runs`, undefined, agentRunListRuntimeSchema);
 }
 
 export function cancelMessageRun(runId: string): Promise<AgentRun> {
@@ -1076,3 +1080,40 @@ function findEventBoundary(buffer: string): { index: number; length: number } | 
   return crlf < lf ? { index: crlf, length: 4 } : { index: lf, length: 2 };
 }
 
+
+// Group scopes are UI selection keys, never agent IDs or agent configuration.
+function conversationScopePath(scopeId: string): string {
+  return scopeId.startsWith('group:')
+    ? `/api/groups/${encodeURIComponent(scopeId.slice(6))}`
+    : `/api/agents/${encodeURIComponent(scopeId)}`;
+}
+
+export function listGroups(): Promise<ChatGroup[]> {
+  return request('/api/groups');
+}
+
+export function saveGroup(payload: Pick<ChatGroup, 'name' | 'member_ids'>, id?: string): Promise<ChatGroup> {
+  return request(id ? `/api/groups/${encodeURIComponent(id)}` : '/api/groups', {
+    method: id ? 'PUT' : 'POST', body: JSON.stringify(payload),
+  });
+}
+
+export function deleteGroup(id: string): Promise<void> {
+  return request(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function readGroupTasks(conversationId: string): Promise<GroupDispatch[]> {
+  return request(`/api/conversations/${encodeURIComponent(conversationId)}/group-tasks`);
+}
+
+export function cancelGroupTask(conversationId: string, dispatchId: string): Promise<void> {
+  return request(`/api/conversations/${encodeURIComponent(conversationId)}/group-tasks/${encodeURIComponent(dispatchId)}`, { method: 'DELETE' });
+}
+
+export function stopGroupConversation(conversationId: string): Promise<void> {
+  return request(`/api/conversations/${encodeURIComponent(conversationId)}/group-stop`, { method: 'POST' });
+}
+
+export function retryGroupCoordinator(conversationId: string, dispatchId: string): Promise<void> {
+  return request(`/api/conversations/${encodeURIComponent(conversationId)}/group-tasks/${encodeURIComponent(dispatchId)}/retry-coordinator`, { method: 'POST' });
+}

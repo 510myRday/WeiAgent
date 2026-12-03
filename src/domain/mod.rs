@@ -2,6 +2,7 @@ pub mod agents;
 pub mod avatar;
 pub mod chat;
 pub mod conversations;
+pub mod groups;
 pub mod ip_proxies;
 pub mod mcp;
 pub mod providers;

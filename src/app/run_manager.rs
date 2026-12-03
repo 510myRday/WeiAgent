@@ -93,6 +93,7 @@ impl RunManager {
         let guard = self.try_start(conversation_id)?;
         let id = Uuid::new_v4();
         let info = AgentRun {
+            agent_id: None,
             id,
             conversation_id,
             user_message_id: None,
@@ -159,6 +160,12 @@ impl RunManager {
                 AppError::Conflict("the run is no longer accepting guidance".to_string())
             }
         })
+    }
+
+    pub fn set_responder(&self, run_id: Uuid, agent_id: Uuid) {
+        if let Some(record) = self.runs.get(&run_id) {
+            record.state.lock().unwrap().info.agent_id = Some(agent_id);
+        }
     }
 
     pub fn set_user_message(&self, run_id: Uuid, message_id: Uuid) {
@@ -404,7 +411,9 @@ fn run_event_size(event: &AgentRunEvent) -> usize {
         }
         AgentRunEvent::Phase { call_id, .. } => call_id.as_deref().map_or(0, str::len),
         AgentRunEvent::Retry { reason, .. } => reason.len(),
-        AgentRunEvent::PlanModeInteraction { call_id, arguments } => call_id.len() + estimate_json_bytes(arguments),
+        AgentRunEvent::PlanModeInteraction { call_id, arguments } => {
+            call_id.len() + estimate_json_bytes(arguments)
+        }
         AgentRunEvent::Done | AgentRunEvent::Cancelled => 0,
     }
 }

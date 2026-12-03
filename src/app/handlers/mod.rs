@@ -8,3 +8,5 @@ pub mod scheduling;
 pub mod settings;
 pub mod skills;
 pub mod tools;
+
+pub mod groups;

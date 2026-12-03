@@ -178,6 +178,8 @@ async fn execute_heartbeat(state: &AppState, heartbeat: ConversationHeartbeat) -
         return Ok(());
     }
     let request = SendMessageRequest {
+        mention_agent_id: None,
+        mention_agent_ids: Vec::new(),
         content: heartbeat.prompt.clone(),
         attachments: Vec::new(),
         thinking_level: ThinkingLevel::default(),
@@ -359,6 +361,8 @@ async fn execute_cron_task(
         return Err(error);
     }
     let request = SendMessageRequest {
+        mention_agent_id: None,
+        mention_agent_ids: Vec::new(),
         content: task.prompt.clone(),
         attachments: Vec::new(),
         thinking_level: ThinkingLevel::default(),

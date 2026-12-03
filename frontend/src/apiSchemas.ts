@@ -126,6 +126,7 @@ export const conversationMessagePageSchema = looseObject({
 });
 
 export const agentRunSchema = looseObject({
+  agent_id: optional(nullable(string())),
   id: string(),
   conversation_id: string(),
   user_message_id: optional(nullable(string())),

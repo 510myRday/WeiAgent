@@ -96,7 +96,10 @@ pub enum AgentRunEvent {
         justification: Option<String>,
         background: bool,
     },
-    PlanModeInteraction { call_id: String, arguments: Value },
+    PlanModeInteraction {
+        call_id: String,
+        arguments: Value,
+    },
     Done,
     Cancelled,
     Error(String),
@@ -267,12 +270,11 @@ pub async fn run_agent(
     let mut tool_budget = ToolBudget::default();
     state
         .store
-        .append_conversation_messages(
-            user_message.conversation_id,
-            std::slice::from_ref(&user_message),
-        )
+        .upsert_conversation_message(user_message.conversation_id, user_message.clone())
         .await?;
-    emit(&events, AgentRunEvent::User(user_message.clone())).await?;
+    if user_message.role == ChatRole::User {
+        emit(&events, AgentRunEvent::User(user_message.clone())).await?;
+    }
     let mut options = options;
     if let Some(sender) = events.clone() {
         options.on_retry = Some(std::sync::Arc::new(move |attempt, max_attempts, reason| {
@@ -438,9 +440,13 @@ pub async fn run_agent(
             append_task_plan_progress,
             &runtime.frozen_tools.mcp_servers,
         )
-        .await {
+        .await
+        {
             Ok(value) => value,
-            Err(error) => { persist_run_failure(&runtime, &error).await; return Err(error); }
+            Err(error) => {
+                persist_run_failure(&runtime, &error).await;
+                return Err(error);
+            }
         };
         if paused_for_plan {
             emit(&events, AgentRunEvent::Done).await?;
@@ -559,6 +565,14 @@ async fn freeze_run_tools(state: &AppState, prepared: &PreparedChat) -> FrozenRu
     }
     if !prepared.skill_snapshot.is_empty() {
         frozen_tools.extend(state.skill_manager.tool_definitions());
+    }
+    if let Some(context) = &prepared.group_context {
+        let mut group_tools = crate::app::groups::definitions(context);
+        if prepared.plan_mode { group_tools.retain(|tool| tool.function.name == "group_task_status"); }
+        if prepared.tools_config.task_planning.enabled {
+            for tool in &mut group_tools { crate::tools::registry::add_planning_id_parameter(tool); }
+        }
+        frozen_tools.extend(group_tools);
     }
     frozen_tools.sort_by(|left, right| left.function.name.cmp(&right.function.name));
     let mcp_servers = state.mcp_manager.snapshot(prepared.agent.id).await;
@@ -787,24 +801,66 @@ async fn execute_tool_calls(
         )
         .await?;
         if prepared.plan_mode && call.function.name == PLAN_MODE_INTERACTION_TOOL_NAME {
-            let arguments = parsed_arguments.as_ref().ok().cloned().unwrap_or(Value::Object(Default::default()));
-            emit(events, AgentRunEvent::PlanModeInteraction { call_id: call.id.clone(), arguments: arguments.clone() }).await?;
+            let arguments = parsed_arguments
+                .as_ref()
+                .ok()
+                .cloned()
+                .unwrap_or(Value::Object(Default::default()));
+            emit(
+                events,
+                AgentRunEvent::PlanModeInteraction {
+                    call_id: call.id.clone(),
+                    arguments: arguments.clone(),
+                },
+            )
+            .await?;
             let result = ToolResult::Completed {
-                stdout: String::new(), stderr: String::new(), exit_code: 0, duration_ms: 0,
-                runtime: Some("builtin_plan_mode".to_string()), cwd: None, output_cursor: 0,
-                structured_content: Some(arguments), is_error: false,
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: 0,
+                duration_ms: 0,
+                runtime: Some("builtin_plan_mode".to_string()),
+                cwd: None,
+                output_cursor: 0,
+                structured_content: Some(arguments),
+                is_error: false,
             };
-            persist_tool_result(state, prepared, messages, &call.id, PLAN_MODE_INTERACTION_TOOL_NAME, &result).await?;
+            persist_tool_result(
+                state,
+                prepared,
+                messages,
+                &call.id,
+                PLAN_MODE_INTERACTION_TOOL_NAME,
+                &result,
+            )
+            .await?;
             return Ok(true);
         }
         if prepared.plan_mode && call.function.name == TASK_PLANNING_TOOL_NAME {
             let result = ToolResult::Blocked {
-                reason: "task_planning is unavailable in Plan Mode; use plan_mode_interaction instead.".to_string(),
+                reason:
+                    "task_planning is unavailable in Plan Mode; use plan_mode_interaction instead."
+                        .to_string(),
                 code: Some("PlanModeToolDisabled".to_string()),
                 details: None,
             };
-            persist_tool_result(state, prepared, messages, &call.id, TASK_PLANNING_TOOL_NAME, &result).await?;
-            emit(events, AgentRunEvent::ToolResult { call_id: call.id.clone(), result }).await?;
+            persist_tool_result(
+                state,
+                prepared,
+                messages,
+                &call.id,
+                TASK_PLANNING_TOOL_NAME,
+                &result,
+            )
+            .await?;
+            emit(
+                events,
+                AgentRunEvent::ToolResult {
+                    call_id: call.id.clone(),
+                    result,
+                },
+            )
+            .await?;
             continue;
         }
         emit(
@@ -840,6 +896,21 @@ async fn execute_tool_calls(
         };
         let result = if let Some(message) = validation_error {
             ToolResult::Error { message }
+        } else if call.function.name.starts_with("group_") {
+            match parsed_arguments {
+                Ok(arguments) if arguments.is_object() => {
+                    crate::app::groups::execute(
+                        state,
+                        prepared,
+                        &call.function.name,
+                        arguments,
+                    )
+                    .await
+                }
+                _ => ToolResult::Error {
+                    message: "group tool arguments must be a JSON object".into(),
+                },
+            }
         } else {
             match parsed_arguments {
                 Ok(Value::Object(map)) => {
@@ -902,6 +973,23 @@ async fn execute_tool_calls(
             },
         )
         .await?;
+        if call.function.name == "group_reply" && matches!(result, ToolResult::Completed { .. }) {
+            if let Some(id) = prepared.group_context.as_ref().and_then(|c| c.dispatch_id) {
+                let dispatch = state.store.get_group_dispatch(id).await?;
+                let reply = crate::app::groups::message(
+                    prepared.user_message.conversation_id,
+                    prepared.agent.id,
+                    ChatRole::Assistant,
+                    dispatch.report.unwrap_or_default(),
+                );
+                state
+                    .store
+                    .upsert_conversation_message(reply.conversation_id, reply.clone())
+                    .await?;
+                emit(events, AgentRunEvent::Assistant(reply)).await?;
+            }
+            return Ok(true);
+        }
     }
     Ok(false)
 }
@@ -1880,7 +1968,13 @@ mod tests {
         };
         let value = sanitize_tool_result_for_llm(&result);
         assert_eq!(value["structured_content"]["truncated"], true);
-        assert!(value["structured_content"]["preview"].as_str().unwrap().len() <= 24_000);
+        assert!(
+            value["structured_content"]["preview"]
+                .as_str()
+                .unwrap()
+                .len()
+                <= 24_000
+        );
     }
 
     #[test]

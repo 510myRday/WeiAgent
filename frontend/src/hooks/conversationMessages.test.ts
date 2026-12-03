@@ -343,3 +343,21 @@ test('uses the compacted token estimate for the context ring', () => {
   expect(next.cost_usd).toBe(0.12);
   expect(usage.total_tokens).toBe(105_000);
 });
+
+test('keeps different group members in separate history bubbles', () => {
+  const rows = toUiMessageItems([
+    assistant({ id: 'main', agent_id: 'coordinator', content: 'Delegated work' }),
+    assistant({ id: 'member', agent_id: 'specialist', content: 'Task result' }),
+    assistant({ id: 'followup', agent_id: 'coordinator', content: 'Summary' }),
+  ]);
+  expect(rows.map((row) => row.agent_id)).toEqual(['coordinator', 'specialist', 'coordinator']);
+  expect(rows.map((row) => row.content)).toEqual(['Delegated work', 'Task result', 'Summary']);
+});
+
+test('does not overwrite a member report with the coordinator streaming snapshot', () => {
+  const report = assistant({ id: 'report', agent_id: 'member', content: 'Result' });
+  const rows = mergeAssistantEvent([report], assistant({ id: 'summary', agent_id: 'coordinator', content: 'Summary' }));
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatchObject({ agent_id: 'member', content: 'Result' });
+  expect(rows[1]).toMatchObject({ agent_id: 'coordinator', content: 'Summary' });
+});

@@ -29,6 +29,7 @@ const LLM_IMAGE_JPEG_QUALITY: u8 = 78;
 const SUPPORTED_IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 pub struct PreparedChat {
+    pub group_context: Option<crate::domain::groups::GroupRunContext>,
     pub agent: Agent,
     pub provider: ModelProvider,
     pub user_message: ChatMessage,
@@ -101,7 +102,17 @@ pub async fn prepare_chat_context(
     conversation_id: Uuid,
     thinking_level: ThinkingLevel,
 ) -> AppResult<PreparedChat> {
-    prepare_chat_inner(state, conversation_id, "", &[], thinking_level, None, true, false).await
+    prepare_chat_inner(
+        state,
+        conversation_id,
+        "",
+        &[],
+        thinking_level,
+        None,
+        true,
+        false,
+    )
+    .await
 }
 
 async fn prepare_chat_inner(
@@ -205,6 +216,10 @@ async fn prepare_chat_inner(
             "\n\n## Plan Mode\n\nUse the plan_mode_interaction function for this independent interactive planning workflow. This is separate from task_planning; never create, update, or rely on a task_planning plan. You MUST ask at least two focused clarification questions before producing a plan. Ask them in one function call containing a questions array; each question must include an id, question text, selection_mode (single or multiple), and 2 to 5 ordered options with id, title, and short description, plus allow_custom=true. Use single for mutually exclusive choices and multiple when the user may choose several options. You may call tools to inspect context, but do not make changes. When requirements are clear, call the same function with status=ready and a complete plan (title, summary, steps, assumptions). Never emit XML or JSON protocol text in your assistant message. Wait for the user's explicit approval through the UI before execution. Execution begins only after the UI sends a new normal-mode message.",
         );
     }
+    let group_context = state.store.group_run_context(conversation_id).await?;
+    if let Some(context) = &group_context {
+        system_prompt.push_str(&crate::app::groups::prompt(state, context, attachments).await?);
+    }
     if system_prompt.len() > MAX_SYSTEM_PROMPT_BYTES {
         return Err(AppError::BadRequest(format!(
             "agent system prompt exceeds {MAX_SYSTEM_PROMPT_BYTES} bytes"
@@ -222,17 +237,33 @@ async fn prepare_chat_inner(
         .store
         .repair_incomplete_tool_calls(conversation_id)
         .await?;
-    let history = state
+    let mut history = state
         .store
         .read_conversation_messages(conversation_id)
         .await?;
+    if group_context.as_ref().is_some_and(|context| context.dispatch_id.is_none()) {
+        for message in &mut history {
+            if message.role == ChatRole::Assistant && message.agent_id != agent.id {
+                message.content = format!("[Group member {} reported]\n{}", message.agent_id, message.content);
+                if !model_config.is_some_and(|config| config.multimodal) && !message.attachments.is_empty() {
+                    let artifacts = message.attachments.iter().map(|a|a.name.as_str()).collect::<Vec<_>>().join(", ");
+                    message.content.push_str(&format!("\nGenerated image artifacts: {artifacts}. This coordinator model cannot view images directly."));
+                    message.attachments.clear();
+                }
+            }
+        }
+    }
     let history = normalize_history_for_llm(
         history,
         model_config.is_some_and(|config| config.multimodal),
     )
     .await?;
     let checkpoint = state.store.read_context_checkpoint(conversation_id).await?;
-    let active_task_plan = if plan_mode { None } else { state.store.read_task_plan(conversation_id).await? };
+    let active_task_plan = if plan_mode {
+        None
+    } else {
+        state.store.read_task_plan(conversation_id).await?
+    };
     let active_task_plan_context = active_task_plan
         .as_ref()
         .map(crate::app::context_compress::ActiveTaskPlanContext::from_task_plan);
@@ -304,6 +335,7 @@ async fn prepare_chat_inner(
     messages_for_llm.push(llm_user_message);
 
     Ok(PreparedChat {
+        group_context,
         agent,
         provider,
         user_message,
