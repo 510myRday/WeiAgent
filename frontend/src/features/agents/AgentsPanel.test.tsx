@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { readAgentWorkspace } from '../../api';
 import type { Agent } from '../../types';
 import { I18nProvider, useI18n } from '../../i18n';
 import { FeedbackProvider } from '../../components/ui';
+import { WorkspaceNavigationContext } from '../../components/layout/WorkspaceNavigation';
 import { AgentsPanel } from './AgentsPanel';
 
 vi.mock('../../api', () => ({
@@ -40,7 +41,22 @@ function LocaleSwitch() {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   localStorage.setItem('weiagent-locale', 'zh');
+});
+
+test('creating an agent retains input when visiting provider setup and returning', async () => {
+  const props = { agents: [builtinAgent], providers: [], activeAgentId: '', isLoadingAgents: false, onAgentChange: vi.fn(), onAgentAdd: vi.fn(), onAgentProfileSave: vi.fn(), onAgentRemove: vi.fn(), onOpenProviderSettings: vi.fn(), onOpenMain: vi.fn(), onBackToList: vi.fn() };
+  const view = () => <I18nProvider><FeedbackProvider><AgentsPanel {...props} /></FeedbackProvider></I18nProvider>;
+  const first = render(view());
+  fireEvent.change(screen.getByRole('textbox', { name: /名称/ }), { target: { value: '研究助手' } });
+  fireEvent.change(screen.getByRole('textbox', { name: /简介/ }), { target: { value: '保留这份用途说明' } });
+  fireEvent.click(screen.getByRole('button', { name: /配置模型服务/ }));
+  expect(props.onOpenProviderSettings).toHaveBeenCalledOnce();
+  first.unmount();
+  render(view());
+  expect(screen.getByRole('textbox', { name: /名称/ })).toHaveValue('研究助手');
+  expect(screen.getByRole('textbox', { name: /简介/ })).toHaveValue('保留这份用途说明');
 });
 
 test('starts a new agent with a random avatar and color', async () => {
@@ -137,6 +153,74 @@ test('built-in agent fields follow the current locale without changing the store
   expect(descriptionInput).toHaveValue(
     'Coordinates tasks, delegates work, and drives complex jobs to completion.',
   );
+});
+
+test('uses one contextual primary action and only shows save feedback while work is active', async () => {
+  const onStartChat = vi.fn();
+  const onReturn = vi.fn();
+  const { container } = render(
+    <I18nProvider>
+      <FeedbackProvider>
+        <WorkspaceNavigationContext.Provider value={{ label: '返回群聊继续', destination: 'groups', onReturn }}>
+          <AgentsPanel
+            agents={[builtinAgent]}
+            providers={[]}
+            activeAgentId={builtinAgent.id}
+            isLoadingAgents={false}
+            onAgentChange={vi.fn()}
+            onAgentAdd={vi.fn()}
+            onAgentProfileSave={vi.fn()}
+            onAgentRemove={vi.fn()}
+            onOpenProviderSettings={vi.fn()}
+            onStartChat={onStartChat}
+            onOpenMain={vi.fn()}
+            onBackToList={vi.fn()}
+          />
+        </WorkspaceNavigationContext.Provider>
+      </FeedbackProvider>
+    </I18nProvider>,
+  );
+
+  await waitFor(() => expect(screen.queryByText('等待自动保存')).not.toBeInTheDocument());
+  expect(screen.queryByText('自动保存')).not.toBeInTheDocument();
+  expect(screen.queryByText('返回群聊继续')).not.toBeInTheDocument();
+
+  const returnButton = screen.getByRole('button', { name: '返回会话' });
+  fireEvent.click(returnButton);
+  expect(onReturn).toHaveBeenCalledOnce();
+  expect(onStartChat).not.toHaveBeenCalled();
+
+  fireEvent.change(container.querySelector('#agent-name') as HTMLInputElement, { target: { value: '新的名称' } });
+  const pendingStatus = await screen.findByText('等待自动保存');
+  expect(pendingStatus.nextElementSibling).toBe(returnButton);
+});
+
+test('uses start conversation when the agent page has no conversation to return to', async () => {
+  const onStartChat = vi.fn();
+  render(
+    <I18nProvider>
+      <FeedbackProvider>
+        <AgentsPanel
+          agents={[builtinAgent]}
+          providers={[]}
+          activeAgentId={builtinAgent.id}
+          isLoadingAgents={false}
+          onAgentChange={vi.fn()}
+          onAgentAdd={vi.fn()}
+          onAgentProfileSave={vi.fn()}
+          onAgentRemove={vi.fn()}
+          onOpenProviderSettings={vi.fn()}
+          onStartChat={onStartChat}
+          onOpenMain={vi.fn()}
+          onBackToList={vi.fn()}
+        />
+      </FeedbackProvider>
+    </I18nProvider>,
+  );
+
+  await waitFor(() => expect(screen.queryByText('等待自动保存')).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: '开始会话' }));
+  expect(onStartChat).toHaveBeenCalledWith(builtinAgent.id);
 });
 
 test('keeps the workspace editor focused when saving updates the agent list', async () => {

@@ -1,0 +1,60 @@
+import { useId, useRef, type ReactNode } from 'react';
+
+type TabItem<Key extends string> = {
+  key: Key;
+  label: ReactNode;
+  icon?: ReactNode;
+  count?: number;
+  panelId?: string;
+};
+
+type TabsProps<Key extends string> = {
+  items: readonly TabItem<Key>[];
+  value: Key;
+  onChange: (key: Key) => void;
+  label: string;
+  idPrefix?: string;
+  className?: string;
+};
+
+/** One keyboard and sizing contract for page, context and dialog tabs. */
+export function Tabs<Key extends string>({ items, value, onChange, label, idPrefix, className = '' }: TabsProps<Key>) {
+  const generatedId = useId();
+  const prefix = idPrefix ?? generatedId;
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  return (
+    <div className={`ui-tabs ${className}`.trim()} role="tablist" aria-label={label}>
+      {items.map((item, index) => (
+        <button
+          key={item.key}
+          ref={(button) => { buttons.current[index] = button; }}
+          id={`${prefix}-tab-${item.key}`}
+          className="ui-tab"
+          type="button"
+          role="tab"
+          aria-selected={value === item.key}
+          aria-controls={item.panelId}
+          tabIndex={value === item.key ? 0 : -1}
+          onClick={() => onChange(item.key)}
+          onKeyDown={(event) => {
+            let next: number;
+            switch (event.key) {
+              case 'ArrowRight': next = (index + 1) % items.length; break;
+              case 'ArrowLeft': next = (index - 1 + items.length) % items.length; break;
+              case 'Home': next = 0; break;
+              case 'End': next = items.length - 1; break;
+              default: return;
+            }
+            event.preventDefault();
+            onChange(items[next].key);
+            buttons.current[next]?.focus();
+          }}
+        >
+          {item.icon}
+          <span className="ui-tab-label">{item.label}</span>
+          {item.count !== undefined ? <span className="ui-tab-count">{item.count}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}

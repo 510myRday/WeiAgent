@@ -7,16 +7,14 @@
 .provider-secret-input input {
   width: 100%;
   min-width: 0;
-  padding-right: 46px;
+  min-height: max(var(--control-height), calc(var(--control-height-sm) + var(--space-2)), calc(var(--minimum-target-size) + var(--space-2)));
+  padding-right: calc(max(var(--control-height-sm), var(--minimum-target-size)) + var(--space-3));
 }
 
 .provider-secret-toggle {
   position: absolute;
   top: 3px;
   right: 3px;
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
   border: 0;
   box-shadow: none;
 }
@@ -56,12 +54,6 @@
   background: var(--surface-code);
 }
 
-.provider-key-row .icon-button {
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
-}
-
 .provider-key-row__index {
   flex: 0 0 auto;
   min-width: 18px;
@@ -90,12 +82,6 @@
   min-width: 0;
   max-width: 100%;
   gap: 4px;
-}
-
-.provider-key-row__edit {
-  width: 26px;
-  height: 26px;
-  min-height: 26px;
 }
 
 .provider-key-row__label-text {
@@ -154,7 +140,6 @@
 .key-edit-dialog__field input:focus {
   border-color: var(--border-focus);
   box-shadow: 0 0 0 3px var(--focus-ring-control);
-  outline: 0;
 }
 
 .provider-key-row__badge {
@@ -194,7 +179,7 @@
   min-width: 0;
 }
 
-.provider-picker-bar > .form-field > label {
+.provider-picker-bar > .form-field > :is(label, .form-field-heading) {
   color: var(--color-text);
   font-size: var(--font-size-pane-title);
   font-weight: var(--font-weight-strong);
@@ -448,14 +433,6 @@
   width: 100%;
 }
 
-.provider-editor-kicker {
-  margin: 0;
-  color: var(--color-primary-strong);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-emphasis);
-  line-height: var(--line-height-snug);
-}
-
 .provider-form-section {
   display: grid;
   gap: 14px;
@@ -511,7 +488,7 @@
   min-width: 0;
 }
 
-.provider-model-workspace > .form-field > label {
+.provider-model-workspace > .form-field > :is(label, .form-field-heading) {
   height: 22px;
   min-height: 22px;
   max-height: 22px;
@@ -665,7 +642,6 @@
 .image-model-field input:focus,
 .image-model-field select:focus {
   border-color: var(--border-focus);
-  outline: none;
   box-shadow: 0 0 0 3px var(--focus-ring-control);
 }
 
@@ -1036,66 +1012,16 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-.hint-text {
-  padding: 11px 13px;
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-label);
-}
-
 .model-note-badge,
 .mini-status-badge,
 .badge {
   border-radius: var(--radius-round);
 }
 
-.auto-save-status {
-  min-height: 30px;
-  padding: 5px 9px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-round);
-  background: rgba(255, 255, 255, 0.7);
-}
-
-.auto-save-retry {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  margin: -2px -5px -2px 2px;
-  padding: 2px 7px;
-  border: 0;
-  border-left: 1px solid currentColor;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.auto-save-retry:hover,
-.auto-save-retry:focus-visible {
-  text-decoration: underline;
-}
-
 @media (max-width: 1500px) {
   .provider-model-workspace {
     grid-template-columns: 1fr;
   }
-}
-
-.provider-connection-statuses {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.provider-template-locked {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--color-info);
-  background: var(--color-info-soft);
 }
 
 .provider-template-fixed-control:disabled {
@@ -1507,10 +1433,6 @@
   font-weight: var(--font-weight-emphasis);
 }
 
-.ip-proxy-selection-bar .button {
-  min-height: 34px;
-}
-
 .ip-proxy-table-wrap {
   min-height: 0;
   flex: 1 1 0;
@@ -1813,6 +1735,9 @@
   color: var(--color-warning);
 }
 
+.ip-proxy-quality-cell.is-grok {
+  color: var(--color-text);
+}
 
 .ip-proxy-quality-cell.is-error {
   border-color: var(--color-danger-border);
@@ -1864,6 +1789,7 @@
 .ip-proxy-quality-legend-item.is-google { color: var(--color-info); }
 .ip-proxy-quality-legend-item.is-openai { color: var(--color-success); }
 .ip-proxy-quality-legend-item.is-anthropic { color: var(--color-warning); }
+.ip-proxy-quality-legend-item.is-grok { color: var(--color-text); }
 .ip-proxy-quality-legend-item.is-error { color: var(--color-danger); }
 
 .ip-proxy-status-cell {
@@ -1931,12 +1857,6 @@
 .ip-proxy-row-actions {
   min-width: 112px;
   justify-content: center;
-}
-
-.ip-proxy-row-actions .icon-button {
-  width: 32px;
-  height: 32px;
-  min-height: 32px;
 }
 
 .ip-proxy-dialog-form {

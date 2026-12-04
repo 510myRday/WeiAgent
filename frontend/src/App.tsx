@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } fro
 import { RefreshCw } from 'lucide-react';
 import type { AppSettings, MobileView, NavKey, SettingsSection } from './types';
 import { useSettings, useProviders, useAgents, useAgentActivity } from './hooks';
+import { WorkspaceNavigationContext } from './components/layout/WorkspaceNavigation';
 import { Sidebar } from './components/layout';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ChatPanel } from './features/chat/ChatPanel';
@@ -9,6 +10,10 @@ import { Button, useFeedback } from './components/ui';
 import { isLocale, useI18n } from './i18n';
 import { userErrorMessage } from './utils/userError';
 import { sortAgentsByRecentConversation } from './utils/agentSorting';
+import { readWorkspaceRoute, useWorkspaceHistory, type WorkspaceRoute } from './hooks/useWorkspaceHistory';
+import { useSessionState } from './hooks/useSessionState';
+import { ViewActivityContext } from './hooks/useViewActivity';
+import { useWorkspaceScroll } from './hooks/useWorkspaceScroll';
 import {
   readPersistedActiveAgentId,
   readPersistedActiveNav,
@@ -27,11 +32,14 @@ const SchedulingPanel = lazy(() => import('./features/scheduling/SchedulingPanel
 
 export function App() {
   const { t, locale, setLocale } = useI18n();
+  const [initialRoute] = useState(readWorkspaceRoute);
   const { toast } = useFeedback();
-  const [activeNav, setActiveNav] = useState<NavKey>(readPersistedActiveNav);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('runtime');
+  const [activeNav, setActiveNav] = useState<NavKey>(() => readWorkspaceRoute().nav ?? readPersistedActiveNav());
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => readWorkspaceRoute().section ?? 'runtime');
+  const [returnRoutes, setReturnRoutes] = useSessionState<WorkspaceRoute[]>('return-routes', []);
+  const [contextCollapsed, setContextCollapsed] = useSessionState('context-collapsed', false);
   const [mobileView, setMobileView] = useState<MobileView>(() => (
-    window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView()
+    readWorkspaceRoute().view ?? (window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView())
   ));
   const [pendingConversationId, setPendingConversationId] = useState('');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
@@ -40,7 +48,8 @@ export function App() {
   const [isRefreshingInitialData, setIsRefreshingInitialData] = useState(false);
   const hasRestoredInitialChatSelectionRef = useRef(false);
   const hasUserSelectedAgentRef = useRef(false);
-  const persistedActiveAgentIdRef = useRef(readPersistedActiveAgentId());
+  const [persistedInitialAgentId] = useState(readPersistedActiveAgentId);
+  const persistedActiveAgentIdRef = useRef(persistedInitialAgentId);
 
   useEffect(() => { writePersistedActiveNav(activeNav); }, [activeNav]);
   useEffect(() => { writePersistedMobileView(mobileView); }, [mobileView]);
@@ -86,6 +95,38 @@ export function App() {
     removeAgent,
   } = useAgents();
   const agentIds = useMemo(() => agents.map((agent) => agent.id), [agents]);
+  const route = { nav: activeNav, section: settingsSection, view: mobileView, agentId: activeAgentId };
+  function restoreRoute(next: Partial<WorkspaceRoute>) {
+    if (next.nav) setActiveNav(next.nav);
+    if (next.section) setSettingsSection(next.section);
+    if (next.view) setMobileView(next.view);
+    if (next.agentId !== undefined) {
+      hasUserSelectedAgentRef.current = true;
+      setActiveAgentId(next.agentId);
+    }
+  }
+  useWorkspaceHistory(route, restoreRoute);
+  useWorkspaceScroll(`${activeNav}:${settingsSection}:${activeAgentId}`);
+  useEffect(() => {
+    const initial = initialRoute;
+    if (initial.agentId !== undefined) {
+      hasUserSelectedAgentRef.current = true;
+      setActiveAgentId(initial.agentId);
+    }
+  }, [initialRoute, setActiveAgentId]);
+
+  function rememberOrigin() {
+    setReturnRoutes((current) => [...current.filter((item) => !sameDestination(item, route)), route].slice(-8));
+  }
+  const returnRouteIndex = returnRoutes.reduce((last, item, index) => sameDestination(item, route) ? last : index, -1);
+  const returnRoute = returnRoutes[returnRouteIndex];
+
+  function returnToOrigin() {
+    const previous = returnRoute;
+    if (!previous) return;
+    restoreRoute(previous);
+    setReturnRoutes((current) => current.slice(0, returnRouteIndex));
+  }
   const {
     latestConversationUpdatedAtByAgent,
     isReady: isAgentActivityReady,
@@ -163,11 +204,13 @@ export function App() {
   }
 
   function handleNavChange(nav: NavKey) {
+    setReturnRoutes([]);
     setActiveNav(nav);
     setMobileView('list');
   }
 
   function openProviderSettings() {
+    rememberOrigin();
     setSettingsSection('providers');
     setActiveNav('settings');
     setMobileView('main');
@@ -178,12 +221,14 @@ export function App() {
   }, [refreshAll]);
 
   function openIpProxySettings() {
+    rememberOrigin();
     setSettingsSection('proxies');
     setActiveNav('settings');
     setMobileView('main');
   }
 
   function openAgentCreation() {
+    rememberOrigin();
     hasUserSelectedAgentRef.current = true;
     setActiveAgentId('');
     setActiveNav('agents');
@@ -191,6 +236,7 @@ export function App() {
   }
 
   function openAgentSettings(id: string) {
+    rememberOrigin();
     hasUserSelectedAgentRef.current = true;
     setActiveAgentId(id);
     setActiveNav('agents');
@@ -232,7 +278,7 @@ export function App() {
   }, []);
 
   return (
-    <main className={`workspace-shell mobile-${mobileView}`}>
+    <main className={`workspace-shell mobile-${mobileView}${contextCollapsed ? ' is-context-collapsed' : ''}`}>
       {initialLoadError ? (
         <div className="app-load-error" role="alert">
           <span>{initialLoadError}</span>
@@ -254,8 +300,13 @@ export function App() {
         settings={settingsForm}
         onNavChange={handleNavChange}
         onSettingsSave={saveSettingsWithLocale}
+        contextCollapsed={contextCollapsed}
+        onToggleContext={() => setContextCollapsed((current) => !current)}
       />
+
+      <WorkspaceNavigationContext.Provider value={returnRoute ? { label: t('ux.returnTo', { page: t(`nav.${returnRoute.nav}`) }), onReturn: returnToOrigin, destination: returnRoute.nav } : null}>
       <AppErrorBoundary scope="feature" resetKey={`${activeNav}:${activeAgentId}`}>
+        <ViewActivityContext.Provider value={activeNav === 'chat' || activeNav === 'groups'}>
         <ChatPanel
           agents={agents}
           providers={providers}
@@ -269,6 +320,7 @@ export function App() {
           onOpenMain={openMainPane}
           onBackToList={openListPane}
           onCreateAgent={openAgentCreation}
+          onOpenProviderSettings={openProviderSettings}
           settings={settingsForm}
           openConversationId={pendingConversationId}
           onConversationOpened={() => setPendingConversationId('')}
@@ -278,6 +330,7 @@ export function App() {
           onGroupUnreadCountChange={setGroupUnreadCount}
           onOpenConversation={openConversation}
         />
+        </ViewActivityContext.Provider>
         <Suspense fallback={<PanelLoading label={t('sidebar.loading')} />}>
         {activeNav === 'monitor' && (
           <MonitorPanel
@@ -308,6 +361,7 @@ export function App() {
             onAgentAdd={addAgent}
             onAgentProfileSave={editAgentProfile}
             onAgentRemove={removeAgent}
+            onStartChat={(id) => { setActiveAgentId(id); setActiveNav('chat'); setMobileView('main'); }}
             onOpenProviderSettings={openProviderSettings}
             onOpenIpProxies={openIpProxySettings}
             onOpenMain={openMainPane}
@@ -355,10 +409,13 @@ export function App() {
             }}
             onOpenMain={openMainPane}
             onBackToList={openListPane}
+            onCreateGroup={() => { rememberOrigin(); setActiveNav('groups'); setMobileView('list'); }}
+            onSectionChange={setSettingsSection}
           />
         )}
         </Suspense>
       </AppErrorBoundary>
+      </WorkspaceNavigationContext.Provider>
     </main>
   );
 }
@@ -372,3 +429,8 @@ function PanelLoading({ label }: { label: string }) {
   );
 }
 
+function sameDestination(left: WorkspaceRoute, right: WorkspaceRoute) {
+  return left.nav === right.nav
+    && (left.nav !== 'settings' || left.section === right.section)
+    && (!['chat', 'agents'].includes(left.nav) || left.agentId === right.agentId);
+}

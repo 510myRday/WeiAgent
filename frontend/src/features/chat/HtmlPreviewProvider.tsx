@@ -1,9 +1,10 @@
-import { createContext, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useReducer, useCallback, useMemo, type CSSProperties, type ReactNode } from 'react';
 import { Code2, Maximize2, Minimize2, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 
 import { useI18n } from '../../i18n';
 import { useFeedback } from '../../components/ui';
+import { registerModal } from '../../components/ui/modalStack';
 
 const MAX_MINIMIZED_PREVIEWS = 5;
 
@@ -11,52 +12,45 @@ type HtmlPreview = { id: number; html: string };
 type HtmlPreviewContextValue = { openHtmlPreview: (html: string) => void };
 const HtmlPreviewContext = createContext<HtmlPreviewContextValue | null>(null);
 
+type PreviewState = { active: HtmlPreview | null; minimized: HtmlPreview[] };
+type PreviewAction = { type: 'open' | 'restore'; preview: HtmlPreview } | { type: 'minimize' | 'closeActive' } | { type: 'closeMinimized'; id: number };
+function previewReducer(state: PreviewState, action: PreviewAction): PreviewState {
+  if (action.type === 'closeActive') return { ...state, active: null };
+  if (action.type === 'closeMinimized') return { ...state, minimized: state.minimized.filter((preview) => preview.id !== action.id) };
+  if (action.type === 'minimize') return !state.active || state.minimized.length >= MAX_MINIMIZED_PREVIEWS ? state : { active: null, minimized: [...state.minimized, state.active] };
+  if (action.type === 'open' || action.type === 'restore') {
+    const minimized = state.minimized.filter((preview) => preview.id !== action.preview.id);
+    if (state.active && minimized.length < MAX_MINIMIZED_PREVIEWS) minimized.push(state.active);
+    return { active: action.preview, minimized };
+  }
+  return state;
+}
+
 export function HtmlPreviewProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const { toast } = useFeedback();
   const nextIdRef = useRef(1);
-  const [activePreview, setActivePreview] = useState<HtmlPreview | null>(null);
-  const [minimizedPreviews, setMinimizedPreviews] = useState<HtmlPreview[]>([]);
-
-  function openHtmlPreview(html: string) {
-    const nextPreview = { id: nextIdRef.current++, html };
-    setActivePreview((current) => {
-      if (!current) return nextPreview;
-      setMinimizedPreviews((items) => items.length >= MAX_MINIMIZED_PREVIEWS ? items : [...items, current]);
-      return nextPreview;
-    });
-  }
-
+  const [{ active: activePreview, minimized: minimizedPreviews }, dispatch] = useReducer(previewReducer, { active: null, minimized: [] });
+  const openHtmlPreview = useCallback((html: string) => { dispatch({ type: 'open', preview: { id: nextIdRef.current++, html } }); }, []);
+  const value = useMemo(() => ({ openHtmlPreview }), [openHtmlPreview]);
+  const closeActive = useCallback(() => dispatch({ type: 'closeActive' }), []);
+  const closeMinimized = useCallback((id: number) => dispatch({ type: 'closeMinimized', id }), []);
   function minimizeActivePreview() {
-    if (!activePreview) return;
-    if (minimizedPreviews.length >= MAX_MINIMIZED_PREVIEWS) {
-      toast.warning(t('chat.htmlPreviewLimit'));
-      return;
-    }
-    setMinimizedPreviews((items) => [...items, activePreview]);
-    setActivePreview(null);
+    if (minimizedPreviews.length >= MAX_MINIMIZED_PREVIEWS) { toast.warning(t('chat.htmlPreviewLimit')); return; }
+    dispatch({ type: 'minimize' });
   }
-
-  function restorePreview(preview: HtmlPreview) {
-    setMinimizedPreviews((items) => items.filter((item) => item.id !== preview.id));
-    setActivePreview((current) => {
-      if (current) {
-        setMinimizedPreviews((items) => items.length >= MAX_MINIMIZED_PREVIEWS ? items : [...items, current]);
-      }
-      return preview;
-    });
-  }
+  function restorePreview(preview: HtmlPreview) { dispatch({ type: 'restore', preview }); }
 
   return (
-    <HtmlPreviewContext.Provider value={{ openHtmlPreview }}>
+    <HtmlPreviewContext.Provider value={value}>
       {children}
       <HtmlPreviewSurface
         activePreview={activePreview}
         minimizedPreviews={minimizedPreviews}
         onMinimize={minimizeActivePreview}
         onRestore={restorePreview}
-        onCloseActive={() => setActivePreview(null)}
-        onCloseMinimized={(id) => setMinimizedPreviews((items) => items.filter((item) => item.id !== id))}
+        onCloseActive={closeActive}
+        onCloseMinimized={closeMinimized}
       />
     </HtmlPreviewContext.Provider>
   );
@@ -103,27 +97,34 @@ function ActivePreviewWindow({ preview, onMinimize, onClose }: { preview: HtmlPr
   const { t } = useI18n();
   const titleId = useId();
   const windowRef = useRef<HTMLDivElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const unregister = layerRef.current ? registerModal(layerRef.current) : () => {};
     const focusFrame = window.requestAnimationFrame(() => windowRef.current?.focus());
     function handleKeyDown(event: KeyboardEvent) {
+      if (layerRef.current?.hasAttribute('inert')) return;
       if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(windowRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), iframe') ?? []);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === windowRef.current)) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       window.cancelAnimationFrame(focusFrame);
       document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = previousOverflow;
+      unregister();
       previousFocusRef.current?.focus();
     };
   }, [onClose]);
 
   return (
-    <div className="html-preview-layer">
+    <div ref={layerRef} className="html-preview-layer">
       <button type="button" className="html-preview-backdrop" tabIndex={-1} aria-label={t('chat.closeHtmlPreview')} onClick={onClose} />
       <div ref={windowRef} className="html-preview-window" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
         <PreviewWindowHeader titleId={titleId} actionLabel={t('chat.minimizeHtmlPreview')} onAction={onMinimize} onClose={onClose} />

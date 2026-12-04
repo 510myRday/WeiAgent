@@ -1,6 +1,7 @@
 import {
   useRef,
   useState,
+  useLayoutEffect,
   type ClipboardEvent,
   type DragEvent,
 } from 'react';
@@ -25,6 +26,7 @@ interface UseImageAttachmentsOptions {
   interactionDisabled: boolean;
   /** Defaults to a toast warning when images are not supported by the model. */
   onUnsupportedImage?: () => void;
+  scopeKey?: string;
 }
 
 /**
@@ -35,12 +37,15 @@ export function useImageAttachments({
   supportsImages,
   interactionDisabled,
   onUnsupportedImage,
+  scopeKey = '',
 }: UseImageAttachmentsOptions) {
   const { t } = useI18n();
   const { toast } = useFeedback();
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
+  const generationRef = useRef(0);
+  useLayoutEffect(() => () => { ++generationRef.current; }, [scopeKey]);
 
   function resetDragState() {
     dragDepthRef.current = 0;
@@ -48,7 +53,8 @@ export function useImageAttachments({
   }
 
   async function addFiles(files: File[]) {
-    if (files.length === 0) return;
+    if (files.length === 0 || interactionDisabled) return;
+    const generation = generationRef.current;
     if (!supportsImages) {
       if (onUnsupportedImage) {
         onUnsupportedImage();
@@ -80,12 +86,15 @@ export function useImageAttachments({
         totalLimitReached = true;
         continue;
       }
+      const data = await fileToBase64(file).catch(() => null);
+      if (generation !== generationRef.current) return;
+      if (data === null) { toast.warning(t('chat.imageLoadFailed')); continue; }
       accepted.push({
         id: createAttachmentId(),
         name: file.name || t('chat.pastedImage'),
         media_type: mediaType,
         source_type: 'base64',
-        data: await fileToBase64(file),
+        data,
       });
       acceptedBytes += file.size;
     }
@@ -96,7 +105,17 @@ export function useImageAttachments({
       toast.warning(t('chat.imageTotalTooLarge', { size: 32 }));
     }
     if (accepted.length > 0) {
-      setAttachments((current) => [...current, ...accepted]);
+      setAttachments((current) => {
+        let bytes = attachmentTotalBytes(current);
+        const next = [...current];
+        for (const image of accepted) {
+          const size = attachmentTotalBytes([image]);
+          if (next.length >= MAX_IMAGE_COUNT || bytes + size > MAX_IMAGE_TOTAL_BYTES) break;
+          next.push(image);
+          bytes += size;
+        }
+        return next;
+      });
     }
   }
 

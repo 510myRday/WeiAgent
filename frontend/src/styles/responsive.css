@@ -1,6 +1,6 @@
 @media (max-width: 1280px) and (min-width: 921px) {
   :root {
-    --rail-width: 68px;
+    --rail-width: 72px;
     --list-width: 272px;
     --page-inline-padding: clamp(20px, 2.5vw, 32px);
   }
@@ -9,80 +9,13 @@
 @media (max-width: 920px) {
   :root {
     --mobile-nav-height: calc(68px + env(safe-area-inset-bottom, 0px));
+    --card-padding: 16px;
+    --section-gap: 20px;
   }
 
   .workspace-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) var(--mobile-nav-height);
-  }
-
-  .app-rail {
-    grid-column: 1;
-    grid-row: 2;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    width: 100%;
-    height: var(--mobile-nav-height);
-    padding: 6px max(8px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(8px, env(safe-area-inset-left, 0px));
-    border-top: 1px solid var(--border-strong);
-    border-right: 0;
-    background: var(--surface-nav);
-    backdrop-filter: blur(16px);
-  }
-
-  .rail-header,
-  .sidebar-spacer {
-    display: none;
-  }
-
-  .sidebar-nav {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(52px, 1fr));
-    gap: 2px;
-    padding: 0;
-  }
-
-  .sidebar-footer {
-    display: flex;
-    margin-left: 4px;
-  }
-
-  .app-rail .icon-button-rail {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    width: 100%;
-    height: 58px;
-    min-width: 0;
-    border-radius: var(--radius-sm);
-    font-size: var(--font-size-micro);
-  }
-
-  .app-rail .icon-button-rail::before {
-    inset: 2px 5px;
-    border-radius: var(--radius-sm);
-  }
-
-  .rail-nav-label {
-    position: relative;
-    z-index: 1;
-    display: block;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-micro);
-    font-weight: var(--font-weight-emphasis);
-    line-height: var(--line-height-tight);
-  }
-
-  .lang-switch {
-    width: 44px;
-    min-width: 44px;
-  }
-
-  .lang-switch > svg {
-    display: none;
   }
 
   .context-pane,
@@ -194,12 +127,6 @@
     flex-wrap: wrap;
   }
 
-  .composer-controls {
-    flex: 1 1 100%;
-    overflow-x: auto;
-    padding-bottom: 2px;
-  }
-
   .composer-actions {
     width: 100%;
     margin-left: auto;
@@ -212,10 +139,6 @@
 
   .composer-actions.has-terminal-permission .conversation-usage {
     margin-right: 0;
-  }
-
-  .send-button {
-    min-height: 40px;
   }
 
   .message-image-grid {
@@ -235,10 +158,6 @@
     width: calc(100% - 16px);
   }
 
-  .form-grid.two-column {
-    grid-template-columns: 1fr;
-  }
-
   .agent-basics-layout {
     grid-template-columns: 1fr;
     gap: 18px;
@@ -252,7 +171,7 @@
   }
 
   .agent-avatar-trigger {
-    min-height: 190px;
+    min-height: 120px;
   }
 
   .agent-config-details {
@@ -260,27 +179,8 @@
     border-left: 0;
   }
 
-  
-
-  .config-page-header {
-    align-items: flex-start;
-    flex-wrap: wrap;
-    padding-bottom: 16px;
-  }
-
   .config-page-header > .main-back-button {
     flex: 0 0 auto;
-  }
-
-  .config-page-header .pane-title-block {
-    flex: 1 1 calc(100% - 56px);
-  }
-
-  .config-page-header .pane-actions {
-    flex: 1 1 100%;
-    justify-content: flex-start;
-    max-width: none;
-    flex-wrap: wrap;
   }
 
   .config-page-header .model-note-badge {
@@ -307,26 +207,6 @@
   .toast-viewport {
     inset: 12px 12px auto;
     width: auto;
-  }
-
-  .workspace-tabs {
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
-  }
-
-  .agent-config-tabs {
-    display: flex;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
-  }
-
-  .agent-config-tab {
-    flex: 0 0 auto;
-    min-width: 118px;
-  }
-
-  .workspace-tab {
-    flex: 0 0 auto;
   }
 
   .terminal-tool-settings-v2 .setting-row,
@@ -398,18 +278,6 @@
     padding-inline: 7px;
   }
 
-  .sidebar-footer {
-    display: none;
-  }
-
-  .app-rail {
-    grid-template-columns: 1fr;
-  }
-
-  .sidebar-nav {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
   .message-row {
     gap: 8px;
   }
@@ -423,27 +291,8 @@
     max-width: calc(100% - 42px);
   }
 
-  .message-action-button {
-    width: 30px;
-    height: 30px;
-    min-height: 30px;
-    flex-basis: 30px;
-  }
-
-  .message-edit-actions .message-action-button {
-    width: auto;
-    height: 34px;
-    min-height: 34px;
-    flex-basis: auto;
-    padding-inline: 10px;
-  }
-
-  .pane-header,
   .chat-main-header {
     padding-inline: 14px;
-  }
-
-  .chat-main-header {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: 8px 10px;
@@ -463,21 +312,6 @@
     min-width: 0;
     max-width: none;
     flex: 1 1 auto;
-  }
-
-  .form-card,
-  .settings-card {
-    border-radius: var(--radius-md);
-  }
-
-  .form-card {
-    padding: 14px;
-  }
-
-  
-  .form-actions {
-    align-items: stretch;
-    flex-direction: column;
   }
 
   .provider-picker-bar {
@@ -519,16 +353,12 @@
   }
 
   .terminal-tool-settings-v2.is-agent-scope {
-    padding: 20px 18px 22px;
+    padding: var(--card-padding);
   }
 
   .terminal-tool-settings-v2.is-agent-scope .tool-config-heading {
     margin-bottom: 16px;
     padding-bottom: 14px;
-  }
-
-  .form-actions .button {
-    width: 100%;
   }
 
   .terminal-inline-error {

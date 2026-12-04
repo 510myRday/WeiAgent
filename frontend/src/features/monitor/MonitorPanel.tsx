@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -32,6 +32,7 @@ import {
   getLlmLog,
   listLlmLogs,
 } from '../../api';
+import { useSessionState } from '../../hooks/useSessionState';
 import { useI18n } from '../../i18n';
 import { useClipboard } from '../../hooks';
 import {
@@ -40,6 +41,7 @@ import {
   IconButton,
   ListItem,
   PaneHeader,
+  Tabs,
   useFeedback,
 } from '../../components/ui';
 import { PanelShell } from '../../components/layout';
@@ -61,6 +63,7 @@ import {
   SplitValue,
   StatusBadge,
   calculateCostUsd,
+  hasCostEstimate,
   isFailedRequest,
   resolveAgent,
   resolveAgentName,
@@ -210,6 +213,13 @@ export function MonitorPanel({
   const { toast } = useFeedback();
   const { copied, copy } = useClipboard(2000);
 
+  const requestControllerRef = useRef<AbortController | null>(null);
+  const detailControllerRef = useRef<AbortController | null>(null);
+  const requestRef = useRef(0);
+  const detailRequestRef = useRef(0);
+  const costCache = useRef(new Map<string, { at: number; rows: Promise<LlmLogEntry[]>; controller: AbortController }>());
+  const [loadError, setLoadError] = useState('');
+  const [costCoverage, setCostCoverage] = useState({ sampled: 0, unknown: 0 });
   const [logs, setLogs] = useState<LlmLogEntry[]>([]);
   const [agentStats, setAgentStats] = useState<LlmLogAgentStat[]>([]);
   const [modelStats, setModelStats] = useState<LlmLogModelStat[]>([]);
@@ -217,13 +227,13 @@ export function MonitorPanel({
   const [summary, setSummary] = useState<LlmLogSummary>(EMPTY_SUMMARY);
   const [statusSummary, setStatusSummary] = useState<LlmLogSummary>(EMPTY_SUMMARY);
   const [kindSummary, setKindSummary] = useState(EMPTY_KIND_SUMMARY);
-  const [scope, setScope] = useState<Scope>({ kind: 'overview' });
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [kindFilter, setKindFilter] = useState<RequestKindFilter>('all');
-  const [dateRange, setDateRange] = useState<DateRangeKey>('today');
+  const [scope, setScope] = useSessionState<Scope>('monitor-scope', { kind: 'overview' });
+  const [statusFilter, setStatusFilter] = useSessionState<StatusFilter>('monitor-status', 'all');
+  const [kindFilter, setKindFilter] = useSessionState<RequestKindFilter>('monitor-kind', 'all');
+  const [dateRange, setDateRange] = useSessionState<DateRangeKey>('monitor-range', 'today');
   const [isLoading, setIsLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSize>(10);
+  const [page, setPage] = useSessionState('monitor-page', 1);
+  const [pageSize, setPageSize] = useSessionState<PageSize>('monitor-page-size', 10);
   const [selectedLog, setSelectedLog] = useState<LlmLogDetail | null>(null);
   const [activeTab, setActiveTab] = useState<'request' | 'response'>('request');
   const [isDetailLoading, setIsDetailLoading] = useState(false);
@@ -243,6 +253,10 @@ export function MonitorPanel({
   }, [agents]);
 
   const loadData = useCallback(async () => {
+    const requestId = ++requestRef.current;
+    requestControllerRef.current?.abort();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     setIsLoading(true);
     try {
       const offset = (page - 1) * pageSize;
@@ -261,56 +275,73 @@ export function MonitorPanel({
         offset,
         limit: pageSize,
         ...filter,
-      });
+      }, controller.signal);
+      if (requestId !== requestRef.current) return;
+      const baseSummary = pageData.summary ?? EMPTY_SUMMARY;
+      const cacheKey = JSON.stringify(filter);
+      let cached = costCache.current.get(cacheKey);
+      if (!cached || Date.now() - cached.at > 15_000) {
+        cached?.controller.abort();
+        const costController = new AbortController();
+        const rows = pageData.total > pageData.items.length
+          ? listLlmLogs({ offset: 0, limit: Math.min(Math.max(pageData.total, 1), 1000), ...filter }, costController.signal).then((result) => result.items)
+          : Promise.resolve(pageData.items);
+        cached = { at: Date.now(), rows, controller: costController };
+        costCache.current.set(cacheKey, cached);
+        if (costCache.current.size > 4) {
+          const oldest = costCache.current.keys().next().value!;
+          costCache.current.get(oldest)?.controller.abort();
+          costCache.current.delete(oldest);
+        }
+        void rows.catch(() => { if (costCache.current.get(cacheKey) === cached) costCache.current.delete(cacheKey); });
+      }
+      const [costRows, unfilteredPage] = await Promise.all([
+        cached.rows,
+        statusFilter === 'all' ? Promise.resolve(pageData) : listLlmLogs({ offset: 0, limit: 1, ...filter, status: undefined }, controller.signal),
+      ]);
+      if (requestId !== requestRef.current) return;
+      let estimatedCost = 0;
+      let unknown = 0;
+      for (const log of costRows) {
+        if (isFailedRequest(log.raw_status, log.error)) continue;
+        if (hasCostEstimate(log, providers)) estimatedCost += calculateCostUsd(log, providers);
+        else unknown += 1;
+      }
       setLogs(pageData.items);
       setTotal(pageData.total);
       setAgentStats(pageData.agent_stats ?? []);
       setModelStats(pageData.model_stats ?? []);
       setKindSummary(pageData.kind_summary ?? EMPTY_KIND_SUMMARY);
-
-      // DB cost_usd is often 0 (API rarely returns usage.cost). Match table pricing:
-      // estimate from model unit prices for all successful rows in range.
-      const baseSummary = pageData.summary ?? EMPTY_SUMMARY;
-      const unfilteredPage = statusFilter === 'all'
-        ? pageData
-        : await listLlmLogs({ offset: 0, limit: 1, ...filter, status: undefined });
       setStatusSummary(unfilteredPage.summary ?? baseSummary);
-      let costRows = pageData.items;
-      if (pageData.total > pageData.items.length) {
-        const costPage = await listLlmLogs({
-          offset: 0,
-          limit: Math.min(Math.max(pageData.total, 1), 1000),
-          ...filter,
-        });
-        costRows = costPage.items;
-      }
-      const estimatedCost = costRows.reduce((sum, log) => {
-        if (isFailedRequest(log.raw_status, log.error)) return sum;
-        return sum + calculateCostUsd(log, providers);
-      }, 0);
       setSummary({ ...baseSummary, cost_usd: estimatedCost });
+      setCostCoverage({ sampled: costRows.length, unknown });
+      setLoadError('');
 
       const maxPage = Math.max(1, Math.ceil(pageData.total / pageSize) || 1);
       if (page > maxPage) setPage(maxPage);
     } catch (cause) {
-      toast.error(userErrorMessage(cause, {
-        summary: t('llmLogs.loadFailed'),
-        recovery: t('error.retryConnection'),
-      }));
+      if (requestId === requestRef.current) setLoadError(userErrorMessage(cause, { summary: t('llmLogs.loadFailed'), recovery: t('error.retryConnection') }));
     } finally {
-      setIsLoading(false);
+      if (requestId === requestRef.current) setIsLoading(false);
     }
-  }, [dateRange, kindFilter, page, pageSize, providers, scope, statusFilter, t, toast]);
+  }, [dateRange, kindFilter, page, pageSize, providers, scope, statusFilter, t, setPage]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
+  useEffect(() => () => { ++requestRef.current; ++detailRequestRef.current; requestControllerRef.current?.abort(); detailControllerRef.current?.abort(); costCache.current.forEach((cached) => cached.controller.abort()); costCache.current.clear(); }, []);
+
   const handleViewPayload = useCallback(async (logId: string, hasPayload: boolean) => {
     if (!hasPayload) return;
+    const requestId = ++detailRequestRef.current;
+    detailControllerRef.current?.abort();
+    const controller = new AbortController();
+    detailControllerRef.current = controller;
     setIsDetailLoading(true);
     try {
-      const detail = await getLlmLog(logId);
+      const detail = await getLlmLog(logId, controller.signal);
+      if (requestId !== detailRequestRef.current) return;
       if (!detail.raw_request && !detail.raw_response && !detail.error) {
         toast.error(t('llmLogs.payloadUnavailable'));
         return;
@@ -318,12 +349,13 @@ export function MonitorPanel({
       setSelectedLog(detail);
       setActiveTab('request');
     } catch (cause) {
+      if (requestId !== detailRequestRef.current) return;
       toast.error(userErrorMessage(cause, {
         summary: t('llmLogs.payloadLoadFailed'),
         recovery: t('error.retryConnection'),
       }));
     } finally {
-      setIsDetailLoading(false);
+      if (requestId === detailRequestRef.current) setIsDetailLoading(false);
     }
   }, [t, toast]);
 
@@ -668,7 +700,8 @@ export function MonitorPanel({
           )}
         />
 
-        <section className="monitor-dashboard form-card" aria-label={t('llmLogs.metrics')}>
+        {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => void loadData()}>{t('common.retry')}</Button></div> : null}
+        <section aria-busy={isLoading} className="monitor-dashboard form-card" aria-label={t('llmLogs.metrics')}>
           <div className="monitor-metric-grid">
             <article className="monitor-metric-card is-controls">
               <div className="monitor-metric-head">
@@ -717,7 +750,8 @@ export function MonitorPanel({
                   className="monitor-refresh-btn"
                   variant="secondary"
                   type="button"
-                  onClick={() => void loadData()}
+                  disabled={isLoading}
+                  onClick={() => { costCache.current.forEach((cached) => cached.controller.abort()); costCache.current.clear(); void loadData(); }}
                   icon={<RefreshCw size={14} />}
                 >
                   {t('llmLogs.refresh')}
@@ -761,10 +795,10 @@ export function MonitorPanel({
                 />
               </strong>
               <span className="monitor-metric-sub">
-                {t('llmLogs.metricCost')} {formatCostValue(summary.cost_usd, t)}
+                {t('ux.estimatedCost')} {costCoverage.unknown === costCoverage.sampled && costCoverage.unknown > 0 ? t('ux.priceUnknown') : formatCostValue(summary.cost_usd, t)}
               </span>
               <span className="monitor-metric-sub monitor-metric-rate">
-                {t('llmLogs.total', { count: summary.success_count })}
+                {t('ux.costCoverage', { count: costCoverage.sampled, total, unknown: costCoverage.unknown })}
               </span>
             </article>
 
@@ -886,7 +920,7 @@ export function MonitorPanel({
                   <th>{t('llmLogs.duration')}</th>
                   <th>{t('llmLogs.tokensIO')}</th>
                   <th>{t('llmLogs.cacheIO')}</th>
-                  <th>{t('llmLogs.cost')}</th>
+                  <th>{t('ux.estimatedCost')}</th>
                   <th>{t('llmLogs.logColumn')}</th>
                 </tr>
               </thead>
@@ -958,7 +992,7 @@ export function MonitorPanel({
                         {isFailedRequest(log.raw_status, log.error) ? (
                           <span className="monitor-empty-metric">{t('llmLogs.unknown')}</span>
                         ) : (
-                          <span className="monitor-cost-badge">{formatCostValue(cost, t)}</span>
+                          <span className="monitor-cost-badge">{hasCostEstimate(log, providers) ? formatCostValue(cost, t) : t('ux.priceUnknown')}</span>
                         )}
                       </td>
                       <td className="monitor-actions">
@@ -1054,7 +1088,7 @@ export function MonitorPanel({
           title={t('llmLogs.detailTitle')}
           description={`${resolveAgentName(selectedLog, agentById, agentByName, t)} · ${selectedLog.provider_name} · ${selectedLog.model_id} · ${selectedLog.id}`}
           closeLabel={t('llmLogs.close')}
-          onClose={() => setSelectedLog(null)}
+          onClose={() => { ++detailRequestRef.current; setSelectedLog(null); setIsDetailLoading(false); }}
           size="xl"
           className="llm-logs-modal monitor-detail-modal"
           bodyClassName="llm-logs-modal-body monitor-detail-modal-body"
@@ -1110,10 +1144,10 @@ export function MonitorPanel({
                 </span>
               </div>
               <div className="monitor-detail-metric is-accent">
-                <span className="monitor-detail-metric-label">{t('llmLogs.cost')}</span>
+                <span className="monitor-detail-metric-label">{t('ux.estimatedCost')}</span>
                 <span className="monitor-detail-metric-value">
                   <span className="monitor-cost-badge">
-                    {formatCostValue(calculateCostUsd(selectedLog, providers), t)}
+                    {hasCostEstimate(selectedLog, providers) ? formatCostValue(calculateCostUsd(selectedLog, providers), t) : t('ux.priceUnknown')}
                   </span>
                 </span>
               </div>
@@ -1127,22 +1161,11 @@ export function MonitorPanel({
             ) : null}
 
             <div className="monitor-detail-panel">
-              <div className="llm-logs-tabs monitor-detail-tabs">
-                <button
-                  className={`tab-btn ${activeTab === 'request' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('request')}
-                  type="button"
-                >
-                  {t('llmLogs.request')}
-                </button>
-                <button
-                  className={`tab-btn ${activeTab === 'response' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('response')}
-                  type="button"
-                >
-                  {t('llmLogs.response')}
-                </button>
-                <div className="tab-spacer" />
+              <div className="monitor-detail-toolbar">
+                <Tabs idPrefix="monitor-detail" label={t('llmLogs.detailNavigation')} value={activeTab} onChange={setActiveTab} items={[
+                  { key: 'request', label: t('llmLogs.request'), panelId: 'monitor-detail-content' },
+                  { key: 'response', label: t('llmLogs.response'), panelId: 'monitor-detail-content' },
+                ]} />
                 <div className="monitor-detail-navigation" role="group" aria-label={t('llmLogs.detailNavigation')}>
                   <IconButton
                     variant="ghost"
@@ -1167,7 +1190,7 @@ export function MonitorPanel({
                 </div>
               </div>
 
-              <div className="monitor-detail-content">
+              <div className="monitor-detail-content" id="monitor-detail-content" role="tabpanel" aria-labelledby={`monitor-detail-tab-${activeTab}`}>
                 <IconButton
                   variant="ghost"
                   type="button"

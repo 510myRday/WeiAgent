@@ -1,8 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { expect, test } from 'vitest';
 
 import { runA11yCheck } from '../../test/a11y';
 import { Dialog } from './Dialog';
+import { FeedbackProvider, useFeedback } from './FeedbackProvider';
+import { I18nProvider } from '../../i18n';
 import { SearchInput } from './SearchInput';
 
 test('SearchInput has an accessible name', async () => {
@@ -29,4 +32,20 @@ test('Dialog isolates the background and restores it after closing', async () =>
 
   unmount();
   expect(container).not.toHaveAttribute('inert');
+});
+
+test('closing an editor through a nested confirmation always releases the background', async () => {
+  localStorage.setItem('weiagent-locale', 'en');
+  function Editor() {
+    const [open, setOpen] = useState(true);
+    const { confirm } = useFeedback();
+    return <><button type="button">Background action</button><Dialog open={open} title="Editor" closeLabel="Close editor" onClose={() => { void confirm({ message: 'Discard?' }).then((accepted) => { if (accepted) setOpen(false); }); }}><input aria-label="Edit name" /></Dialog></>;
+  }
+  const { container } = render(<I18nProvider><FeedbackProvider><Editor /></FeedbackProvider></I18nProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Close editor' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Editor' })).not.toBeInTheDocument());
+  expect(container).not.toHaveAttribute('inert');
+  expect(container).not.toHaveAttribute('aria-hidden');
+  expect(document.body.style.overflow).not.toBe('hidden');
 });

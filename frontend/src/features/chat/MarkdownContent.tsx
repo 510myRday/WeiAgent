@@ -1,9 +1,9 @@
-import { memo, useMemo } from 'react';
+import { lazy, memo, Suspense, useMemo } from 'react';
 import {
   normalizeLooseStrongMarkdown,
   normalizeMathMarkdown,
 } from './markdownFormatting';
-import MarkdownRenderer from './MarkdownRenderer';
+const MarkdownRenderer = lazy(() => import('./MarkdownRenderer'));
 
 type MarkdownContentProps = {
   content: string;
@@ -14,5 +14,5 @@ export const MarkdownContent = memo(function MarkdownContent({ content }: Markdo
     () => normalizeMathMarkdown(normalizeLooseStrongMarkdown(content)),
     [content],
   );
-  return <MarkdownRenderer content={normalized} />;
+  return <Suspense fallback={<span className="markdown-loading-content">{content}</span>}><MarkdownRenderer content={normalized} /></Suspense>;
 });

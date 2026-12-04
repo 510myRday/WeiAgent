@@ -1,3 +1,4 @@
+import { WorkspaceReturn } from '../../components/layout/WorkspaceNavigation';
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -26,6 +27,7 @@ import { listGroups, listConversations, deleteGroup, readActiveConversationRun, 
 import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } from './GroupChat';
 import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, AGENT_TOOLS_CONFIG_CHANGED_EVENT, approveToolCall, compressConversationContext, readAgentMcpConfig, readAgentSkillsConfig, readAgentToolsConfig, readTaskPlans, updateAgentToolsConfig } from '../../api';
 import type { McpServer, SkillSettings, TaskPlan, AgentToolsSettings } from '../../toolTypes';
+import { pollWhileVisible, usePolling } from '../../hooks/usePolling';
 import { useI18n } from '../../i18n';
 import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
@@ -69,6 +71,7 @@ interface ChatPanelProps {
   onOpenMain: () => void;
   onBackToList: () => void;
   onCreateAgent: () => void;
+  onOpenProviderSettings?: () => void;
   settings: AppSettings;
   openConversationId?: string;
   onConversationOpened?: () => void;
@@ -148,6 +151,7 @@ export function ChatPanel({
   onOpenMain,
   onBackToList,
   onCreateAgent,
+  onOpenProviderSettings,
   settings,
   openConversationId,
   onConversationOpened,
@@ -159,6 +163,10 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const { t, locale } = useI18n();
   const { confirm, toast } = useFeedback();
+  const [groupsError, setGroupsError] = useState('');
+  const [groupsReload, setGroupsReload] = useState(0);
+  const [agentFilter, setAgentFilter] = useState('');
+  const [groupsLoading, setGroupsLoading] = useState(true);
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState(readPersistedActiveGroupId);
   const [groupEditorOpen, setGroupEditorOpen] = useState(false);
@@ -174,6 +182,7 @@ export function ChatPanel({
   const activeGroup = isGroupMode ? groups.find((group) => group.id === activeGroupId) : undefined;
   const coordinator = agents.find((agent) => agent.id === activeGroup?.coordinator_agent_id);
   const activeScopeId = isGroupMode ? activeGroup ? `group:${activeGroup.id}` : '' : activeAgentId;
+  const hasActiveGroup = Boolean(activeGroup);
   const toolsAgentId = isGroupMode ? coordinator?.id ?? '' : activeAgentId;
   useEffect(() => {
     if (isGroupMode) writePersistedActiveGroupId(activeGroupId);
@@ -183,13 +192,20 @@ export function ChatPanel({
       setActiveGroupId('');
     }
   }, [activeGroupId, groups, isGroupMode]);
-  useEffect(() => {
-    let disposed = false;
-    const refresh = () => listGroups().then((next) => { if (!disposed) setGroups((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next); });
-    void refresh().catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('error.unknown')));
-    const timer = window.setInterval(() => { void refresh().catch(() => undefined); }, 3000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, [t, toast]);
+  const groupsAliveRef = useRef(true);
+  useEffect(() => { groupsAliveRef.current = true; return () => { groupsAliveRef.current = false; }; }, []);
+  const refreshGroups = useCallback(async () => {
+    try {
+      const next = await listGroups();
+      if (!groupsAliveRef.current) return;
+      setGroups((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+      setGroupsError('');
+    } catch (cause) {
+      if (groupsAliveRef.current) setGroupsError(userErrorMessage(cause, { summary: t('group.loadFailed') }));
+    } finally { if (groupsAliveRef.current) setGroupsLoading(false); }
+  }, [t]);
+  useEffect(() => { void refreshGroups(); }, [refreshGroups, groupsReload]);
+  usePolling(refreshGroups, 3000, isVisible, false);
   const {
     conversations,
     conversationsScopeId,
@@ -480,7 +496,7 @@ export function ChatPanel({
     if (!silent) setIsTaskPlanLoading(true);
     try {
       const plans = await readTaskPlans(activeConversationId);
-      if (requestId === taskPlanRequestRef.current) setTaskPlans(plans);
+      if (requestId === taskPlanRequestRef.current) setTaskPlans((current) => JSON.stringify(current) === JSON.stringify(plans) ? current : plans);
     } catch (error) {
       if (!silent && requestId === taskPlanRequestRef.current) {
         toast.error(userErrorMessage(error, {
@@ -542,7 +558,7 @@ export function ChatPanel({
       if (tools.status === 'fulfilled') {
         const settings = tools.value;
         if (
-          !activeGroup &&
+          !hasActiveGroup &&
           settings.overrides.terminal.permission_mode !== undefined
           && settings.overrides.terminal.enabled === undefined
         ) {
@@ -579,7 +595,7 @@ export function ChatPanel({
       window.removeEventListener(AGENT_SKILLS_CONFIG_CHANGED_EVENT, handleSkillsConfigChanged);
       window.removeEventListener(AGENT_TOOLS_CONFIG_CHANGED_EVENT, handleToolsConfigChanged);
     };
-  }, [toolsAgentId, activeGroup, t, toast]);
+  }, [toolsAgentId, hasActiveGroup, t, toast]);
 
   const shortcutItems = useMemo<ComposerShortcutItem[]>(() => {
     const items: ComposerShortcutItem[] = [];
@@ -598,12 +614,7 @@ export function ChatPanel({
     return items;
   }, [agentSkills, agentTools, mcpServers, t]);
 
-  useEffect(() => {
-    if (!activeConversationId || !isTaskPlanningEnabled || !isPageVisible || !isSending) return;
-    const refresh = () => void refreshTaskPlan(true);
-    const timer = window.setInterval(refresh, 1200);
-    return () => window.clearInterval(timer);
-  }, [activeConversationId, isPageVisible, isSending, isTaskPlanningEnabled, refreshTaskPlan]);
+  usePolling(() => refreshTaskPlan(true), 1200, Boolean(activeConversationId && isTaskPlanningEnabled && isPageVisible && isSending && isVisible), false);
 
   useEffect(() => {
     if (!activeConversationId || messages.length === 0) return;
@@ -795,13 +806,12 @@ export function ChatPanel({
   useEffect(() => {
     if (!isVisible || !isPageVisible) return;
     const agentIds = [...agents.map((agent) => agent.id), ...groups.map((group) => `group:${group.id}`)];
-    void refreshUnreadState(agentIds);
-    if (activeScopeId) void refreshRunningConversations(activeScopeId);
-    const timer = window.setInterval(() => {
-      void refreshUnreadState(agentIds);
-      if (activeScopeId) void refreshRunningConversations(activeScopeId);
+    return pollWhileVisible(async () => {
+      await Promise.all([
+        refreshUnreadState(agentIds),
+        activeScopeId ? refreshRunningConversations(activeScopeId) : Promise.resolve(),
+      ]);
     }, 3000);
-    return () => window.clearInterval(timer);
   }, [activeScopeId, agents, groups, isPageVisible, isVisible, refreshRunningConversations, refreshUnreadState]);
 
   useEffect(() => {
@@ -859,7 +869,7 @@ export function ChatPanel({
   // once per group conversation. Polling below reconciles external turns and tasks.
   useEffect(() => {
     if (
-      !activeGroup
+      !hasActiveGroup
       || !activeConversationId
       || !conversationBelongsToActiveScope
       || !isVisible
@@ -880,7 +890,7 @@ export function ChatPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun, conversationActionError, toast]);
+  }, [hasActiveGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun, conversationActionError, toast]);
 
   useEffect(() => {
     if (!pendingChildConversationId || !conversations.some((c) => c.id === pendingChildConversationId)) return;
@@ -891,7 +901,7 @@ export function ChatPanel({
 
   useEffect(() => {
     if (
-      !activeGroup
+      !hasActiveGroup
       || !activeConversationId
       || !conversationBelongsToActiveScope
       || !isVisible
@@ -948,10 +958,9 @@ export function ChatPanel({
         if (!stopped) console.warn('Group status refresh failed', error);
       } finally { polling = false; }
     }
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 1000);
-    return () => { stopped = true; window.clearInterval(timer); };
-  }, [activeGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun]);
+    const stop = pollWhileVisible(refresh, 1000);
+    return () => { stopped = true; stop(); };
+  }, [hasActiveGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun]);
 
   async function handleCancelGroupTask(task: GroupDispatch) {
     try { await cancelGroupTask(task.conversation_id, task.id); setGroupTasks(await readGroupTasks(task.conversation_id)); }
@@ -1431,7 +1440,10 @@ export function ChatPanel({
               title={t(isGroupMode ? 'nav.groups' : 'nav.chat')}
               actions={isGroupMode ? <IconButton variant="ghost" label={t('group.create')} onClick={() => { setEditingGroup(undefined); setGroupEditorOpen(true); }}><Plus size={17} /></IconButton> : undefined}
             />
+<SearchInput value={agentFilter} onChange={setAgentFilter} placeholder={t(isGroupMode ? 'ux.searchGroups' : 'ux.searchAgents')} />
             <div className="list-stack">
+              {isGroupMode && groupsError ? <div className="page-recovery" role="alert"><span>{groupsError}</span><Button onClick={() => setGroupsReload((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
+              {isGroupMode && groupsLoading ? <p role="status">{t('sidebar.loading')}</p> : null}
               {!isGroupMode && agents.length === 0 ? (
                 <div className="list-empty-action">
                   <p className="muted centered">{t('agentConfig.noAgents')}</p>
@@ -1440,7 +1452,7 @@ export function ChatPanel({
                   </Button>
                 </div>
               ) : null}
-              {!isGroupMode ? sortedAgents.map((agent) => (
+              {!isGroupMode ? sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agent.description}`.toLocaleLowerCase().includes(agentFilter.trim().toLocaleLowerCase())).map((agent) => (
                 <AgentListItem
                   key={agent.id}
                   agent={agent}
@@ -1448,8 +1460,8 @@ export function ChatPanel({
                   onClick={() => handleAgentSelect(agent.id)}
                 />
               )) : null}
-              {isGroupMode && groups.length === 0 ? <div className="list-empty-action"><p className="muted centered">{t('group.empty')}</p><Button variant="secondary" icon={<Plus size={15} />} onClick={() => { setEditingGroup(undefined); setGroupEditorOpen(true); }}>{t('group.create')}</Button></div> : null}
-              {isGroupMode ? groups.map((group) => <ListItem key={group.id} title={<span className="agent-list-title"><span>{group.name}</span>{unreadConversationIdsByAgent[`group:${group.id}`]?.length ? <span className="unread-count-badge">{unreadConversationIdsByAgent[`group:${group.id}`].length}</span> : null}</span>} subtitle={group.active_task_count ? t('group.activeCount', { count: group.active_task_count }) : t('group.memberCount', { count: group.member_ids.length + 1 })} trailing={group.active_task_count ? <LoaderCircle size={15} className="is-spinning" /> : undefined} leading={<GroupAvatar group={group} agents={agents} count={group.member_ids.length + 1} />} onClick={() => setActiveGroupId(group.id)} />) : null}
+              {isGroupMode && groups.length === 0 && !groupsError && !groupsLoading ? <div className="list-empty-action"><p className="muted centered">{t('group.empty')}</p><Button variant="secondary" icon={<Plus size={15} />} onClick={() => { setEditingGroup(undefined); setGroupEditorOpen(true); }}>{t('group.create')}</Button></div> : null}
+              {isGroupMode ? groups.filter((group) => group.name.toLocaleLowerCase().includes(agentFilter.trim().toLocaleLowerCase())).map((group) => <ListItem key={group.id} title={<span className="agent-list-title"><span>{group.name}</span>{unreadConversationIdsByAgent[`group:${group.id}`]?.length ? <span className="unread-count-badge">{unreadConversationIdsByAgent[`group:${group.id}`].length}</span> : null}</span>} subtitle={group.active_task_count ? t('group.activeCount', { count: group.active_task_count }) : t('group.memberCount', { count: group.member_ids.length + 1 })} trailing={group.active_task_count ? <LoaderCircle size={15} className="is-spinning" /> : undefined} leading={<GroupAvatar group={group} agents={agents} count={group.member_ids.length + 1} />} onClick={() => setActiveGroupId(group.id)} />) : null}
             </div>
           </>
         ) : (
@@ -1521,6 +1533,7 @@ export function ChatPanel({
 
       <section hidden={!isVisible} className="main-pane chat-area" aria-label={t(isGroupMode ? 'group.chatLabel' : 'chat.ariaLabel')}>
         <header className="chat-main-header">
+          <WorkspaceReturn />
           <Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />} aria-label={t('common.back')} title={t('common.back')}>
             {t('common.back')}
           </Button>
@@ -1530,7 +1543,7 @@ export function ChatPanel({
               <div className="chat-main-title-row">
                 <strong>{activeGroup?.name ?? (activeAgent ? agentDisplayName(activeAgent, t) : t(isGroupMode ? 'group.noGroup' : 'chat.noAgent'))}</strong>
                 {activeGroup ? (
-                  <IconButton
+                  <IconButton size="sm"
                     className="chat-agent-settings-button"
                     variant="ghost"
                     type="button"
@@ -1543,7 +1556,7 @@ export function ChatPanel({
                     <Settings2 size={16} />
                   </IconButton>
                 ) : activeAgent ? (
-                  <IconButton
+                  <IconButton size="sm"
                     className="chat-agent-settings-button"
                     variant="ghost"
                     type="button"
@@ -1562,27 +1575,31 @@ export function ChatPanel({
           </div>
           {activeAgent ? (
             <div className="chat-header-controls">
-              <select
-                className="chat-model-select"
-                value={selectedModelValue}
-                aria-label={t('chat.selectModel')}
-                aria-busy={isModelSavePending || isSavingModel}
-                disabled={
-                  modelOptions.length === 0
-                  || isSavingModel
-                  || isSavingImageOptions
-                  || isSending
-                }
-                title={t('chat.selectModel')}
-                onChange={(event) => void handleModelChange(event.target.value)}
-              >
-                <option value="" disabled>{t('chat.selectModel')}</option>
-                {modelOptions.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
+              <div className="chat-model-control">
+                <select
+                  className="chat-model-select"
+                  value={selectedModelValue}
+                  aria-label={t('chat.selectModel')}
+                  aria-busy={isModelSavePending || isSavingModel}
+                  disabled={
+                    modelOptions.length === 0
+                    || isSavingModel
+                    || isSavingImageOptions
+                    || isSending
+                  }
+                  title={t('chat.selectModel')}
+                  onChange={(event) => void handleModelChange(event.target.value)}
+                >
+                  <option value="" disabled>{t('chat.selectModel')}</option>
+                  {modelOptions.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+                {isModelSavePending || isSavingModel ? <span role="status">{t('common.saving')}</span> : null}
+              </div>
             </div>
           ) : null}
+          {isComposerDisabled && activeAgent && visibleMessages.length > 0 ? <div className="configuration-required" role="status"><p>{t(!hasProvider ? 'ux.configureProviderFirst' : 'ux.chooseModelFirst')}</p><Button onClick={!hasProvider ? onOpenProviderSettings : () => { if (modelTargetAgent) onOpenAgentSettings(modelTargetAgent.id); }}>{t(!hasProvider ? 'agentConfig.configureProvider' : 'chat.configureAgent')}</Button></div> : null}
         </header>
         <HtmlPreviewProvider>
           <MessageList
@@ -1591,13 +1608,14 @@ export function ChatPanel({
             messages={visibleMessages}
             activeAgent={activeAgent}
             agents={agents}
-            emptyTitle={isGroupMode && !activeGroup ? t('group.noGroup') : undefined}
-            emptyDescription={isGroupMode && !activeGroup ? (
+            emptyTitle={isComposerDisabled && activeAgent ? t(!hasProvider ? 'agentConfig.configureProvider' : 'chat.selectModel') : isGroupMode && !activeGroup ? t('group.noGroup') : undefined}
+            emptyDescription={isComposerDisabled && activeAgent ? t(!hasProvider ? 'ux.configureProviderFirst' : 'ux.chooseModelFirst') : isGroupMode && !activeGroup ? (
               <span className="empty-state-no-agent-hint">
                 <ArrowLeft size={18} aria-hidden="true" />
                 <span>{t('group.noGroupHint')}</span>
               </span>
             ) : undefined}
+            emptyAction={isComposerDisabled ? <Button variant="primary" onClick={!activeAgent ? (isGroupMode ? () => { setEditingGroup(undefined); setGroupEditorOpen(true); } : onCreateAgent) : !hasProvider ? onOpenProviderSettings : () => { if (modelTargetAgent) onOpenAgentSettings(modelTargetAgent.id); }}>{t(!activeAgent ? (isGroupMode ? 'group.create' : 'agentConfig.create') : !hasProvider ? 'agentConfig.configureProvider' : 'chat.configureAgent')}</Button> : undefined}
             emptyIcon={isGroupMode && !activeGroup ? <Users size={34} /> : undefined}
             groupTasks={activeGroup ? groupTasks : undefined}
             onInspectGroupTask={setInspectedTask}
@@ -1638,7 +1656,7 @@ export function ChatPanel({
           />
         ) : null}
 
-        <div className={`chat-composer-stack${showTaskPlanPanel ? ' has-task-plan' : ''}`}>
+        <div hidden={!activeAgent} className={`chat-composer-stack${showTaskPlanPanel ? ' has-task-plan' : ''}`}>
           {activeGroup ? <GroupCollaborationPanel tasks={groupTasks} agents={agents} onInspect={setInspectedTask} onCancel={(task) => void handleCancelGroupTask(task)} onStop={() => void handleStopGroup()} /> : null}
           {showTaskPlanPanel ? (
             <TaskPlanPanel
@@ -1695,7 +1713,7 @@ export function ChatPanel({
           />
         </div>
       </section>
-      <GroupEditor open={isGroupMode && groupEditorOpen} group={editingGroup} agents={agents} onClose={() => setGroupEditorOpen(false)} onSaved={(group) => { setGroups((current) => [group, ...current.filter((item) => item.id !== group.id)]); setActiveGroupId(group.id); }} onDelete={editingGroup ? () => void handleDeleteGroup() : undefined} />
+      <GroupEditor onCreateAgent={onCreateAgent} open={isGroupMode && groupEditorOpen} group={editingGroup} agents={agents} onClose={() => setGroupEditorOpen(false)} onSaved={(group) => { setGroups((current) => [group, ...current.filter((item) => item.id !== group.id)]); setActiveGroupId(group.id); }} onDelete={editingGroup ? () => void handleDeleteGroup() : undefined} />
       <GroupTaskDialog
         open={isGroupMode}
         task={inspectedTask}

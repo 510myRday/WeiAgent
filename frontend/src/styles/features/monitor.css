@@ -67,7 +67,6 @@
 .monitor-model-scope-card:focus-visible {
   border-color: var(--color-primary-border);
   background: var(--surface-active);
-  outline: none;
 }
 
 .monitor-model-scope-card.is-active {
@@ -219,19 +218,15 @@
   font-weight: var(--font-weight-emphasis);
 }
 
-/* Tighten vertical chrome vs default config-main (tools/settings feel denser). */
+/* Dashboard content scrolls internally; its header uses shared page geometry. */
 .monitor-main {
+  --page-flow-gap: var(--space-3);
+
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--page-flow-gap);
   min-height: 0;
-  padding-top: clamp(20px, 2.4vw, 36px);
-  padding-bottom: clamp(8px, 1vw, 14px);
-}
 
-.monitor-main .config-page-header {
-  margin-bottom: 8px;
-  padding-bottom: 12px;
 }
 
 .monitor-header-hint {
@@ -378,8 +373,6 @@
 
 .monitor-refresh-btn {
   flex: 0 0 auto;
-  min-height: 34px;
-  padding-inline: 10px;
 }
 
 .monitor-metric-grid {
@@ -873,7 +866,6 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  outline: none;
   cursor: pointer;
   padding: 0 16px 0 0;
   min-height: auto;
@@ -898,7 +890,6 @@
 .monitor-page-size:focus-within,
 .monitor-page-size select:focus,
 .monitor-page-size select:focus-visible {
-  outline: none;
   box-shadow: none;
   border-color: var(--border-subtle);
 }
@@ -1118,32 +1109,6 @@
   background: var(--surface-pane);
 }
 
-.monitor-detail-tabs {
-  flex: 0 0 auto;
-  padding: 10px 14px;
-  background: var(--surface-pane);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.monitor-detail-tabs .tab-btn {
-  border-radius: 999px;
-  border-color: transparent;
-  background: transparent;
-  color: var(--color-text-soft);
-  font-weight: var(--font-weight-emphasis);
-}
-
-.monitor-detail-tabs .tab-btn:hover {
-  background: var(--surface-hover);
-  color: var(--color-text);
-}
-
-.monitor-detail-tabs .tab-btn.active {
-  background: var(--color-primary-soft);
-  color: var(--color-primary-deep);
-  border-color: var(--color-primary-border);
-}
-
 .monitor-detail-navigation {
   display: inline-flex;
   align-items: center;
@@ -1152,8 +1117,6 @@
 
 .monitor-detail-nav-button,
 .monitor-detail-copy-button {
-  width: 32px;
-  height: 32px;
   border: 1px solid var(--border-subtle);
   border-radius: 50%;
   background: var(--surface-pane);
@@ -1246,4 +1209,14 @@
 .monitor-empty-metric {
   color: var(--color-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.monitor-detail-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
 }

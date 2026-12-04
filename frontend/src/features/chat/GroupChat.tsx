@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useState } from 'react';
+import { type ReactNode, useEffect, useId, useState, useRef } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Eye, FileInput, FileOutput, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareText, Square, Users, Wrench, X } from 'lucide-react';
 import type { Agent, ChatGroup, GroupDispatch, ImageAttachment, ToolCallState } from '../../types';
 import { AvatarBadge } from '../../components/AvatarPicker';
@@ -8,11 +8,15 @@ import { saveGroup, readConversationMessages } from '../../api';
 import { listTools, toUiMessageItems } from '../../hooks/conversationMessages';
 import { ToolCallCard } from '../../components/ToolCallCard';
 import { AttachmentImage } from './AttachmentImage';
+import { useSessionState } from '../../hooks/useSessionState';
+import { useNow } from '../../hooks/useNow';
+import { pollWhileVisible } from '../../hooks/usePolling';
+import { useViewActive } from '../../hooks/useViewActivity';
 import { useI18n } from '../../i18n';
 
-export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete }: {
+export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, onCreateAgent }: {
   open: boolean; group?: ChatGroup; agents: Agent[]; onClose: () => void;
-  onSaved: (group: ChatGroup) => void; onDelete?: () => void;
+  onSaved: (group: ChatGroup) => void; onDelete?: () => void; onCreateAgent?: () => void;
 }) {
   const { t } = useI18n();
   const { toast } = useFeedback();
@@ -20,16 +24,27 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete }:
   const [name, setName] = useState('');
   const [members, setMembers] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [drafts, setDrafts] = useSessionState<Record<string, { name: string; members: string[] }>>('group-drafts', {});
+  const loadedKeyRef = useRef('');
   const coordinator = agents.find((a) => a.is_builtin);
-  useEffect(() => { if (open) { setName(group?.name ?? ''); setMembers(group?.member_ids.filter((id) => agents.some((agent) => agent.id === id)) ?? []); } }, [open, group, agents]);
+  const groupKey = group?.id ?? 'new';
+  useEffect(() => {
+    if (!open || loadedKeyRef.current === groupKey) return;
+    loadedKeyRef.current = groupKey;
+    setName(drafts[groupKey]?.name ?? group?.name ?? '');
+    setMembers(drafts[groupKey]?.members ?? group?.member_ids ?? []);
+  }, [open, groupKey, group, drafts]);
+  useEffect(() => {
+    if (open && loadedKeyRef.current === groupKey) setDrafts((current) => ({ ...current, [groupKey]: { name, members } }));
+  }, [open, groupKey, name, members, setDrafts]);
   async function submit() {
     setBusy(true);
-    try { onSaved(await saveGroup({ name: name.trim(), member_ids: members }, group?.id)); onClose(); }
+    try { onSaved(await saveGroup({ name: name.trim(), member_ids: members }, group?.id)); setDrafts((current) => { const next = { ...current }; delete next[groupKey]; return next; }); loadedKeyRef.current = ''; onClose(); }
     catch (error) { toast.error(error instanceof Error ? error.message : t('error.unknown')); }
     finally { setBusy(false); }
   }
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} title={t(group ? 'group.settings' : 'group.create')} description={t('group.createHint')} icon={<Users size={22} />} closeLabel={t('common.close')}
+    <Dialog open={open} busy={busy} closeOnBackdrop={false} onClose={busy ? undefined : onClose} title={t(group ? 'group.settings' : 'group.create')} description={t('group.createHint')} icon={<Users size={22} />} closeLabel={t('common.close')}
       footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</Button><Button variant="primary" onClick={() => void submit()} disabled={busy || !name.trim() || !members.length}>{t(busy ? 'common.saving' : group ? 'common.save' : 'group.create')}</Button></>}>
       <div className="group-editor">
         <FormField label={t('group.name')} htmlFor={nameInputId}><input id={nameInputId} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="off" /></FormField>
@@ -42,7 +57,7 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete }:
             <input type="checkbox" checked={members.includes(agent.id)} onChange={(e) => setMembers((current) => e.target.checked ? [...current, agent.id] : current.filter((id) => id !== agent.id))} />
           </label>
         ))}</div>
-        {agents.filter((a) => !a.is_builtin).length === 0 ? <p className="muted">{t('group.noMembers')}</p> : null}
+        {agents.filter((a) => !a.is_builtin).length === 0 ? <div className="inline-status"><p>{t('group.noMembers')}</p>{onCreateAgent ? <Button onClick={onCreateAgent}>{t('agentConfig.create')}</Button> : null}</div> : null}
         {onDelete ? <Button variant="danger" onClick={onDelete} disabled={busy}>{t('group.delete')}</Button> : null}
       </div>
     </Dialog>
@@ -87,8 +102,9 @@ export function GroupTaskCard({ task, agents, position, onInspect, onCancel }: {
   const { t } = useI18n();
   const agent = agents.find((a) => a.id === task.agent_id);
   const active = !['done', 'cancelled'].includes(task.status);
+  const now = useNow(active);
   const label = task.coordinator_error ? 'coordinator_failed' : task.status === 'done' ? task.outcome ?? 'completed' : task.status;
-  const seconds = Math.max(0, Math.floor(((active ? Date.now() : Date.parse(task.updated_at)) - Date.parse(task.created_at)) / 1000));
+  const seconds = Math.max(0, Math.floor(((active ? now : Date.parse(task.updated_at)) - Date.parse(task.created_at)) / 1000));
   return <div className={`group-task-card is-${task.status}`}>
     <div className="group-task-identity">
       {agent ? <AvatarBadge icon={agent.avatar_icon} color={agent.avatar_color} /> : <Users size={20} />}
@@ -120,18 +136,10 @@ export function GroupCollaborationPanel({ tasks, agents, onInspect, onCancel, on
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
   const active = tasks.filter((task) => !['done', 'cancelled'].includes(task.status));
-  // Keep elapsed labels moving without replacing the task objects on each poll.
-  // Replacing them here re-renders the whole list and can make attachment images
-  // reload, which reads as flicker even when the transcript is unchanged.
-  const [, setElapsedTick] = useState(0);
-  useEffect(() => {
-    if (!active.length) return;
-    const timer = window.setInterval(() => setElapsedTick((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [active.length]);
   // Completed tasks stay in the conversation timeline; this tray is only for live work.
   if (!active.length) return null;
   const queue = active.filter((task) => task.status === 'replied').sort((a, b) => Date.parse(a.reported_at ?? a.updated_at) - Date.parse(b.reported_at ?? b.updated_at));
+  const queuePosition = new Map(queue.map((task, index) => [task.id, index + 1]));
   return <section className="group-collaboration" aria-label={t('group.collaboration')}>
     <div className="group-collaboration-header">
       <button type="button" className="group-collaboration-toggle" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded}>
@@ -143,7 +151,7 @@ export function GroupCollaborationPanel({ tasks, agents, onInspect, onCancel, on
       <button type="button" className="group-collaboration-stop" onClick={onStop} title={t('group.stop')}><Square size={11} aria-hidden="true" />{t('group.stop')}</button>
     </div>
     {expanded ? <ul className="group-task-list">
-      {active.map((task) => <GroupTaskRow key={task.id} task={task} agents={agents} position={task.status === 'replied' ? queue.findIndex((q) => q.id === task.id) + 1 : undefined} onInspect={onInspect} onCancel={onCancel} />)}
+      {active.map((task) => <GroupTaskRow key={task.id} task={task} agents={agents} position={queuePosition.get(task.id)} onInspect={onInspect} onCancel={onCancel} />)}
     </ul> : null}
   </section>;
 }
@@ -155,7 +163,8 @@ function GroupTaskRow({ task, agents, position, onInspect, onCancel }: {
   const { t } = useI18n();
   const agent = agents.find((item) => item.id === task.agent_id);
   const label = task.coordinator_error ? 'coordinator_failed' : task.status;
-  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(task.created_at)) / 1000));
+  const now = useNow();
+  const seconds = Math.max(0, Math.floor((now - Date.parse(task.created_at)) / 1000));
   return <li className={`group-task-row is-${task.status}`}>
     {agent ? <AvatarBadge icon={agent.avatar_icon} color={agent.avatar_color} /> : <span className="group-task-row-fallback" aria-hidden="true"><Users size={14} /></span>}
     <div className="group-task-row-body">
@@ -185,8 +194,9 @@ export function GroupTaskDetail({ task, agents, onRetry }: {
   const childSnapshot = useGroupChildConversation(task);
   const agent = agents.find((item) => item.id === task.agent_id);
   const active = !['done', 'cancelled'].includes(task.status);
+  const now = useNow(active);
   const label = task.coordinator_error ? 'coordinator_failed' : task.status === 'done' ? task.outcome ?? 'completed' : task.status;
-  const seconds = Math.max(0, Math.floor(((active ? Date.now() : Date.parse(task.updated_at)) - Date.parse(task.created_at)) / 1000));
+  const seconds = Math.max(0, Math.floor(((active ? now : Date.parse(task.updated_at)) - Date.parse(task.created_at)) / 1000));
   const isFailed = Boolean(task.coordinator_error) || task.outcome === 'failed';
   const isWarning = task.outcome === 'blocked';
   const isFinished = task.status === 'done' && task.outcome === 'completed';
@@ -262,7 +272,7 @@ export function GroupTaskDetail({ task, agents, onRetry }: {
     {task.coordinator_error ? <div className="group-task-detail-alert" role="alert">
       <CircleAlert size={17} aria-hidden="true" />
       <div><strong>{t('group.status.coordinator_failed')}</strong><p>{task.coordinator_error}</p></div>
-      {onRetry ? <Button variant="secondary" onClick={() => onRetry(task)}>{t('group.retryCoordinator')}</Button> : null}
+      {onRetry ? <Button size="sm" variant="secondary" onClick={() => onRetry(task)}>{t('group.retryCoordinator')}</Button> : null}
     </div> : null}
   </div>;
 }
@@ -294,6 +304,7 @@ type GroupChildConversationSnapshot = {
 
 function useGroupChildConversation(task: GroupDispatch): GroupChildConversationSnapshot {
   const { t } = useI18n();
+  const viewActive = useViewActive();
   const [snapshot, setSnapshot] = useState<GroupChildConversationSnapshot>({
     tools: [],
     resultImages: [],
@@ -302,6 +313,7 @@ function useGroupChildConversation(task: GroupDispatch): GroupChildConversationS
   });
 
   useEffect(() => {
+    if (!viewActive) return;
     let disposed = false;
     let fetching = false;
     async function refresh() {
@@ -340,13 +352,13 @@ function useGroupChildConversation(task: GroupDispatch): GroupChildConversationS
         fetching = false;
       }
     }
-    void refresh();
-    const timer = ['queued', 'running'].includes(task.status) ? window.setInterval(() => void refresh(), 1000) : undefined;
+    const stop = ['queued', 'running'].includes(task.status) ? pollWhileVisible(refresh, 1000) : undefined;
+    if (!stop) void refresh();
     return () => {
       disposed = true;
-      if (timer) window.clearInterval(timer);
+      stop?.();
     };
-  }, [task.child_conversation_id, task.child_user_message_id, task.status, t]);
+  }, [task.child_conversation_id, task.child_user_message_id, task.status, t, viewActive]);
 
   return snapshot;
 }
@@ -425,7 +437,7 @@ export function GroupTaskDialog({ open, task, agents, onClose, onOpenHistory, on
     closeLabel={t('common.close')}
     className="group-task-dialog"
     bodyClassName="group-task-dialog-body"
-    headerActions={task ? <Button className="group-task-history-action" variant="secondary" icon={<ArrowUpRight size={14} aria-hidden="true" />} aria-label={t('group.openHistory')} title={t('group.openHistory')} onClick={() => onOpenHistory(task)}>{t('group.openHistory')}</Button> : undefined}
+    headerActions={task ? <Button size="sm" className="group-task-history-action" variant="secondary" icon={<ArrowUpRight size={14} aria-hidden="true" />} aria-label={t('group.openHistory')} title={t('group.openHistory')} onClick={() => onOpenHistory(task)}>{t('group.openHistory')}</Button> : undefined}
   >
     {task ? <GroupTaskDetail key={task.id} task={task} agents={agents} onRetry={onRetry} /> : null}
   </Dialog>;
@@ -462,8 +474,9 @@ export function GroupExecutionPreview({ task, tools: providedTools, error: provi
   const [loadedTools, setLoadedTools] = useState<ToolCallState[]>([]);
   const [loadedError, setLoadedError] = useState('');
   const shouldLoad = providedTools === undefined;
+  const viewActive = useViewActive();
   useEffect(() => {
-    if (!shouldLoad) return;
+    if (!shouldLoad || !viewActive) return;
     let disposed = false;
     let fetching = false;
     async function refresh() {
@@ -479,10 +492,10 @@ export function GroupExecutionPreview({ task, tools: providedTools, error: provi
       } catch (cause) { if (!disposed) setLoadedError(cause instanceof Error ? cause.message : t('error.unknown')); }
       finally { fetching = false; }
     }
-    void refresh();
-    const timer = ['queued', 'running'].includes(task.status) ? window.setInterval(() => void refresh(), 1000) : undefined;
-    return () => { disposed = true; if (timer) window.clearInterval(timer); };
-  }, [shouldLoad, task.child_conversation_id, task.status, t]);
+    const stop = ['queued', 'running'].includes(task.status) ? pollWhileVisible(refresh, 1000) : undefined;
+    if (!stop) void refresh();
+    return () => { disposed = true; stop?.(); };
+  }, [shouldLoad, task.child_conversation_id, task.status, t, viewActive]);
   const tools = providedTools ?? loadedTools;
   const error = providedError ?? loadedError;
   const content = <>

@@ -240,7 +240,7 @@ export function deleteConversation(conversationId: string): Promise<void> {
 }
 
 
-export function listLlmLogs(params: ListLlmLogsParams = {}): Promise<LlmLogListPage> {
+export function listLlmLogs(params: ListLlmLogsParams = {}, signal?: AbortSignal): Promise<LlmLogListPage> {
   const search = new URLSearchParams();
   if (params.offset != null) search.set('offset', String(params.offset));
   if (params.limit != null) search.set('limit', String(params.limit));
@@ -254,11 +254,11 @@ export function listLlmLogs(params: ListLlmLogsParams = {}): Promise<LlmLogListP
   if (params.status) search.set('status', params.status);
   if (params.isCompaction != null) search.set('is_compaction', String(params.isCompaction));
   const query = search.toString();
-  return request<LlmLogListPage>(query ? `/api/llm-logs?${query}` : '/api/llm-logs');
+  return request<LlmLogListPage>(query ? `/api/llm-logs?${query}` : '/api/llm-logs', { signal });
 }
 
-export function getLlmLog(logId: string): Promise<LlmLogDetail> {
-  return request<LlmLogDetail>(`/api/llm-logs/${logId}`);
+export function getLlmLog(logId: string, signal?: AbortSignal): Promise<LlmLogDetail> {
+  return request<LlmLogDetail>(`/api/llm-logs/${logId}`, { signal });
 }
 
 export {

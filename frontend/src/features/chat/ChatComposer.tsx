@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useId,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
@@ -26,6 +27,7 @@ import {
   Square,
   Wrench,
   X,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 import type {
@@ -40,9 +42,11 @@ import type {
 import { AvatarBadge } from '../../components/AvatarPicker';
 import { agentDisplayName } from '../../components/AgentListItem';
 import { ImageSizeControl } from '../../components/ImageSizeControl';
-import { Button, Dialog, useDismissiblePopover } from '../../components/ui';
+import { Button, Dialog, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import { readChatDraft, writeChatDraft } from './chatDrafts';
+import { Menu } from '../../components/ui/Menu';
+import { readComposerDraft, writeComposerDraft, type ComposerDraft } from './composerDrafts';
 import {
   MAX_IMAGE_COUNT,
   createAttachmentId,
@@ -166,14 +170,19 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   isCompressing = false,
 }: ChatComposerProps, ref) {
   const { t, locale } = useI18n();
+  const { toast } = useFeedback();
   const [draft, setDraft] = useState('');
   const [mentionAgentIds, setMentionAgentIds] = useState<string[]>([]);
-  useEffect(() => { setMentionAgentIds([]); }, [draftKey]);
   const mentionedAgents = (mentionMembers ?? []).filter((agent) => mentionAgentIds.includes(agent.id));
   const availableMembers = (mentionMembers ?? []).filter((agent) => !mentionAgentIds.includes(agent.id));
-  const showMentions = Boolean(mentionMembers && availableMembers.length > 0 && /^@[^\n]*$/.test(draft));
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionsDismissed, setMentionsDismissed] = useState(false);
+  const mentionListId = useId();
+  const responseControlsId = useId();
+  const showMentions = Boolean(!mentionsDismissed && mentionMembers && availableMembers.length > 0 && /^@[^\n]*$/.test(draft));
   const filteredMembers = availableMembers.filter((agent) => agentDisplayName(agent, t).toLowerCase().includes(draft.slice(1).toLowerCase()));
   const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [responseSettingsOpen, setResponseSettingsOpen] = useState(false);
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [shortcutActions, setShortcutActions] = useState<ChatShortcutAction[]>([]);
@@ -198,6 +207,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     handleDragLeave,
     handleDrop,
   } = useImageAttachments({
+    scopeKey: draftKey,
     supportsImages: supportsImages || (supportsImageGeneration && generationMode === 'image'),
     // Images are still useful while a run is active: they travel with queued or
     // guidance messages instead of starting a new turn immediately.
@@ -205,6 +215,18 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     onUnsupportedImage,
   });
   const canAttachImages = supportsImages || (supportsImageGeneration && generationMode === 'image');
+  const hydratedKeyRef = useRef('');
+  const latestRef = useRef({ text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, generationMode, planMode } as ComposerDraft });
+  latestRef.current = { text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, generationMode, planMode } };
+  const callbacksRef = useRef({ onGenerationModeChange, onPlanModeChange, toast, t });
+  callbacksRef.current = { onGenerationModeChange, onPlanModeChange, toast, t };
+
+  function saveMetadata(key: string, value: ComposerDraft) {
+    const hasDraft = value.attachments.length || value.mentions.length || value.shortcuts.length || value.planMode || value.generationMode === 'image';
+    void writeComposerDraft(key, hasDraft ? value : null).catch(() => {
+      callbacksRef.current.toast.error(callbacksRef.current.t('ux.draftStorageFailed'), { duration: 0 });
+    });
+  }
 
   useImperativeHandle(ref, () => ({
     addImageAttachment(attachment) {
@@ -244,19 +266,42 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     },
   }), [canAttachImages, draftKey, onGenerationModeChange, onPlanModeChange, onUnsupportedImage, setAttachments, t]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let disposed = false;
+    hydratedKeyRef.current = '';
     setDraft(readChatDraft(draftKey));
     setShortcutActions([]);
+    setMentionAgentIds([]);
     setAttachments([]);
     resetDragState();
     setThinkingOpen(false);
+    setPermissionOpen(false);
+    setShortcutOpen(false);
+    setPreviewAttachment(null);
+    void readComposerDraft(draftKey).then((stored) => {
+      if (disposed) return;
+      hydratedKeyRef.current = draftKey;
+      if (!stored) return;
+      setAttachments(stored.attachments);
+      setMentionAgentIds(stored.mentions);
+      setShortcutActions(stored.shortcuts);
+      callbacksRef.current.onGenerationModeChange(stored.generationMode);
+      callbacksRef.current.onPlanModeChange?.(stored.planMode);
+    }).catch(() => {
+      if (!disposed) hydratedKeyRef.current = draftKey;
+    });
+    return () => {
+      disposed = true;
+      if (hydratedKeyRef.current !== draftKey) return;
+      writeChatDraft(draftKey, latestRef.current.text);
+      saveMetadata(draftKey, latestRef.current.meta);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);
 
   useEffect(() => {
-    if (!supportsImages && !(supportsImageGeneration && generationMode === 'image')) setAttachments([]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [generationMode, supportsImageGeneration, supportsImages]);
+    if (hydratedKeyRef.current === draftKey) saveMetadata(draftKey, latestRef.current.meta);
+  }, [attachments, mentionAgentIds, shortcutActions, generationMode, planMode, draftKey]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => writeChatDraft(draftKey, draft), 200);
@@ -279,6 +324,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     if (isModelSavePending || isSavingModel) return;
     const content = draft.trim();
     if ((!content && attachments.length === 0) || disabled) return;
+    if (attachments.length && !canAttachImages) { onUnsupportedImage(); return; }
     const prefix = shortcutActions.map((action) => {
       if (action.kind === 'skill') return t('chat.shortcutPreferSkill', { name: action.name });
       if (action.kind === 'mcp') return t('chat.shortcutPreferMcp', { name: action.name });
@@ -290,6 +336,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     setMentionAgentIds([]);
     setShortcutActions([]);
     setAttachments([]);
+    latestRef.current = { text: '', meta: { attachments: [], mentions: [], shortcuts: [], generationMode, planMode } };
+    void writeComposerDraft(draftKey, null);
     writeChatDraft(draftKey, '');
     if (mode === 'steer') {
       if (content || submittedAttachments.length > 0) {
@@ -336,8 +384,15 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (showMentions && ['ArrowDown', 'ArrowUp', 'Escape'].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === 'Escape') setMentionsDismissed(true);
+      else setMentionIndex((index) => (index + (event.key === 'ArrowDown' ? 1 : -1) + filteredMembers.length) % Math.max(1, filteredMembers.length));
+      return;
+    }
     if (showMentions && event.key === 'Enter' && !event.shiftKey && filteredMembers.length) {
-      event.preventDefault(); addMention(filteredMembers[0]); return;
+      event.preventDefault(); addMention(filteredMembers[Math.min(mentionIndex, filteredMembers.length - 1)]); return;
     }
     if (mentionAgentIds.length > 0 && !draft && event.key === 'Backspace') {
       setMentionAgentIds((current) => current.slice(0, -1));
@@ -354,7 +409,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     formRef.current?.requestSubmit();
   }
 
-  const canSend = Boolean(draft.trim() || attachments.length > 0);
+  const canSend = Boolean(draft.trim() || attachments.length > 0) && (!attachments.length || canAttachImages);
   return (
     <form className="composer" ref={formRef} onSubmit={handleSubmit}>
       <div
@@ -366,6 +421,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
       >
         {attachments.length > 0 ? (
           <div className="composer-image-strip">
+            {!canAttachImages ? <p role="alert">{t('ux.attachmentModelMismatch')}</p> : null}
             {attachments.map((attachment) => (
               <div
                 className={`composer-image-preview${attachment.is_mask ? ' is-mask' : ''}`}
@@ -454,11 +510,15 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
             </div>
           ) : null}
           {showMentions ? (
-            <div className="group-mention-menu" aria-label={t('group.mentionMember')}>
-              {filteredMembers.length ? filteredMembers.map((agent) => (
+            <div id={mentionListId} className="group-mention-menu" role="listbox" aria-label={t('group.mentionMember')}>
+              {filteredMembers.length ? filteredMembers.map((agent, index) => (
                 <button
                   type="button"
                   key={agent.id}
+                  id={`${mentionListId}-${index}`}
+                  role="option"
+                  aria-selected={index === Math.min(mentionIndex, filteredMembers.length - 1)}
+                  tabIndex={-1}
                   aria-label={agentDisplayName(agent, t)}
                   onClick={() => addMention(agent)}
                 >
@@ -476,11 +536,13 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
           <textarea
             ref={inputRef}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => { setDraft(event.target.value); setMentionIndex(0); setMentionsDismissed(false); }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={placeholder}
             aria-label={inputLabel}
+            aria-controls={showMentions ? mentionListId : undefined}
+            aria-activedescendant={showMentions && filteredMembers.length ? `${mentionListId}-${Math.min(mentionIndex, filteredMembers.length - 1)}` : undefined}
             disabled={disabled}
             style={{ textIndent: shortcutIndent ? `${shortcutIndent}px` : undefined }}
             rows={1}
@@ -502,7 +564,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   <Wrench size={18} aria-hidden="true" />
                 </button>
                 {shortcutOpen ? (
-                  <div className="shortcut-menu" role="menu">
+                  <Menu className="shortcut-menu" onClose={() => setShortcutOpen(false)}>
                     <div className="shortcut-menu-title">{t('chat.shortcuts')}</div>
                     {shortcutItems.length > 0 ? shortcutItems.map((item) => {
                       const selected = shortcutActions.some((action) => (
@@ -527,7 +589,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                       <span className="shortcut-menu-kind">{t('chat.command')}</span>
                       <span>{t('chat.compressCommand')}</span>
                     </button>
-                  </div>
+                  </Menu>
                 ) : null}
               </div>
             <input
@@ -565,6 +627,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                 <span>{t('chat.imageMode')}</span>
               </button>
             ) : null}
+            {supportsThinking || supportsImageGeneration ? <button type="button" className="composer-icon-button composer-settings-toggle" aria-expanded={responseSettingsOpen} aria-controls={responseControlsId} onClick={() => setResponseSettingsOpen((value) => !value)} title={t('ux.responseSettings')}><SlidersHorizontal size={18} /><span>{t('ux.responseSettings')}</span></button> : null}
+            <div id={responseControlsId} className={`composer-detail-controls${responseSettingsOpen ? ' is-expanded' : ''}`}>
             {supportsThinking ? (
               <div className="thinking-control" ref={thinkingRef}>
                 <button
@@ -584,7 +648,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   </span>
                 </button>
                 {thinkingOpen ? (
-                  <div className="thinking-menu" role="menu">
+                  <Menu className="thinking-menu" onClose={() => { setThinkingOpen(false); setPermissionOpen(false); }}>
                     {THINKING_LEVELS.map((level) => (
                       <button
                         key={level}
@@ -601,7 +665,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                         {thinkingLevel === level ? <Check size={15} /> : null}
                       </button>
                     ))}
-                  </div>
+                  </Menu>
                 ) : null}
               </div>
             ) : null}
@@ -659,6 +723,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
               </div>
             ) : null}
             </div>
+            </div>
             <div className={`composer-actions${generationMode !== 'image' && terminalPermissionMode ? ' has-terminal-permission' : ''}`}>
             {generationMode !== 'image' && onPlanModeChange ? (
               <div className="plan-mode-control">
@@ -694,7 +759,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   <span>{t(terminalPermissionMode === 'full_access' ? 'tools.terminal.fullAccess' : 'tools.terminal.requestApproval')}</span>
                 </button>
                 {permissionOpen ? (
-                  <div className="thinking-menu" role="menu">
+                  <Menu className="thinking-menu" onClose={() => { setThinkingOpen(false); setPermissionOpen(false); }}>
                     <div className="shortcut-menu-title">{t('chat.terminalPermission')}</div>
                     {(['request_approval', 'full_access'] as const).map((mode) => (
                       <button
@@ -713,7 +778,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                         {terminalPermissionMode === mode ? <Check size={15} /> : null}
                       </button>
                     ))}
-                  </div>
+                  </Menu>
                 ) : null}
               </div>
             ) : null}

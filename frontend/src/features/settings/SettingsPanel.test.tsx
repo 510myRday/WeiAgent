@@ -6,6 +6,7 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import type { AppSettings, ModelProvider } from '../../types';
 import { I18nProvider } from '../../i18n';
 import { FeedbackProvider } from '../../components/ui';
+import { WorkspaceNavigationContext } from '../../components/layout/WorkspaceNavigation';
 import { SettingsPanel } from './SettingsPanel';
 import { clearNewProviderDraft } from './settings-panel/newProviderDraft';
 import { readToolDefaults, updateToolDefaults } from '../../api';
@@ -101,6 +102,20 @@ test('agent settings exposes and saves the tool LOOP limit', async () => {
   await waitFor(() => expect(updateToolDefaults).toHaveBeenCalledWith(expect.objectContaining({
     max_llm_iterations: 12,
   })));
+});
+
+test('keeps the contextual return action in the model settings header action group', () => {
+  const onReturn = vi.fn();
+  const { container } = render(
+    <WorkspaceNavigationContext.Provider
+      value={{ label: '返回智能体', onReturn, destination: 'agents' }}
+    >
+      {panelTree()}
+    </WorkspaceNavigationContext.Provider>,
+  );
+
+  const returnButton = screen.getByRole('button', { name: '返回智能体' });
+  expect(container.querySelector('.pane-actions')).toContainElement(returnButton);
 });
 
 function panelTree(overrides: Partial<ComponentProps<typeof SettingsPanel>> = {}) {

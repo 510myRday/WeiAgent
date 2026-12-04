@@ -42,7 +42,13 @@ import {
 } from '../../api';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
-import { Button, EmptyState, FormField, IconButton, ListItem, PaneHeader, useFeedback } from '../../components/ui';
+import { Button, EmptyState, FormField, IconButton, ListItem, PaneHeader, useFeedback, Tabs } from '../../components/ui';
+import { useNow } from '../../hooks/useNow';
+import { useSessionState } from '../../hooks/useSessionState';
+import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
+import { usePolling } from '../../hooks/usePolling';
+import { mapConcurrent } from '../../utils/async';
+import { ScheduleTimeFields, HeartbeatIntervalField } from './ScheduleTimeFields';
 import { agentDisplayName } from '../../components/AgentListItem';
 
 interface SchedulingPanelProps {
@@ -63,19 +69,32 @@ type Translate = (path: string, params?: Record<string, string | number>) => str
 
 export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, onOpenConversation }: SchedulingPanelProps) {
   const { t, locale } = useI18n();
-  const { toast } = useFeedback();
-  const [mode, setMode] = useState<Mode>('cron');
+  const { toast, confirm } = useFeedback();
+  const [mode, setMode] = useSessionState<Mode>('schedule-mode', 'cron');
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [heartbeats, setHeartbeats] = useState<ConversationHeartbeat[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [executions, setExecutions] = useState<ScheduledTaskExecution[]>([]);
   const [heartbeatExecutions, setHeartbeatExecutions] = useState<ConversationHeartbeatExecution[]>([]);
-  const [selectedId, setSelectedId] = useState('');
-  const [creating, setCreating] = useState(false);
+  const [selectedId, setSelectedId] = useSessionState('schedule-selected', '');
+  const [creating, setCreating] = useSessionState('schedule-creating', false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [cronForm, setCronForm] = useState(EMPTY_CRON);
-  const [heartbeatForm, setHeartbeatForm] = useState(EMPTY_HEARTBEAT);
+  const [cronForm, setCronForm] = useSessionState('schedule-cron-form', EMPTY_CRON);
+  const [heartbeatForm, setHeartbeatForm] = useSessionState('schedule-heartbeat-form', EMPTY_HEARTBEAT);
+  const [drafts, setDrafts] = useSessionState<Record<string, CronForm | HeartbeatForm>>('schedule-drafts', {});
+  const [loadError, setLoadError] = useState('');
+  const [historyError, setHistoryError] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [showErrors, setShowErrors] = useState(false);
+  const [pendingToggles, setPendingToggles] = useState<Set<string>>(new Set());
+  const pendingTogglesRef = useRef(new Set<string>());
+  const busyRef = useRef(false);
+  const savingRef = useRef(false);
+  const selectionRef = useRef({ mode, selectedId });
+  selectionRef.current = { mode, selectedId };
+  const refreshInFlightRef = useRef(false);
   const refreshRequestIdRef = useRef(0);
   const taskExecutionsRequestIdRef = useRef(0);
   const heartbeatExecutionsRequestIdRef = useRef(0);
@@ -101,64 +120,61 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   const cronDirty = creating || Boolean(selectedTask && (cronForm.agentId !== selectedTask.agent_id || cronForm.schedule !== selectedTask.schedule_expr || cronForm.prompt !== selectedTask.prompt || cronForm.timezone !== selectedTask.timezone_offset));
   const heartbeatDirty = creating || Boolean(selectedHeartbeat && (heartbeatForm.conversationId !== selectedHeartbeat.conversation_id || heartbeatForm.interval !== formatInterval(selectedHeartbeat.interval_seconds) || heartbeatForm.prompt !== selectedHeartbeat.prompt));
   const isDirty = mode === 'cron' ? cronDirty : heartbeatDirty;
+  useBeforeUnloadGuard(isDirty);
   const headerActions = (creating ? isDirty : activeItem) ? (
     <EditorActions
-      saving={saving}
+      saving={saving || busy}
       t={t}
       dirty={isDirty}
       onSave={mode === 'cron' ? () => void saveCron() : () => void saveHeartbeat()}
-      onRun={!creating && selectedTask ? () => void runCron(selectedTask) : !creating && selectedHeartbeat ? () => void runHeartbeat(selectedHeartbeat) : undefined}
+      onRun={!creating && activeItem ? () => void runCurrent() : undefined}
       onRemove={!creating && selectedId ? () => void removeCurrent() : undefined}
     />
   ) : undefined;
 
   const refresh = useCallback(async (options?: { silent?: boolean }) => {
+    if (options?.silent && refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     const requestId = ++refreshRequestIdRef.current;
     if (!options?.silent) setLoading(true);
     try {
       const [nextTasks, nextHeartbeats, conversationGroups] = await Promise.all([
         listScheduledTasks(),
         listHeartbeats(),
-        Promise.all(agents.map((agent) => listConversations(agent.id))),
+        selectionRef.current.mode === 'heartbeat' ? mapConcurrent(agents, 4, (agent) => listConversations(agent.id)) : Promise.resolve(null),
       ]);
       if (requestId !== refreshRequestIdRef.current) return;
       setTasks(nextTasks);
       setHeartbeats(nextHeartbeats);
-      setConversations(conversationGroups.flat());
+      if (conversationGroups) setConversations(conversationGroups.flat());
+      setLoadError('');
+      const { mode, selectedId } = selectionRef.current;
       if (mode === 'cron' && selectedId && !nextTasks.some((task) => task.id === selectedId)) setSelectedId('');
       if (mode === 'heartbeat' && selectedId && !nextHeartbeats.some((item) => item.conversation_id === selectedId)) setSelectedId('');
     } catch (error) {
       if (requestId !== refreshRequestIdRef.current) return;
-      toast.error(error instanceof Error ? error.message : t('scheduling.loadFailed'));
+      setLoadError(error instanceof Error ? error.message : t('scheduling.loadFailed'));
     } finally {
-      if (requestId === refreshRequestIdRef.current && !options?.silent) setLoading(false);
+      if (requestId === refreshRequestIdRef.current) { refreshInFlightRef.current = false; if (!options?.silent) setLoading(false); }
     }
-  }, [agents, mode, selectedId, t, toast]);
+  }, [agents, t, setSelectedId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  useEffect(() => {
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void refresh({ silent: true });
-    };
-    const intervalId = window.setInterval(refreshWhenVisible, 30_000);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-    };
-  }, [refresh]);
+  usePolling(() => refresh({ silent: true }), 30_000, true, false);
+  useEffect(() => { if (mode === 'heartbeat') void refresh({ silent: true }); }, [mode, refresh]);
+  useEffect(() => () => { ++refreshRequestIdRef.current; }, []);
 
   const selectedTaskId = selectedTask?.id;
   const refreshExecutions = useCallback(async (taskId: string) => {
     const requestId = ++taskExecutionsRequestIdRef.current;
     try {
       const next = await listScheduledTaskExecutions(taskId);
-      if (requestId === taskExecutionsRequestIdRef.current) setExecutions(next);
+      if (requestId === taskExecutionsRequestIdRef.current) { setExecutions(next); setHistoryError(''); }
     } catch {
-      if (requestId === taskExecutionsRequestIdRef.current) setExecutions([]);
-    }
-  }, []);
+      if (requestId === taskExecutionsRequestIdRef.current) setHistoryError(t('scheduling.loadFailed'));
+    } finally { if (requestId === taskExecutionsRequestIdRef.current) setHistoryLoading(false); }
+  }, [t]);
 
   useEffect(() => {
     if (!selectedTaskId) {
@@ -167,9 +183,10 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
       return;
     }
     void refreshExecutions(selectedTaskId);
-    const intervalId = window.setInterval(() => void refreshExecutions(selectedTaskId), 1500);
+    setHistoryLoading(true);
+    setExecutions([]);
+
     return () => {
-      window.clearInterval(intervalId);
       invalidateTaskExecutions();
     };
   }, [invalidateTaskExecutions, refreshExecutions, selectedTaskId]);
@@ -179,11 +196,11 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
     const requestId = ++heartbeatExecutionsRequestIdRef.current;
     try {
       const next = await listHeartbeatExecutions(conversationId);
-      if (requestId === heartbeatExecutionsRequestIdRef.current) setHeartbeatExecutions(next);
+      if (requestId === heartbeatExecutionsRequestIdRef.current) { setHeartbeatExecutions(next); setHistoryError(''); }
     } catch {
-      if (requestId === heartbeatExecutionsRequestIdRef.current) setHeartbeatExecutions([]);
-    }
-  }, []);
+      if (requestId === heartbeatExecutionsRequestIdRef.current) setHistoryError(t('scheduling.loadFailed'));
+    } finally { if (requestId === heartbeatExecutionsRequestIdRef.current) setHistoryLoading(false); }
+  }, [t]);
 
   useEffect(() => {
     if (!selectedHeartbeatId) {
@@ -192,14 +209,27 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
       return;
     }
     void refreshHeartbeatExecutions(selectedHeartbeatId);
-    const intervalId = window.setInterval(() => void refreshHeartbeatExecutions(selectedHeartbeatId), 1500);
+    setHistoryLoading(true);
+    setHeartbeatExecutions([]);
+
     return () => {
-      window.clearInterval(intervalId);
       invalidateHeartbeatExecutions();
     };
   }, [invalidateHeartbeatExecutions, refreshHeartbeatExecutions, selectedHeartbeatId]);
 
+  usePolling(() => selectedTaskId ? refreshExecutions(selectedTaskId) : Promise.resolve(), 3000, Boolean(selectedTaskId), false);
+  usePolling(() => selectedHeartbeatId ? refreshHeartbeatExecutions(selectedHeartbeatId) : Promise.resolve(), 3000, Boolean(selectedHeartbeatId), false);
+
+  function rememberDraft() {
+    if (!isDirty) return;
+    setDrafts((current) => ({ ...current, [`${mode}:${creating ? 'new' : selectedId}`]: mode === 'cron' ? cronForm : heartbeatForm }));
+  }
+
   function selectMode(nextMode: Mode) {
+    if (savingRef.current || busyRef.current) return;
+    rememberDraft();
+    setHistoryError('');
+    setShowErrors(false);
     setMode(nextMode);
     setCreating(false);
     setSelectedId('');
@@ -207,42 +237,66 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   }
 
   function selectTask(task: ScheduledTask) {
+    if (savingRef.current || busyRef.current) return;
+    if (mode === 'cron' && selectedId === task.id && !creating) { onOpenMain(); return; }
+    rememberDraft();
+    setHistoryError('');
+    setShowErrors(false);
     setMode('cron');
     setCreating(false);
     setSelectedId(task.id);
-    setCronForm({ agentId: task.agent_id, schedule: task.schedule_expr, prompt: task.prompt, timezone: task.timezone_offset });
+    setCronForm((drafts[`cron:${task.id}`] as CronForm | undefined) ?? { agentId: task.agent_id, schedule: task.schedule_expr, prompt: task.prompt, timezone: task.timezone_offset });
     onOpenMain();
   }
 
   function selectHeartbeat(heartbeat: ConversationHeartbeat) {
+    if (savingRef.current || busyRef.current) return;
+    if (mode === 'heartbeat' && selectedId === heartbeat.conversation_id && !creating) { onOpenMain(); return; }
+    rememberDraft();
+    setHistoryError('');
+    setShowErrors(false);
     setMode('heartbeat');
     setCreating(false);
     setSelectedId(heartbeat.conversation_id);
-    setHeartbeatForm({ conversationId: heartbeat.conversation_id, interval: formatInterval(heartbeat.interval_seconds), prompt: heartbeat.prompt });
+    setHeartbeatForm((drafts[`heartbeat:${heartbeat.conversation_id}`] as HeartbeatForm | undefined) ?? { conversationId: heartbeat.conversation_id, interval: formatInterval(heartbeat.interval_seconds), prompt: heartbeat.prompt });
     onOpenMain();
   }
 
   function createCron() {
+    if (savingRef.current || busyRef.current) return;
+    if (mode === 'cron' && creating) { onOpenMain(); return; }
+    rememberDraft();
+    setHistoryError('');
+    setShowErrors(false);
     setMode('cron');
     setSelectedId('');
     setCreating(true);
-    setCronForm({ ...EMPTY_CRON, agentId: agents[0]?.id ?? '' });
+    setCronForm((drafts['cron:new'] as CronForm | undefined) ?? { ...EMPTY_CRON, agentId: agents[0]?.id ?? '' });
     onOpenMain();
   }
 
   function createHeartbeat() {
+    if (savingRef.current || busyRef.current) return;
+    if (mode === 'heartbeat' && creating) { onOpenMain(); return; }
+    rememberDraft();
+    setHistoryError('');
+    setShowErrors(false);
     setMode('heartbeat');
     setSelectedId('');
     setCreating(true);
-    setHeartbeatForm({ ...EMPTY_HEARTBEAT, conversationId: conversations[0]?.id ?? '' });
+    setHeartbeatForm((drafts['heartbeat:new'] as HeartbeatForm | undefined) ?? { ...EMPTY_HEARTBEAT, conversationId: conversations[0]?.id ?? '' });
     onOpenMain();
   }
 
   async function saveCron() {
+    if (savingRef.current) return;
     if (!cronForm.agentId || !cronForm.schedule.trim() || !cronForm.prompt.trim()) {
+      setShowErrors(true);
+      document.getElementById(mode === 'cron' ? (!cronForm.agentId ? 'scheduling-agent' : 'scheduling-prompt') : (!heartbeatForm.conversationId ? 'scheduling-conversation' : 'scheduling-heartbeat-prompt'))?.focus();
       toast.warning(t('scheduling.invalidForm'));
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       const saved = selectedTask && !creating
@@ -251,15 +305,22 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
       setTasks((current) => current.some((item) => item.id === saved.id) ? current.map((item) => item.id === saved.id ? saved : item) : [saved, ...current]);
       setCreating(false);
       setSelectedId(saved.id);
+      setCronForm({ agentId: saved.agent_id, schedule: saved.schedule_expr, prompt: saved.prompt, timezone: saved.timezone_offset });
+      clearSavedDraft('cron', saved.id);
+      return saved;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   async function saveHeartbeat() {
+    if (savingRef.current) return;
     if (!heartbeatForm.conversationId || !heartbeatForm.interval.trim() || !heartbeatForm.prompt.trim()) {
+      setShowErrors(true);
+      document.getElementById(mode === 'cron' ? (!cronForm.agentId ? 'scheduling-agent' : 'scheduling-prompt') : (!heartbeatForm.conversationId ? 'scheduling-conversation' : 'scheduling-heartbeat-prompt'))?.focus();
       toast.warning(t('scheduling.invalidForm'));
       return;
     }
@@ -268,6 +329,7 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
       toast.warning(t('scheduling.intervalHint'));
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       const previousConversationId = selectedHeartbeat?.conversation_id;
@@ -286,47 +348,82 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
       });
       setCreating(false);
       setSelectedId(saved.conversation_id);
+      setHeartbeatForm({ conversationId: saved.conversation_id, interval: formatInterval(saved.interval_seconds), prompt: saved.prompt });
+      clearSavedDraft('heartbeat', saved.conversation_id);
+      return saved;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
-  async function toggleCron(task: ScheduledTask) {
-    try {
+  async function withPendingToggle(id: string, operation: () => Promise<void>) {
+    if (pendingTogglesRef.current.has(id) || savingRef.current || busyRef.current) return;
+    pendingTogglesRef.current.add(id);
+    setPendingToggles(new Set(pendingTogglesRef.current));
+    try { await operation(); }
+    catch (error) { toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed')); }
+    finally { pendingTogglesRef.current.delete(id); setPendingToggles(new Set(pendingTogglesRef.current)); }
+  }
+  function toggleCron(task: ScheduledTask) {
+    return withPendingToggle(task.id, async () => {
       const updated = await setScheduledTaskEnabled(task.id, !task.enabled);
       setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
-    } catch (error) { toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed')); }
+    });
   }
-
-  async function toggleHeartbeat(item: ConversationHeartbeat) {
-    try {
+  function toggleHeartbeat(item: ConversationHeartbeat) {
+    return withPendingToggle(item.conversation_id, async () => {
       const updated = await setHeartbeatEnabled(item.conversation_id, !item.enabled);
       setHeartbeats((current) => current.map((heartbeat) => heartbeat.conversation_id === updated.conversation_id ? updated : heartbeat));
+    });
+  }
+
+  async function discardCurrentDraft() {
+    if (!await confirm({ title: t('ux.discardDraft'), message: t('ux.discardDraftHint'), confirmLabel: t('ux.discardDraft'), tone: 'warning' })) return;
+    setDrafts((current) => { const next = { ...current }; delete next[`${mode}:${creating ? 'new' : selectedId}`]; return next; });
+    if (creating) { setCreating(false); setSelectedId(''); }
+    else if (selectedTask) setCronForm({ agentId: selectedTask.agent_id, schedule: selectedTask.schedule_expr, prompt: selectedTask.prompt, timezone: selectedTask.timezone_offset });
+    else if (selectedHeartbeat) setHeartbeatForm({ conversationId: selectedHeartbeat.conversation_id, interval: formatInterval(selectedHeartbeat.interval_seconds), prompt: selectedHeartbeat.prompt });
+  }
+
+  function clearSavedDraft(kind: Mode, id: string) {
+    setDrafts((current) => {
+      const next = { ...current };
+      delete next[`${kind}:${id}`];
+      if (creating) delete next[`${kind}:new`];
+      return next;
+    });
+  }
+
+  async function runCurrent() {
+    if (busyRef.current || savingRef.current || pendingTogglesRef.current.has(selectedId)) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      if (mode === 'cron') {
+        const task = isDirty ? await saveCron() : selectedTask;
+        if (!task) return;
+        const updated = await runScheduledTask(task.id);
+        setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+        void refreshExecutions(task.id);
+      } else {
+        const heartbeat = isDirty ? await saveHeartbeat() : selectedHeartbeat;
+        if (!heartbeat) return;
+        const updated = await runHeartbeatRequest(heartbeat.conversation_id);
+        setHeartbeats((current) => current.map((item) => item.conversation_id === updated.conversation_id ? updated : item));
+        void refreshHeartbeatExecutions(heartbeat.conversation_id);
+      }
+      toast.success(t('ux.runStarted'));
     } catch (error) { toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed')); }
-  }
-
-  async function runCron(task: ScheduledTask) {
-    try {
-      const updated = await runScheduledTask(task.id);
-      setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
-      void refreshExecutions(task.id);
-    }
-    catch (error) { toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed')); }
-  }
-
-  async function runHeartbeat(item: ConversationHeartbeat) {
-    try {
-      const updated = await runHeartbeatRequest(item.conversation_id);
-      setHeartbeats((current) => current.map((heartbeat) => heartbeat.conversation_id === updated.conversation_id ? updated : heartbeat));
-      void refreshHeartbeatExecutions(item.conversation_id);
-    }
-    catch (error) { toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed')); }
+    finally { busyRef.current = false; setBusy(false); }
   }
 
   async function removeCurrent() {
-    if (!selectedId || !window.confirm(t('scheduling.deleteConfirm'))) return;
+    if (!selectedId || busyRef.current || savingRef.current) return;
+    if (!await confirm({ title: t('scheduling.remove'), message: t('scheduling.deleteConfirm'), confirmLabel: t('common.delete'), tone: 'danger' })) return;
+    busyRef.current = true; setBusy(true);
     try {
       if (mode === 'cron') {
         await deleteScheduledTask(selectedId);
@@ -338,6 +435,7 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
       setSelectedId('');
       setCreating(false);
     } catch (error) { toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed')); }
+    finally { busyRef.current = false; setBusy(false); }
   }
 
   return (
@@ -349,19 +447,13 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
             title={t('scheduling.title')}
             actions={<IconButton variant="ghost" type="button" label={mode === 'cron' ? t('scheduling.newCron') : t('scheduling.newHeartbeat')} onClick={mode === 'cron' ? createCron : createHeartbeat}><Plus size={18} /></IconButton>}
           />
-          <div className="scheduling-list-tabs" role="tablist" aria-label={t('scheduling.title')}>
-            <button type="button" role="tab" aria-selected={mode === 'cron'} className={mode === 'cron' ? 'is-active' : ''} onClick={() => selectMode('cron')}>
-              <CalendarClock size={16} />
-              <span className="scheduling-tab-label">{t('scheduling.cron')}</span>
-              <span className="scheduling-tab-count">{tasks.length}</span>
-            </button>
-            <button type="button" role="tab" aria-selected={mode === 'heartbeat'} className={mode === 'heartbeat' ? 'is-active' : ''} onClick={() => selectMode('heartbeat')}>
-              <Clock3 size={16} />
-              <span className="scheduling-tab-label">{t('scheduling.heartbeat')}</span>
-              <span className="scheduling-tab-count">{heartbeats.length}</span>
-            </button>
-          </div>
-          <div className="scheduling-items">
+          <Tabs idPrefix="scheduling-list" className="scheduling-list-tabs" label={t('scheduling.title')} value={mode} onChange={selectMode} items={[
+            { key: 'cron', panelId: 'scheduling-list-content', label: t('scheduling.cron'), icon: <CalendarClock size={16} />, count: tasks.length },
+            { key: 'heartbeat', panelId: 'scheduling-list-content', label: t('scheduling.heartbeat'), icon: <Clock3 size={16} />, count: heartbeats.length },
+          ]} />
+          <div className="scheduling-items" id="scheduling-list-content" role="tabpanel" aria-labelledby={`scheduling-list-tab-${mode}`}>
+            {loading ? <p role="status">{t('sidebar.loading')}</p> : null}
+            {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => void refresh()}>{t('common.retry')}</Button></div> : null}
             {mode === 'cron' && tasks.map((task) => (
               <ListItem
                 key={task.id}
@@ -369,7 +461,7 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
                 onClick={() => selectTask(task)}
                 title={task.prompt}
                 subtitle={`${task.schedule_expr} · ${agentName(agents, task.agent_id, t)}`}
-                trailing={<SchedulingListControl enabled={task.enabled} label={task.prompt} nextRunAt={task.next_run_at} onToggle={() => void toggleCron(task)} onRefresh={() => void refresh({ silent: true })} t={t} />}
+                trailing={<SchedulingListControl disabled={pendingToggles.has(task.id) || saving || busy} enabled={task.enabled} label={task.prompt} nextRunAt={task.next_run_at} onToggle={() => void toggleCron(task)} onRefresh={() => void refresh({ silent: true })} t={t} />}
               />
             ))}
             {mode === 'heartbeat' && heartbeats.map((item) => (
@@ -379,10 +471,10 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
                 onClick={() => selectHeartbeat(item)}
                 title={conversationById.get(item.conversation_id)?.title ?? item.conversation_id}
                 subtitle={`${formatInterval(item.interval_seconds)} · ${item.prompt}`}
-                trailing={<SchedulingListControl enabled={item.enabled} label={conversationById.get(item.conversation_id)?.title ?? item.conversation_id} nextRunAt={item.next_fire_at} onToggle={() => void toggleHeartbeat(item)} onRefresh={() => void refresh({ silent: true })} t={t} />}
+                trailing={<SchedulingListControl disabled={pendingToggles.has(item.conversation_id) || saving || busy} enabled={item.enabled} label={conversationById.get(item.conversation_id)?.title ?? item.conversation_id} nextRunAt={item.next_fire_at} onToggle={() => void toggleHeartbeat(item)} onRefresh={() => void refresh({ silent: true })} t={t} />}
               />
             ))}
-            {((mode === 'cron' && tasks.length === 0) || (mode === 'heartbeat' && heartbeats.length === 0)) && !loading ? <EmptyState icon={mode === 'cron' ? <CalendarClock size={22} /> : <Clock3 size={22} />} title={mode === 'cron' ? t('scheduling.noCron') : t('scheduling.noHeartbeat')} /> : null}
+            {((mode === 'cron' && tasks.length === 0) || (mode === 'heartbeat' && heartbeats.length === 0)) && !loading && !loadError ? <EmptyState icon={mode === 'cron' ? <CalendarClock size={22} /> : <Clock3 size={22} />} title={mode === 'cron' ? t('scheduling.noCron') : t('scheduling.noHeartbeat')} /> : null}
           </div>
         </section>
       )}
@@ -396,19 +488,25 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
             description={modeDetails}
             actions={headerActions}
           />
+          {isDirty ? <div className="inline-status" role="status"><span>{t('ux.unsavedDraft')}</span><Button disabled={saving || busy} variant="ghost" onClick={() => void discardCurrentDraft()}>{t('ux.discardDraft')}</Button></div> : null}
+          <fieldset className="editor-fieldset" disabled={saving || busy}>
           {!creating && !selectedId ? <EmptyState icon={mode === 'cron' ? <CalendarClock size={28} /> : <Clock3 size={28} />} title={mode === 'cron' ? t('scheduling.selectCron') : t('scheduling.selectHeartbeat')} /> : null}
-          {(creating || (mode === 'cron' && selectedTask)) && mode === 'cron' ? <CronEditor form={cronForm} agents={agents} t={t} onChange={setCronForm} /> : null}
-          {(creating || (mode === 'heartbeat' && selectedHeartbeat)) && mode === 'heartbeat' ? <HeartbeatEditor form={heartbeatForm} conversations={conversations} t={t} onChange={setHeartbeatForm} /> : null}
-          {mode === 'cron' && selectedTask && !creating ? <ExecutionHistory executions={executions} locale={locale} t={t} task={selectedTask} agent={selectedTaskAgent} provider={selectedTaskProvider} onOpenConversation={onOpenConversation} /> : null}
-          {mode === 'heartbeat' && selectedHeartbeat && !creating ? <HeartbeatExecutionHistory executions={heartbeatExecutions} locale={locale} t={t} heartbeat={selectedHeartbeat} agent={selectedHeartbeatAgent} provider={selectedHeartbeatProvider} onOpenConversation={onOpenConversation} /> : null}
+          {(creating || (mode === 'cron' && selectedTask)) && mode === 'cron' ? <CronEditor showErrors={showErrors} form={cronForm} agents={agents} t={t} onChange={setCronForm} /> : null}
+          {(creating || (mode === 'heartbeat' && selectedHeartbeat)) && mode === 'heartbeat' ? <HeartbeatEditor showErrors={showErrors} agents={agents} form={heartbeatForm} conversations={conversations} t={t} onChange={setHeartbeatForm} /> : null}
+          </fieldset>
+          {historyError ? <div className="page-recovery" role="alert"><span>{historyError}</span><Button onClick={() => { if (selectedTaskId) void refreshExecutions(selectedTaskId); if (selectedHeartbeatId) void refreshHeartbeatExecutions(selectedHeartbeatId); }}>{t('common.retry')}</Button></div> : null}
+          {historyLoading && selectedId ? <p role="status">{t('sidebar.loading')}</p> : null}
+          {mode === 'cron' && selectedTask && !creating && !historyLoading && (!historyError || executions.length > 0) ? <ExecutionHistory executions={executions} locale={locale} t={t} task={selectedTask} agent={selectedTaskAgent} provider={selectedTaskProvider} onOpenConversation={onOpenConversation} /> : null}
+          {mode === 'heartbeat' && selectedHeartbeat && !creating && !historyLoading && (!historyError || heartbeatExecutions.length > 0) ? <HeartbeatExecutionHistory executions={heartbeatExecutions} locale={locale} t={t} heartbeat={selectedHeartbeat} agent={selectedHeartbeatAgent} provider={selectedHeartbeatProvider} onOpenConversation={onOpenConversation} /> : null}
         </div>
       )}
     />
   );
 }
 
-function SchedulingToggle({ enabled, label, onToggle, t }: { enabled: boolean; label: string; onToggle: () => void; t: Translate }) {
+function SchedulingToggle({ enabled, label, onToggle, t, disabled = false }: { enabled: boolean; disabled?: boolean; label: string; onToggle: () => void; t: Translate }) {
   function handleKeyDown(event: KeyboardEvent<HTMLSpanElement>) {
+    if (disabled) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
     event.stopPropagation();
@@ -419,10 +517,11 @@ function SchedulingToggle({ enabled, label, onToggle, t }: { enabled: boolean; l
     <span
       className="toggle-switch scheduling-toggle-switch"
       role="switch"
+      aria-disabled={disabled || undefined}
       aria-checked={enabled}
       aria-label={`${label} ${enabled ? t('scheduling.enabled') : t('scheduling.paused')}`}
-      tabIndex={0}
-      onClick={(event) => { event.stopPropagation(); onToggle(); }}
+      tabIndex={disabled ? -1 : 0}
+      onClick={(event) => { event.stopPropagation(); if (!disabled) onToggle(); }}
       onKeyDown={handleKeyDown}
     >
       <span className="toggle-slider" />
@@ -432,6 +531,7 @@ function SchedulingToggle({ enabled, label, onToggle, t }: { enabled: boolean; l
 
 function SchedulingListControl({
   enabled,
+  disabled,
   label,
   nextRunAt,
   onToggle,
@@ -439,32 +539,28 @@ function SchedulingListControl({
   t,
 }: {
   enabled: boolean;
+  disabled?: boolean;
   label: string;
   nextRunAt: string | null | undefined;
   onToggle: () => void;
   onRefresh: () => void;
   t: Translate;
 }) {
-  const [remainingMs, setRemainingMs] = useState(() => remainingUntil(nextRunAt));
+  const now = useNow(enabled && Boolean(nextRunAt));
+  const remainingMs = remainingUntil(nextRunAt, now);
   const expirationNotifiedRef = useRef(false);
-
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  useEffect(() => { expirationNotifiedRef.current = false; }, [enabled, nextRunAt]);
   useEffect(() => {
-    expirationNotifiedRef.current = false;
-    setRemainingMs(remainingUntil(nextRunAt));
-    if (!enabled || !nextRunAt) return;
-    const intervalId = window.setInterval(() => {
-      const remaining = remainingUntil(nextRunAt);
-      setRemainingMs(remaining);
-      if (remaining != null && remaining <= 0 && !expirationNotifiedRef.current) {
-        expirationNotifiedRef.current = true;
-        onRefresh();
-      }
-    }, 1000);
-    return () => window.clearInterval(intervalId);
-  }, [enabled, nextRunAt, onRefresh]);
+    if (enabled && remainingMs != null && remainingMs <= 0 && !expirationNotifiedRef.current) {
+      expirationNotifiedRef.current = true;
+      onRefreshRef.current();
+    }
+  }, [enabled, remainingMs]);
 
   return <div className="scheduling-list-control">
-    <SchedulingToggle enabled={enabled} label={label} onToggle={onToggle} t={t} />
+    <SchedulingToggle disabled={disabled} enabled={enabled} label={label} onToggle={onToggle} t={t} />
     <span className={`scheduling-list-status ${enabled ? 'is-running' : 'is-paused'}`} title={enabled ? formatCountdown(remainingMs) : t('scheduling.paused')}>
       {enabled ? formatCountdown(remainingMs) : t('scheduling.paused')}
     </span>
@@ -473,11 +569,13 @@ function SchedulingListControl({
 
 function CronEditor({
   form,
+  showErrors,
   agents,
   t,
   onChange,
 }: {
   form: CronForm;
+  showErrors: boolean;
   agents: Agent[];
   t: Translate;
   onChange: (form: CronForm) => void;
@@ -492,20 +590,15 @@ function CronEditor({
       </div>
       <div className="card-body scheduling-card-body">
         <div className="form-grid two-column scheduling-fields-grid">
-          <FormField label={t('scheduling.agent')} htmlFor="scheduling-agent">
+          <FormField label={t('scheduling.agent')} htmlFor="scheduling-agent" required error={showErrors && !form.agentId ? t('ux.requiredField') : undefined}>
             <select id="scheduling-agent" value={form.agentId} onChange={(event) => onChange({ ...form, agentId: event.target.value })}>
               <option value="">{t('scheduling.agent')}</option>
               {agents.map((agent: Agent) => <option key={agent.id} value={agent.id}>{agentDisplayName(agent, t)}</option>)}
             </select>
           </FormField>
-          <FormField label={t('scheduling.schedule')} htmlFor="scheduling-schedule" hint={t('scheduling.scheduleHint')}>
-            <input id="scheduling-schedule" value={form.schedule} onChange={(event) => onChange({ ...form, schedule: event.target.value })} placeholder="0 9 * * *" />
-          </FormField>
-          <FormField label={t('scheduling.timezone')} htmlFor="scheduling-timezone">
-            <input id="scheduling-timezone" value={form.timezone} onChange={(event) => onChange({ ...form, timezone: event.target.value })} placeholder="+08:00" />
-          </FormField>
+          <ScheduleTimeFields schedule={form.schedule} timezone={form.timezone} onChange={(patch) => onChange({ ...form, ...patch })} />
         </div>
-        <FormField label={t('scheduling.prompt')} htmlFor="scheduling-prompt" hint={t('scheduling.promptHint')}>
+        <FormField required error={showErrors && !form.prompt.trim() ? t('ux.requiredField') : undefined} label={t('scheduling.prompt')} htmlFor="scheduling-prompt" hint={t('scheduling.promptHint')}>
           <textarea id="scheduling-prompt" value={form.prompt} onChange={(event) => onChange({ ...form, prompt: event.target.value })} rows={7} />
         </FormField>
       </div>
@@ -515,15 +608,27 @@ function CronEditor({
 
 function HeartbeatEditor({
   form,
+  showErrors,
+  agents,
   conversations,
   t,
   onChange,
 }: {
   form: HeartbeatForm;
+  showErrors: boolean;
+  agents: Agent[];
   conversations: Conversation[];
   t: Translate;
   onChange: (form: HeartbeatForm) => void;
 }) {
+  const conversationsByAgent = useMemo(() => {
+    const grouped = new Map<string, Conversation[]>();
+    for (const conversation of conversations) {
+      const group = grouped.get(conversation.agent_id);
+      if (group) group.push(conversation); else grouped.set(conversation.agent_id, [conversation]);
+    }
+    return [...grouped.entries()];
+  }, [conversations]);
   return <div className="scheduling-editor entity-form">
     <section className="settings-card">
       <div className="card-header">
@@ -537,14 +642,12 @@ function HeartbeatEditor({
           <FormField label={t('scheduling.conversation')} htmlFor="scheduling-conversation" hint={conversations.length === 0 ? t('scheduling.noConversations') : t('scheduling.conversationHint')}>
             <select id="scheduling-conversation" value={form.conversationId} onChange={(event) => onChange({ ...form, conversationId: event.target.value })}>
               <option value="">{t('scheduling.conversation')}</option>
-              {conversations.map((conversation: Conversation) => <option key={conversation.id} value={conversation.id}>{conversation.title}</option>)}
+              {conversationsByAgent.map(([agentId, items]) => <optgroup key={agentId} label={agentName(agents, agentId, t)}>{items.map((conversation) => <option key={conversation.id} value={conversation.id}>{conversation.title}</option>)}</optgroup>)}
             </select>
           </FormField>
-          <FormField label={t('scheduling.interval')} htmlFor="scheduling-interval" hint={t('scheduling.intervalHint')}>
-            <input id="scheduling-interval" value={form.interval} onChange={(event) => onChange({ ...form, interval: event.target.value })} placeholder="10m" />
-          </FormField>
+          <HeartbeatIntervalField value={form.interval} onChange={(interval) => onChange({ ...form, interval })} />
         </div>
-        <FormField label={t('scheduling.prompt')} htmlFor="scheduling-heartbeat-prompt" hint={t('scheduling.promptHint')}>
+        <FormField required error={showErrors && !form.prompt.trim() ? t('ux.requiredField') : undefined} label={t('scheduling.prompt')} htmlFor="scheduling-heartbeat-prompt" hint={t('scheduling.promptHint')}>
           <textarea id="scheduling-heartbeat-prompt" value={form.prompt} onChange={(event) => onChange({ ...form, prompt: event.target.value })} rows={7} />
         </FormField>
       </div>
@@ -561,9 +664,9 @@ function EditorActions({ saving, t, dirty, onSave, onRun, onRemove }: {
   onRemove?: () => void;
 }) {
   return <div className="scheduling-header-actions">
-    {onRun ? <IconButton className="scheduling-run-action" variant="ghost" type="button" label={t('scheduling.runNow')} onClick={onRun}><Play size={17} /></IconButton> : null}
-    {onRemove ? <IconButton variant="danger" type="button" label={t('scheduling.remove')} onClick={onRemove}><Trash2 size={17} /></IconButton> : null}
-    {dirty ? <IconButton className="scheduling-save-action" variant="default" type="button" disabled={saving} label={saving ? t('common.saving') : t('scheduling.saveChanges')} onClick={onSave}><Save size={17} /></IconButton> : null}
+    {onRun ? <Button variant="primary" type="button" disabled={saving} onClick={onRun} icon={<Play size={17} />}>{t(dirty ? 'ux.saveAndRun' : 'scheduling.runNow')}</Button> : null}
+    {onRemove ? <IconButton disabled={saving} variant="danger" type="button" label={t('scheduling.remove')} onClick={onRemove}><Trash2 size={17} /></IconButton> : null}
+    {dirty ? <Button variant="secondary" type="button" disabled={saving} onClick={onSave} icon={<Save size={17} />}>{t(saving ? 'common.saving' : 'scheduling.saveChanges')}</Button> : null}
   </div>;
 }
 
@@ -607,7 +710,7 @@ function ExecutionHistory({
           </div>
           <div className="scheduling-history-result">
             {execution.output_preview ? <p className="scheduling-output-preview" title={execution.output_preview}>{execution.output_preview}</p> : null}
-            <Button
+            <Button size="sm"
               className="scheduling-open-conversation"
               variant="ghost"
               type="button"
@@ -661,7 +764,7 @@ function HeartbeatExecutionHistory({
           </div>
           <div className="scheduling-history-result">
             {execution.output_preview ? <p className="scheduling-output-preview" title={execution.output_preview}>{execution.output_preview}</p> : null}
-            <Button
+            <Button size="sm"
               className="scheduling-open-conversation"
               variant="ghost"
               type="button"
@@ -700,10 +803,10 @@ function formatDuration(start: string, finish: string, locale: string) {
 }
 function parseInterval(value: string) { const match = value.trim().match(/^(\d+)\s*([smhd]?)$/i); if (!match) return 0; const unit = match[2].toLowerCase(); const multiplier = unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1; return Number(match[1]) * multiplier; }
 function formatInterval(seconds: number) { if (seconds % 86400 === 0) return `${seconds / 86400}d`; if (seconds % 3600 === 0) return `${seconds / 3600}h`; if (seconds % 60 === 0) return `${seconds / 60}m`; return `${seconds}s`; }
-function remainingUntil(value: string | null | undefined) {
+function remainingUntil(value: string | null | undefined, now = Date.now()) {
   if (!value) return null;
   const timestamp = new Date(value).getTime();
-  return Number.isFinite(timestamp) ? Math.max(0, timestamp - Date.now()) : null;
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - now) : null;
 }
 function formatCountdown(milliseconds: number | null) {
   if (milliseconds == null) return '—';

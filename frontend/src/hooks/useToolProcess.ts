@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { listToolProcesses } from '../api';
+import { useViewActive } from './useViewActivity';
 import type { ToolProcessInfo } from '../toolTypes';
 
 type ToolProcessSnapshot = {
@@ -118,13 +119,15 @@ function subscribe(processId: string, agentId: string, listener: () => void) {
     };
     entries.set(key, entry);
   }
+  if (entries.size === 1 && entry.listeners.size === 0) document.addEventListener('visibilitychange', onVisibilityChange);
   entry.listeners.add(listener);
   schedulePoll(0);
   return () => {
     const current = entries.get(key);
     current?.listeners.delete(listener);
     if (current?.listeners.size === 0) entries.delete(key);
-    if (entries.size === 0 && pollTimer !== undefined) {
+    if (entries.size === 0) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearTimeout(pollTimer);
       pollTimer = undefined;
     }
@@ -148,7 +151,8 @@ export function updateToolProcessCache(process: ToolProcessInfo) {
 }
 
 export function useToolProcess(processId: string | undefined, agentId: string) {
-  const id = processId ?? '';
+  const active = useViewActive();
+  const id = active ? processId ?? '' : '';
   const subscribeToProcess = useCallback(
     (listener: () => void) => subscribe(id, agentId, listener),
     [agentId, id],
@@ -160,15 +164,9 @@ export function useToolProcess(processId: string | undefined, agentId: string) {
   return useSyncExternalStore(subscribeToProcess, readSnapshot, () => EMPTY_SNAPSHOT);
 }
 
-if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') {
-      if (pollTimer !== undefined) {
-        window.clearTimeout(pollTimer);
-        pollTimer = undefined;
-      }
-      return;
-    }
-    if (entries.size > 0) schedulePoll(0);
-  });
+function onVisibilityChange() {
+  if (document.visibilityState !== 'visible') {
+    window.clearTimeout(pollTimer);
+    pollTimer = undefined;
+  } else if (entries.size) schedulePoll(0);
 }

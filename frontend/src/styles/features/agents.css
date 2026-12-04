@@ -1,70 +1,3 @@
-.form-card {
-  gap: 18px;
-  padding: clamp(18px, 2vw, 24px);
-  border-color: var(--border-subtle);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-xs);
-}
-
-.agent-config-tabs {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 4px;
-  margin-bottom: 16px;
-  padding: 4px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-}
-
-.agent-config-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-width: 0;
-  min-height: 40px;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--color-text-soft);
-  font-size: var(--font-size-label);
-  font-weight: var(--font-weight-emphasis);
-  line-height: var(--line-height-tight);
-}
-
-.agent-config-tab + .agent-config-tab::before {
-  position: absolute;
-  inset-block: 8px;
-  inset-inline-start: -3px;
-  width: 1px;
-  background: var(--border-subtle);
-  content: '';
-  pointer-events: none;
-}
-
-.agent-config-tab span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-config-tab:hover,
-.agent-config-tab:focus-visible {
-  background: var(--surface-hover);
-  color: var(--color-text);
-}
-
-.agent-config-tab.is-active {
-  border-color: var(--border-strong);
-  background: var(--surface-pane);
-  color: var(--color-primary-deep);
-  box-shadow: var(--shadow-xs);
-}
-
 .agent-config-form {
   gap: 14px;
 }
@@ -82,19 +15,9 @@
   min-height: 0;
 }
 
-.entity-form,
-.agent-form,
-.form-grid {
-  gap: 18px;
-}
-
-.form-grid.two-column {
-  gap: 18px 20px;
-}
-
 .agent-basics-layout {
   display: grid;
-  grid-template-columns: minmax(150px, 0.24fr) minmax(0, 0.76fr);
+  grid-template-columns: 128px minmax(0, 1fr);
   gap: clamp(16px, 1.6vw, 22px);
   align-items: stretch;
   padding: 2px;
@@ -125,7 +48,7 @@
   gap: 14px;
   width: 100%;
   height: 100%;
-  min-height: 208px;
+  min-height: 160px;
   padding: 22px 16px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -156,11 +79,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 88px;
-  height: 88px;
-  flex: 0 0 88px;
+  width: 64px;
+  height: 64px;
+  flex: 0 0 64px;
   border-width: 2px;
-  border-radius: 26px;
+  border-radius: var(--radius-md);
   box-shadow: 0 8px 18px rgba(22, 34, 28, 0.08);
 }
 
@@ -192,7 +115,7 @@
 .agent-model-row {
   flex-wrap: wrap;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 14px;
   min-width: 0;
 }
@@ -203,13 +126,6 @@
 
 .agent-model-row .form-field label {
   min-height: 28px;
-}
-
-.agent-model-row .form-field label .icon-button {
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
-  border-radius: var(--radius-xs);
 }
 
 .agent-inline-notice {
@@ -452,24 +368,6 @@
   height: 100%;
 }
 
-.form-field,
-.field {
-  gap: 8px;
-}
-
-.form-field label,
-.field label,
-.agent-form label {
-  color: var(--color-text-soft);
-  font-size: var(--font-size-label);
-  font-weight: var(--font-weight-emphasis);
-}
-
-.form-field textarea,
-.agent-form textarea {
-  min-height: 160px;
-}
-
 .agent-tools-section {
   min-width: 0;
   margin-top: 0;
@@ -501,36 +399,6 @@
   margin-top: 0;
 }
 
-.workspace-tabs {
-  gap: 4px;
-  padding: 4px;
-  border-color: var(--border-subtle);
-  border-radius: var(--radius-sm);
-}
-
-.workspace-tab {
-  min-height: 38px;
-  border-radius: 8px;
-}
-
-.workspace-tab.active {
-  border-color: var(--border-strong);
-  background: var(--surface-pane);
-  color: var(--color-primary-deep);
-  box-shadow: var(--shadow-xs);
-}
-
-.form-actions {
-  padding-top: 4px;
-}
-
 .agent-create-actions {
   justify-content: flex-end;
-}
-
-.form-field-hint {
-  margin: 0.35rem 0 0;
-  color: var(--color-muted);
-  font-size: 0.8rem;
-  line-height: 1.4;
 }

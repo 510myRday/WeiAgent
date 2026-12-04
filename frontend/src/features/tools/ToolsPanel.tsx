@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, Cable, CircleCheck, CircleOff, Globe, ListChecks, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
 
 import type { Agent } from '../../types';
 import type { McpAuthState, McpServer, McpServerDraft, McpTransport } from '../../toolTypes';
 import { clearMcpAuth, createMcpServer, deleteMcpServer, getMcpAuthState, getMcpServerSecrets, listMcpServers, reauthorizeMcpServer, refreshMcpServer, testMcpServer, updateMcpServer } from '../../api';
+import { usePolling } from '../../hooks/usePolling';
+import { useSessionState } from '../../hooks/useSessionState';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
 import { Button, IconButton, ListItem, PaneHeader, useFeedback } from '../../components/ui';
@@ -37,8 +39,14 @@ const toolDefs: {
 export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }: ToolsPanelProps) {
   const { t } = useI18n();
   const { toast } = useFeedback();
-  const [activeTool, setActiveTool] = useState<ActiveTool>({ kind: 'builtin', key: 'terminal' });
+  const [activeTool, setActiveTool] = useSessionState<ActiveTool>('active-tool', { kind: 'builtin', key: 'terminal' });
   const [servers, setServers] = useState<McpServer[]>([]);
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
+  const [followingServerId, setFollowingServerId] = useState('');
+  const aliveRef = useRef(true);
+  const secretRequestRef = useRef(0);
+  useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingServer, setEditingServer] = useState<McpServer | undefined>();
@@ -51,36 +59,33 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    listMcpServers().then((items) => { if (!cancelled) setServers(items); }).catch((error: unknown) => {
-      if (!cancelled) toast.error(error instanceof Error ? error.message : t('tools.mcp.loadFailed'));
+    listMcpServers().then((items) => { if (!cancelled) { setServers(items); setLoadError(''); } }).catch((error: unknown) => {
+      if (!cancelled) setLoadError(error instanceof Error ? error.message : t('tools.mcp.loadFailed'));
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [t, toast]);
+  }, [t, reload]);
 
   const builtin = activeTool.kind === 'builtin' ? toolDefs.find((item) => item.key === activeTool.key) : undefined;
   const activeServer = activeTool.kind === 'mcp' ? servers.find((server) => server.id === activeTool.id) : undefined;
   const activeServerId = activeTool.kind === 'mcp' ? activeTool.id : undefined;
 
-  useEffect(() => {
-    if (!activeServerId) {
-      setAuthState(null);
-      return;
-    }
-    let cancelled = false;
-    const loadAuthState = () => {
-      void getMcpAuthState(activeServerId).then((state) => {
-        if (!cancelled) setAuthState(state);
-      }).catch(() => {
-        if (!cancelled) setAuthState(null);
-      });
-    };
-    loadAuthState();
-    const timer = window.setInterval(loadAuthState, 2000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [activeServerId]);
+  const activeServerIdRef = useRef(activeServerId);
+  activeServerIdRef.current = activeServerId;
+  useEffect(() => { setAuthState(null); }, [activeServerId]);
+  usePolling(async () => {
+    if (!activeServerId) return;
+    try {
+      const state = await getMcpAuthState(activeServerId);
+      if (aliveRef.current && activeServerIdRef.current === activeServerId) setAuthState(state);
+    } catch { /* Preserve last known auth state; explicit actions report errors. */ }
+  }, 2000, Boolean(activeServerId));
+
+  usePolling(async () => {
+    const items = await listMcpServers();
+    if (!aliveRef.current) return;
+    setServers(items);
+    if (items.find((item) => item.id === followingServerId)?.status !== 'connecting') setFollowingServerId('');
+  }, 1000, Boolean(followingServerId), false);
 
   function selectBuiltin(key: BuiltinToolKey) {
     setActiveTool({ kind: 'builtin', key });
@@ -90,23 +95,6 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
   function selectServer(id: string) {
     setActiveTool({ kind: 'mcp', id });
     onOpenMain();
-  }
-
-  function followBackgroundRefresh(serverId: string) {
-    let attempts = 0;
-    const poll = () => {
-      attempts += 1;
-      void listMcpServers().then((items) => {
-        setServers(items);
-        const server = items.find((item) => item.id === serverId);
-        if (server?.status === 'connecting' && attempts < 30) {
-          window.setTimeout(poll, 1000);
-        }
-      }).catch(() => {
-        if (attempts < 30) window.setTimeout(poll, 1000);
-      });
-    };
-    window.setTimeout(poll, 350);
   }
 
   function openCreateDialog() {
@@ -120,7 +108,8 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
     setEditingServer(activeServer);
     setEditingSecrets(undefined);
     setDialogOpen(true);
-    void getMcpServerSecrets(activeServer.id).then(setEditingSecrets).catch(() => {
+    const requestId = ++secretRequestRef.current;
+    void getMcpServerSecrets(activeServer.id).then((secrets) => { if (aliveRef.current && requestId === secretRequestRef.current) setEditingSecrets(secrets); }).catch(() => {
       // The redacted server remains editable when the protected value lookup
       // is unavailable; unchanged secrets still use the preserve marker.
     });
@@ -134,7 +123,7 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
       setActiveTool({ kind: 'mcp', id: saved.id });
       setDialogOpen(false);
       onOpenMain();
-      followBackgroundRefresh(saved.id);
+      setFollowingServerId(saved.id);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('tools.mcp.saveFailed'));
     } finally {
@@ -148,11 +137,13 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
     try {
       const saved = draft.id ? await updateMcpServer(draft.id, draft) : await createMcpServer(draft);
       savedId = saved.id;
+      setEditingServer(saved);
+      setActiveTool({ kind: 'mcp', id: saved.id });
       setServers((current) => current.some((server) => server.id === saved.id) ? current.map((server) => server.id === saved.id ? saved : server) : [...current, saved]);
       const tested = await testMcpServer(saved.id);
       setServers((current) => current.map((server) => server.id === tested.id ? tested : server));
       setEditingServer(tested);
-      toast.success(t('tools.mcp.testPassed'));
+      toast.success(t('ux.mcpSavedTestPassed'));
     } catch (error) {
       const items = await listMcpServers().catch(() => []);
       if (items.length > 0) {
@@ -160,7 +151,7 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
         const failed = items.find((server) => server.id === savedId);
         if (failed) setEditingServer(failed);
       }
-      toast.error(error instanceof Error ? error.message : t('tools.mcp.testFailed'));
+      toast.error(`${savedId ? t('ux.mcpSavedTestFailed') : t('tools.mcp.saveFailed')} ${error instanceof Error ? error.message : ''}`);
     } finally {
       setTesting(false);
     }
@@ -231,6 +222,7 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
               actions={<IconButton variant="ghost" type="button" label={t('tools.mcp.add')} onClick={openCreateDialog}><Plus size={18} /></IconButton>}
             />
             <div className="list-stack">
+              {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setReload((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
               {toolDefs.map((def) => (
                 <ListItem
                   key={def.key}
@@ -300,7 +292,7 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
           </div>
         )}
       />
-      <McpServerDialog open={dialogOpen} server={editingServer} secrets={editingSecrets} existingServers={servers} saving={saving} testing={testing} onClose={() => setDialogOpen(false)} onSave={saveServer} onTest={testServer} />
+      <McpServerDialog open={dialogOpen} server={editingServer} secrets={editingSecrets} existingServers={servers} saving={saving} testing={testing} onClose={() => { if (!saving && !testing) { ++secretRequestRef.current; setDialogOpen(false); setEditingSecrets(undefined); } }} onSave={saveServer} onTest={testServer} />
     </>
   );
 }

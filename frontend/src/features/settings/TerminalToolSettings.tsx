@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../../hooks/usePolling';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Folder, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Send, ShieldCheck, Square, Trash2, X } from 'lucide-react';
 
@@ -223,17 +224,12 @@ export function TerminalToolSettings({
 
   useEffect(() => {
     if (scope !== 'defaults') return;
-    const timer = window.setInterval(() => {
-      void readEnvironmentRuntime()
-        .then((next) => {
-          if (!isMountedRef.current) return;
-          setRuntime(next);
-        })
-        .catch(() => {
-          // The initial load and manual retry provide the visible error state.
-        });
-    }, RUNTIME_STATUS_POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    let disposed = false;
+    const stop = pollWhileVisible(async () => {
+      const next = await readEnvironmentRuntime();
+      if (!disposed) setRuntime(next);
+    }, RUNTIME_STATUS_POLL_INTERVAL_MS, false);
+    return () => { disposed = true; stop(); };
   }, [contextKey, scope]);
 
 
@@ -948,7 +944,7 @@ export function TerminalToolSettings({
                 <li key={`${value}-${index}`} className="allowed-root-item">
                   <Folder size={16} aria-hidden="true" className="allowed-root-icon" />
                   <code title={displayPath(value)}>{displayPath(value)}</code>
-                  <IconButton
+                  <IconButton size="sm"
                     type="button"
                     variant="ghost"
                     disabled={fieldInherited('allowed_cwd_roots')}

@@ -49,6 +49,7 @@ interface MessageListProps {
   emptyTitle?: string;
   emptyDescription?: ReactNode;
   emptyIcon?: ReactNode;
+  emptyAction?: ReactNode;
   groupTasks?: GroupDispatch[];
   onInspectGroupTask?: (task: GroupDispatch) => void;
   onCancelGroupTask?: (task: GroupDispatch) => void;
@@ -124,6 +125,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   emptyTitle,
   emptyDescription,
   emptyIcon,
+  emptyAction,
   groupTasks,
   onInspectGroupTask,
   onCancelGroupTask,
@@ -493,12 +495,13 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
         {activeAgent && isLoading ? <p className="muted centered">{t('chat.loading')}</p> : null}
         {(!activeAgent || !isLoading) && messages.length === 0 ? (
           <EmptyState
+            action={emptyAction}
             icon={emptyIcon ?? (activeAgent ? <MessageSquare size={34} /> : <Bot size={34} />)}
             title={emptyTitle ?? (activeAgent ? t('chat.emptyTitle') : t('chat.noAgent'))}
             description={emptyDescription ?? (activeAgent ? t('chat.emptyHint') : (
               <span className="empty-state-no-agent-hint">
                 <ArrowLeft size={18} aria-hidden="true" />
-                <span>{t('chat.noAgentHint')}</span>
+                <span>{t('ux.chooseChatTarget')}</span>
               </span>
             ))}
           />

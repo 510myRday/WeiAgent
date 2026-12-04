@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -29,6 +29,7 @@ import { readSkillContent } from '../../../api';
 import { formatBytes, formatDateTime } from '../../../utils/format';
 import { useI18n } from '../../../i18n';
 import { Button, InheritToggle } from '../../../components/ui';
+import { groupSkills } from './groupSkills';
 import { SkillIcon } from '../SkillIcon';
 import { displayPath, displaySkillFilePath } from './displayPath';
 
@@ -87,22 +88,7 @@ export function AgentSkillsOverview({ settings, busy, onToggle }: { settings: Sk
   });
   if (!settings) return <div className="skills-loading-state">{t('chat.loading')}</div>;
   if (settings.defaults.length === 0) return <div className="agent-tool-empty">{t('skills.empty')}</div>;
-  const isBuiltinGroup = (group: SkillGroupState) => group.is_builtin || group.id === 'builtin';
-  const orderedGroups = [...settings.groups].sort((left, right) => {
-    const leftBuiltin = isBuiltinGroup(left);
-    const rightBuiltin = isBuiltinGroup(right);
-    if (leftBuiltin !== rightBuiltin) return leftBuiltin ? -1 : 1;
-    return left.sort_order - right.sort_order;
-  });
-  const groups = [
-    ...orderedGroups
-      .filter(isBuiltinGroup)
-      .map((group) => ({ group, items: settings.defaults.filter((skill) => skill.group_id === group.id) })),
-    { group: null as SkillGroupState | null, items: settings.defaults.filter((skill) => !skill.group_id) },
-    ...orderedGroups
-      .filter((group) => !isBuiltinGroup(group))
-      .map((group) => ({ group, items: settings.defaults.filter((skill) => skill.group_id === group.id) })),
-  ];
+  const groups = groupSkills(settings.defaults, settings.groups);
   function toggleGroup(group: SkillGroupState | null) {
     const key = group?.id ?? 'ungrouped';
     setCollapsed((current) => {
@@ -189,6 +175,8 @@ export function SkillDescription({ description, sourceSkill }: { description: st
 
 export function SkillEditor({ skill, content, selectedPath, onPathChange }: { skill: SkillManifest; content: SkillContent; selectedPath: string; onPathChange: (path: string) => void }) {
   const { t } = useI18n();
+  const previewRequestRef = useRef(0);
+  useEffect(() => { const request = previewRequestRef; return () => { ++request.current; }; }, []);
   const [preview, setPreview] = useState(content.content);
   const [previewMediaType, setPreviewMediaType] = useState(content.media_type);
   const [previewData, setPreviewData] = useState(content.data_base64 ?? null);
@@ -203,6 +191,7 @@ export function SkillEditor({ skill, content, selectedPath, onPathChange }: { sk
   const tree = useMemo(() => buildSkillFileTree(files), [files]);
 
   useEffect(() => {
+    ++previewRequestRef.current;
     onPathChange(displaySkillFilePath(content.path || 'SKILL.md', content.cwd));
     setPreview(content.content);
     setPreviewMediaType(content.media_type);
@@ -211,6 +200,8 @@ export function SkillEditor({ skill, content, selectedPath, onPathChange }: { sk
   }, [content.path, content.cwd, content.content, content.media_type, content.data_base64, onPathChange]);
 
   async function selectFile(path: string) {
+    const requestId = ++previewRequestRef.current;
+    setPreviewLoading(false);
     onPathChange(path);
     const file = files.find((item) => item.path === path);
     if (file && file.size_bytes > MAX_SKILL_FILE_BYTES) {
@@ -221,7 +212,7 @@ export function SkillEditor({ skill, content, selectedPath, onPathChange }: { sk
         size: formatBytes(file.size_bytes),
         limit: formatBytes(MAX_SKILL_FILE_BYTES),
       }));
-      setPreviewLoading(false);
+      if (requestId === previewRequestRef.current) setPreviewLoading(false);
       return;
     }
     setPreviewNotice(null);
@@ -234,15 +225,17 @@ export function SkillEditor({ skill, content, selectedPath, onPathChange }: { sk
     setPreviewLoading(true);
     try {
       const next = await readSkillContent(skill.name, path);
+      if (requestId !== previewRequestRef.current) return;
       setPreview(next.content);
       setPreviewMediaType(next.media_type);
       setPreviewData(next.data_base64 ?? null);
     } catch {
+      if (requestId !== previewRequestRef.current) return;
       setPreview('');
       setPreviewMediaType('text/plain');
       setPreviewData(null);
     } finally {
-      setPreviewLoading(false);
+      if (requestId === previewRequestRef.current) setPreviewLoading(false);
     }
   }
 

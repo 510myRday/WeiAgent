@@ -24,7 +24,7 @@ test('loads a local Windows image emitted in Markdown', async () => {
   document.head.appendChild(tokenMeta);
 
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(new Blob(['png-data'], { type: 'image/png' }), { status: 200 }),
+    new Response('png-data', { status: 200, headers: { 'Content-Type': 'image/png' } }),
   );
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test-image');
 
@@ -48,7 +48,7 @@ test('loads a local Windows image emitted in Markdown', async () => {
 
 test('loads a local Windows image with single backslashes emitted in Markdown', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(new Blob(['png-data'], { type: 'image/png' }), { status: 200 }),
+    new Response('png-data', { status: 200, headers: { 'Content-Type': 'image/png' } }),
   );
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:single-slash-image');
 

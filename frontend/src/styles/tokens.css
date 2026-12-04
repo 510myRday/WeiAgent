@@ -27,14 +27,15 @@
 
   --color-text: #17201c;
   --color-text-soft: #3f4b45;
-  --color-muted: #738078;
-  --color-placeholder: #98a39d;
+  --color-muted: #5e6b63;
+  --color-placeholder: #68756d;
   --color-disabled: #a4ada8;
   --color-on-primary: #ffffff;
   --color-danger-text: #9f2424;
   --color-swatch-ring: #cbd4cf;
-  --color-primary: #07c160;
-  --color-primary-strong: #059b4d;
+  --color-primary: #047b3e;
+  --brand-rgb: 7, 193, 96;
+  --color-primary-strong: #036934;
   --color-primary-deep: #047b3e;
   --color-primary-soft: #eaf8f0;
   --color-primary-border: #bde8cf;
@@ -130,11 +131,19 @@
   --rail-width: 72px;
   --list-width: 288px;
   --header-height: 68px;
-  --control-height: 42px;
+  --control-height: 40px;
+  --button-height: 36px;
+  --icon-button-size: 36px;
+  --control-height-sm: 28px;
+  --control-height-touch: 44px;
+  --minimum-target-size: 0px;
+  --section-gap: 24px;
+  --form-gap: 16px;
+  --card-padding: 20px;
   --list-row-height: 66px;
   --content-max-width: 1240px;
   --reading-max-width: 880px;
-  --page-inline-padding: clamp(24px, 3vw, 48px);
+  --page-inline-padding: clamp(20px, 2.5vw, 40px);
 
   --duration-fast: 140ms;
   --duration-normal: 220ms;
@@ -144,4 +153,10 @@
   --z-backdrop: 90;
   --z-popover: 100;
   --z-toast: 120;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --minimum-target-size: var(--control-height-touch);
+  }
 }

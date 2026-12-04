@@ -1,6 +1,6 @@
 import type { ClipboardEvent, FormEvent, KeyboardEvent, SyntheticEvent } from 'react';
 import {
-  ChevronDown, CircleAlert, Code2, Download, Eye, EyeOff, LockKeyhole, Plus, Save, Trash2,
+  ChevronDown, CircleAlert, Code2, Download, Eye, EyeOff, Plus, Save, Trash2,
   Pencil,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -10,12 +10,11 @@ import type {
 } from '../../../types';
 import { ImageSizeControl } from '../../../components/ImageSizeControl';
 import { useI18n } from '../../../i18n';
-import { Button, FormField, IconButton, PaneHeader } from '../../../components/ui';
+import { Button, FormField, IconButton } from '../../../components/ui';
 import { displayProxyUrl } from '../web-search/utils';
 import { PROTOCOL_PRESETS } from './providerTemplates';
 import {
   isMaskedApiKey,
-  normalizeFormApiKeys,
   parseContextSize,
   parseExtraBodyText,
   parseModels,
@@ -91,7 +90,6 @@ export function ProviderEditorForm({
   const currentProxy = ipProxies.find((proxy) => proxy.url === proxyValue) ?? null;
   const apiKeys = providerForm.apiKeys;
   const newKeyText = providerForm.newKeyText;
-  const keyCount = normalizeFormApiKeys(apiKeys).length;
   const [editingKeyIndex, setEditingKeyIndex] = useState<number | null>(null);
 
   function handleNewKeyEnter(event: KeyboardEvent<HTMLInputElement>) {
@@ -126,181 +124,154 @@ export function ProviderEditorForm({
 
   return (
     <form className="form-card entity-form provider-editor" onSubmit={onSubmit}>
-      <p className="provider-editor-kicker">
-        {activeProvider ? t('provider.editing') : t('provider.creating')}
-      </p>
-
-      <section className="provider-form-section">
-        <PaneHeader
-          compact
-          title={t('provider.connection')}
-          actions={(
-            <div className="provider-connection-statuses">
-              {providerConnectionLocked ? (
-                <span className="mini-status-badge provider-template-locked">
-                  <LockKeyhole size={13} aria-hidden="true" />
-                  {t('provider.template.locked')}
-                </span>
-              ) : null}
-              <span className="mini-status-badge">
-                {keyCount > 1
-                  ? t('provider.keyPoolCount', { count: keyCount })
-                  : keyCount === 1
-                    ? t('provider.keyConfigured')
-                    : t('provider.keyOptional')}
-              </span>
-            </div>
-          )}
-        />
-        <div className="form-grid two-column provider-connection-grid">
-          <FormField label={t('provider.name')} htmlFor="provider-name" required>
-            <input id="provider-name" value={providerForm.name} onChange={(e) => onNameChange(e.target.value)} disabled={isSubmittingProvider} required />
-          </FormField>
-          <FormField label={t('provider.apiMode')} htmlFor="provider-api-mode" required>
-            <select
-              className={providerConnectionLocked ? 'provider-template-fixed-control' : undefined}
-              id="provider-api-mode"
-              value={providerForm.provider_type}
-              onChange={(event) => onProtocolChange(event.target.value as ProviderType)}
-              disabled={isSubmittingProvider || providerConnectionLocked}
-              required
-            >
-              {PROTOCOL_PRESETS.map((preset) => (
-                <option key={preset.type} value={preset.type}>
-                  {t(preset.labelKey)}
-                  {' '}
-                  ({preset.endpoint})
-                </option>
-              ))}
-            </select>
-          </FormField>
-          <FormField label={t('provider.baseUrl')} htmlFor="provider-base-url" required>
-            <input className={providerConnectionLocked ? 'provider-template-fixed-control' : undefined} id="provider-base-url" value={providerForm.base_url} onChange={(e) => onBaseUrlChange(e.target.value)} disabled={isSubmittingProvider || providerConnectionLocked} required />
-          </FormField>
-          <FormField label={t('provider.proxyUrl')} htmlFor="provider-proxy">
-            <button
-              id="provider-proxy"
-              type="button"
-              className={`web-search-proxy-picker${currentProxy ? '' : ' is-empty'}`}
-              onClick={onOpenProxyPicker}
-              disabled={isSubmittingProvider}
-              aria-label={t('provider.proxyUrl')}
-            >
-              <span className="web-search-proxy-picker__copy">
-                {currentProxy ? (
-                  <>
-                    <strong>{currentProxy.name}</strong>
-                    <code>{displayProxyUrl(currentProxy.url)}</code>
-                  </>
-                ) : proxyValue ? (
-                  <>
-                    <strong className="is-warning"><CircleAlert size={14} />{t('tools.webSearch.proxyNotInList')}</strong>
-                    <code>{displayProxyUrl(proxyValue)}</code>
-                  </>
-                ) : (
-                  <span>{t('tools.webSearch.selectIpProxy')}</span>
-                )}
-              </span>
-              <ChevronDown size={17} aria-hidden="true" />
-            </button>
-          </FormField>
-          <div className="provider-api-keys-field">
-            <FormField label={t('provider.apiKey')} htmlFor="provider-api-key-input">
-              <div className="provider-key-add">
-                <div className="provider-secret-input">
-                  <input
-                    id="provider-api-key-input"
-                    type={showApiKey ? 'text' : 'password'}
-                    value={newKeyText}
-                    onChange={(event) => onNewKeyTextChange(event.target.value)}
-                    onKeyDown={handleNewKeyEnter}
-                    onPaste={handleNewKeyPaste}
-                    placeholder={t('provider.addKeyPlaceholder')}
-                    disabled={isSubmittingProvider}
-                  />
-                  <IconButton
-                    className="provider-secret-toggle"
-                    variant="ghost"
-                    type="button"
-                    onClick={onToggleShowApiKey}
-                    label={showApiKey ? t('provider.hideKey') : t('provider.showKey')}
-                  >
-                    {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </IconButton>
-                </div>
-                <Button
-                  variant="secondary"
-                  type="button"
-                  icon={<Plus size={15} />}
-                  onClick={() => onAppendApiKeys(newKeyText)}
-                  disabled={isSubmittingProvider || !newKeyText.trim()}
-                >
-                  {t('provider.addKey')}
-                </Button>
-                <select
-                  className="provider-key-strategy-select"
-                  value={providerForm.key_strategy}
-                  onChange={(event) => onKeyStrategyChange(event.target.value as ApiKeyStrategy)}
+      <div className="form-grid two-column provider-connection-grid">
+        <FormField label={t('provider.name')} htmlFor="provider-name" required error={!providerForm.name.trim() ? t('ux.requiredField') : undefined}>
+          <input id="provider-name" value={providerForm.name} onChange={(e) => onNameChange(e.target.value)} disabled={isSubmittingProvider} required />
+        </FormField>
+        <FormField label={t('provider.apiMode')} htmlFor="provider-api-mode" required>
+          <select
+            className={providerConnectionLocked ? 'provider-template-fixed-control' : undefined}
+            id="provider-api-mode"
+            value={providerForm.provider_type}
+            onChange={(event) => onProtocolChange(event.target.value as ProviderType)}
+            disabled={isSubmittingProvider || providerConnectionLocked}
+            required
+          >
+            {PROTOCOL_PRESETS.map((preset) => (
+              <option key={preset.type} value={preset.type}>
+                {t(preset.labelKey)}
+                {' '}
+                ({preset.endpoint})
+              </option>
+            ))}
+          </select>
+        </FormField>
+        <FormField label={t('provider.baseUrl')} htmlFor="provider-base-url" required error={!providerForm.base_url.trim() ? t('ux.requiredField') : undefined}>
+          <input className={providerConnectionLocked ? 'provider-template-fixed-control' : undefined} id="provider-base-url" value={providerForm.base_url} onChange={(e) => onBaseUrlChange(e.target.value)} disabled={isSubmittingProvider || providerConnectionLocked} required />
+        </FormField>
+        <FormField label={t('provider.proxyUrl')} htmlFor="provider-proxy">
+          <button
+            id="provider-proxy"
+            type="button"
+            className={`web-search-proxy-picker${currentProxy ? '' : ' is-empty'}`}
+            onClick={onOpenProxyPicker}
+            disabled={isSubmittingProvider}
+            aria-label={t('provider.proxyUrl')}
+          >
+            <span className="web-search-proxy-picker__copy">
+              {currentProxy ? (
+                <>
+                  <strong>{currentProxy.name}</strong>
+                  <code>{displayProxyUrl(currentProxy.url)}</code>
+                </>
+              ) : proxyValue ? (
+                <>
+                  <strong className="is-warning"><CircleAlert size={14} />{t('tools.webSearch.proxyNotInList')}</strong>
+                  <code>{displayProxyUrl(proxyValue)}</code>
+                </>
+              ) : (
+                <span>{t('tools.webSearch.selectIpProxy')}</span>
+              )}
+            </span>
+            <ChevronDown size={17} aria-hidden="true" />
+          </button>
+        </FormField>
+        <div className="provider-api-keys-field">
+          <FormField label={t('provider.apiKey')} htmlFor="provider-api-key-input">
+            <div className="provider-key-add">
+              <div className="provider-secret-input">
+                <input
+                  id="provider-api-key-input"
+                  type={showApiKey ? 'text' : 'password'}
+                  value={newKeyText}
+                  onChange={(event) => onNewKeyTextChange(event.target.value)}
+                  onKeyDown={handleNewKeyEnter}
+                  onPaste={handleNewKeyPaste}
+                  placeholder={t('provider.addKeyPlaceholder')}
                   disabled={isSubmittingProvider}
-                  aria-label={t('provider.keyStrategyLabel')}
-                  title={t(`provider.keyStrategyDesc.${providerForm.key_strategy}`)}
+                />
+                <IconButton size="sm"
+                  className="provider-secret-toggle"
+                  variant="ghost"
+                  type="button"
+                  onClick={onToggleShowApiKey}
+                  label={showApiKey ? t('provider.hideKey') : t('provider.showKey')}
                 >
-                  {KEY_STRATEGIES.map((strategy) => (
-                    <option key={strategy} value={strategy}>
-                      {t(`provider.keyStrategyOption.${strategy}`)}
-                    </option>
-                  ))}
-                </select>
+                  {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                </IconButton>
               </div>
-              {apiKeys.length > 0 ? (
-                <ul className="provider-key-list">
-                  {apiKeys.map((key, index) => {
-                    const saved = isMaskedApiKey(key);
-                    return (
-                      <li className={`provider-key-row${saved ? ' is-saved' : ''}`} key={`${saved ? 'saved' : 'new'}-${index}`}>
-                        <span className="provider-key-row__index" aria-hidden="true">{index + 1}</span>
-                        <div className="provider-key-row__identity">
-                          <code className="provider-key-row__masked">{key}</code>
-                          {providerForm.apiKeyLabels[index]?.trim() ? (
-                            <small className="provider-key-row__label-text">
-                              {providerForm.apiKeyLabels[index].trim()}
-                            </small>
-                          ) : null}
-                          <IconButton
-                            variant="ghost"
-                            type="button"
-                            className="provider-key-row__edit"
-                            label={t('provider.editKey')}
-                            onClick={() => setEditingKeyIndex(index)}
-                            disabled={isSubmittingProvider}
-                          >
-                            <Pencil size={14} />
-                          </IconButton>
-                        </div>
-                        <span className={`mini-status-badge provider-key-row__badge${saved ? '' : ' is-new'}`}>
-                          {saved ? t('provider.keySaved') : t('provider.keyNew')}
-                        </span>
-                        <IconButton
+              <Button
+                variant="secondary"
+                type="button"
+                icon={<Plus size={15} />}
+                onClick={() => onAppendApiKeys(newKeyText)}
+                disabled={isSubmittingProvider || !newKeyText.trim()}
+              >
+                {t('provider.addKey')}
+              </Button>
+              <select
+                className="provider-key-strategy-select"
+                value={providerForm.key_strategy}
+                onChange={(event) => onKeyStrategyChange(event.target.value as ApiKeyStrategy)}
+                disabled={isSubmittingProvider}
+                aria-label={t('provider.keyStrategyLabel')}
+                title={t(`provider.keyStrategyDesc.${providerForm.key_strategy}`)}
+              >
+                {KEY_STRATEGIES.map((strategy) => (
+                  <option key={strategy} value={strategy}>
+                    {t(`provider.keyStrategyOption.${strategy}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {apiKeys.length > 0 ? (
+              <ul className="provider-key-list">
+                {apiKeys.map((key, index) => {
+                  const saved = isMaskedApiKey(key);
+                  return (
+                    <li className={`provider-key-row${saved ? ' is-saved' : ''}`} key={`${saved ? 'saved' : 'new'}-${index}`}>
+                      <span className="provider-key-row__index" aria-hidden="true">{index + 1}</span>
+                      <div className="provider-key-row__identity">
+                        <code className="provider-key-row__masked">{key}</code>
+                        {providerForm.apiKeyLabels[index]?.trim() ? (
+                          <small className="provider-key-row__label-text">
+                            {providerForm.apiKeyLabels[index].trim()}
+                          </small>
+                        ) : null}
+                        <IconButton size="sm"
                           variant="ghost"
                           type="button"
-                          label={t('provider.removeKey')}
-                          onClick={() => {
-                            onApiKeysChange(apiKeys.filter((_, position) => position !== index));
-                            onApiKeyLabelsChange(providerForm.apiKeyLabels.filter((_, position) => position !== index));
-                          }}
+                          className="provider-key-row__edit"
+                          label={t('provider.editKey')}
+                          onClick={() => setEditingKeyIndex(index)}
                           disabled={isSubmittingProvider}
                         >
-                          <Trash2 size={15} />
+                          <Pencil size={14} />
                         </IconButton>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : null}
-            </FormField>
-          </div>
+                      </div>
+                      <span className={`mini-status-badge provider-key-row__badge${saved ? '' : ' is-new'}`}>
+                        {saved ? t('provider.keySaved') : t('provider.keyNew')}
+                      </span>
+                      <IconButton
+                        variant="ghost"
+                        type="button"
+                        label={t('provider.removeKey')}
+                        onClick={() => {
+                          onApiKeysChange(apiKeys.filter((_, position) => position !== index));
+                          onApiKeyLabelsChange(providerForm.apiKeyLabels.filter((_, position) => position !== index));
+                        }}
+                        disabled={isSubmittingProvider}
+                      >
+                        <Trash2 size={15} />
+                      </IconButton>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </FormField>
         </div>
-      </section>
+      </div>
 
       {editingKeyIndex !== null && apiKeys[editingKeyIndex] ? (
         <KeyEditDialog

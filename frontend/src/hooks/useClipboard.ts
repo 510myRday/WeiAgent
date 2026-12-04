@@ -14,11 +14,15 @@ async function writeClipboardText(text: string) {
   textarea.setAttribute('readonly', '');
   textarea.style.position = 'fixed';
   textarea.style.opacity = '0';
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand('copy');
-  textarea.remove();
-  if (!copied) throw new Error('Clipboard copy failed');
+  try {
+    textarea.select();
+    if (!document.execCommand('copy')) throw new Error('Clipboard copy failed');
+  } finally {
+    textarea.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
 }
 
 export function useClipboard(resetDelayMs = 1600) {
@@ -26,17 +30,23 @@ export function useClipboard(resetDelayMs = 1600) {
   const { toast } = useFeedback();
   const [copied, setCopied] = useState(false);
   const resetTimerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    if (resetTimerRef.current !== undefined) {
-      window.clearTimeout(resetTimerRef.current);
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (resetTimerRef.current !== undefined) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
   }, []);
 
   const copy = useCallback(async (text: string) => {
     if (!text) return false;
     try {
       await writeClipboardText(text);
+      if (!mountedRef.current) return true;
       setCopied(true);
       toast.success(t('notification.copied'));
       if (resetTimerRef.current !== undefined) {
@@ -48,6 +58,7 @@ export function useClipboard(resetDelayMs = 1600) {
       }, resetDelayMs);
       return true;
     } catch {
+      if (!mountedRef.current) return false;
       setCopied(false);
       toast.error(t('notification.copyFailed'));
       return false;

@@ -16,3 +16,5 @@ export { PaneHeader } from './PaneHeader';
 export { SearchInput } from './SearchInput';
 export { useDismissiblePopover } from './useDismissiblePopover';
 export { InheritToggle } from './InheritToggle';
+
+export { Tabs } from './Tabs';

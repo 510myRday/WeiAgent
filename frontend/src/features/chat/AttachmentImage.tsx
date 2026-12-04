@@ -1,7 +1,7 @@
-import { useEffect, useState, type ImgHTMLAttributes } from 'react';
+import { useMemo, useState, type ImgHTMLAttributes } from 'react';
 
 import type { ImageAttachment } from '../../types';
-import { apiAuthorizationHeaders } from '../../apiAuth';
+import { useObjectUrl } from '../../hooks/useObjectUrl';
 import { attachmentImageUrl } from './imageAttachments';
 
 type AttachmentImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
@@ -9,40 +9,11 @@ type AttachmentImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
 };
 
 export function AttachmentImage({ attachment, onError, ...props }: AttachmentImageProps) {
-  const [displaySource, setDisplaySource] = useState('');
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let objectUrl = '';
-    const controller = new AbortController();
-    const source = attachmentImageUrl(attachment);
-    setDisplaySource(attachment.source_type === 'local' ? '' : source);
-    setFailed(false);
-
-    if (attachment.source_type === 'local') {
-      void fetch(source, {
-        credentials: 'same-origin',
-        headers: apiAuthorizationHeaders(),
-        signal: controller.signal,
-      })
-        .then((response) => {
-          if (!response.ok) throw new Error(response.statusText);
-          return response.blob();
-        })
-        .then((blob) => {
-          objectUrl = URL.createObjectURL(blob);
-          setDisplaySource(objectUrl);
-        })
-        .catch((error: unknown) => {
-          if (!(error instanceof DOMException && error.name === 'AbortError')) setFailed(true);
-        });
-    }
-
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [attachment]);
+  const source = useMemo(() => attachmentImageUrl(attachment), [attachment]);
+  const result = useObjectUrl(source, attachment.source_type === 'local');
+  const displaySource = attachment.source_type === 'local' ? result.url : source;
+  const [failedSource, setFailedSource] = useState('');
+  const failed = result.failed || failedSource === source;
 
   if (!displaySource || failed) return null;
   return (
@@ -52,7 +23,7 @@ export function AttachmentImage({ attachment, onError, ...props }: AttachmentIma
       alt={props.alt ?? ''}
       referrerPolicy="no-referrer"
       onError={(event) => {
-        setFailed(true);
+        setFailedSource(source);
         onError?.(event);
       }}
     />

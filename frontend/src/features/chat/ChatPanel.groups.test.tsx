@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { FeedbackProvider } from '../../components/ui';
@@ -66,7 +66,7 @@ test('opens groups and multiple group histories exclusively in the group section
   const onAgentChange = vi.fn();
   const { rerender } = render(panel({ mode: 'groups', activeAgentId: 'member', onAgentChange }));
   const group = await screen.findByRole('button', { name: /Product team/ });
-  expect(screen.getByRole('button', { name: 'Create group' })).toBeVisible();
+  expect(screen.getAllByRole('button', { name: 'Create group' })[0]).toBeVisible();
   expect(screen.queryByRole('button', { name: /Specialist/ })).not.toBeInTheDocument();
   fireEvent.click(group);
   await waitFor(() => expect(api.listConversations).toHaveBeenCalledWith('group:team'));
@@ -110,16 +110,29 @@ test('does not carry a group transcript into an agent chat after switching modes
   expect(onAgentChange).not.toHaveBeenCalled();
 });
 
-test('places the independent group navigation between chat and agent management', () => {
+test('groups everyday work before capability management', () => {
   localStorage.setItem('weiagent-locale', 'en');
   const navigate = vi.fn();
   const { container } = render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
-  expect([...container.querySelectorAll('nav button')].slice(0, 3).map((button) => button.getAttribute('aria-label'))).toEqual(['Chat', 'Group chats', 'Agents']);
+  expect([...container.querySelectorAll('nav button')].slice(0, 3).map((button) => button.getAttribute('aria-label'))).toEqual(['Chat', 'Group chats', 'Scheduled tasks']);
   const group = screen.getByRole('button', { name: 'Group chats' });
   expect(group).toHaveAttribute('aria-current', 'page');
   expect(screen.getByRole('button', { name: 'Chat' })).not.toHaveAttribute('aria-current');
   fireEvent.click(group);
   expect(navigate).toHaveBeenCalledWith('groups');
+});
+
+test('the more menu keeps every management destination and preferences reachable', async () => {
+  localStorage.setItem('weiagent-locale', 'en');
+  const navigate = vi.fn();
+  render(<I18nProvider><FeedbackProvider><Sidebar activeNav="chat" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'More' }));
+  const more = await screen.findByRole('dialog', { name: 'More' });
+  expect(within(more).getByRole('button', { name: 'Agents' })).toBeVisible();
+  expect(within(more).getByRole('button', { name: '中文' })).toBeVisible();
+  fireEvent.click(within(more).getByRole('button', { name: 'Settings' }));
+  expect(navigate).toHaveBeenCalledWith('settings');
+  expect(screen.queryByRole('dialog', { name: 'More' })).not.toBeInTheDocument();
 });
 
 test('polls group task status without reloading the same transcript', async () => {
@@ -185,4 +198,19 @@ test('reconciles messages received from WeChat even when group tasks do not chan
   vi.mocked(api.listConversations).mockResolvedValue(fixtures.conversations.map((c) => c.id === 'topic-a' ? { ...c, message_count: 2, updated_at: '2026-12-03T01:00:00Z' } : c));
   vi.mocked(api.readConversationMessages).mockResolvedValue({ messages: [{ id: 'external-reply', agent_id: 'main', conversation_id: 'topic-a', role: 'assistant', content: 'Reply from WeChat', status: 'done', created_at: '2026-12-03T01:00:00Z' }], has_more: false, next_cursor: null, usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0 } });
   await waitFor(() => expect(container.querySelector('.message-list-virtualizer')).toBeInTheDocument(), { timeout: 3000 });
+});
+
+test('an unselected chat has one central recovery action and hides the inactive composer', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  const onCreateAgent = vi.fn();
+  const { container, rerender } = render(panel({ onCreateAgent }));
+  const main = screen.getByRole('region', { name: 'Conversation' });
+  await waitFor(() => expect(main.querySelector('.empty-state-action')).not.toBeNull());
+  expect(main.querySelector('.configuration-required')).toBeNull();
+  expect(container.querySelector('.chat-composer-stack')).toHaveAttribute('hidden');
+  const action = main.querySelector<HTMLButtonElement>('.empty-state-action button')!;
+  fireEvent.click(action);
+  expect(onCreateAgent).toHaveBeenCalledOnce();
+  rerender(panel({ activeAgentId: 'member' }));
+  expect(container.querySelector('.chat-composer-stack')).not.toHaveAttribute('hidden');
 });

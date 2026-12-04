@@ -4,6 +4,9 @@ import QRCode from 'qrcode';
 import { connectChannel, createConversation, deleteChannel, disconnectChannel, listChannels, listConversations, listGroups, retryChannelMessages, saveChannel, submitChannelPin } from '../../api';
 import type { ChatChannel, ChatChannelPayload, ChatGroup, Conversation } from '../../types';
 import { Button, Dialog, EmptyState, FormField, IconButton, useFeedback } from '../../components/ui';
+import { usePolling } from '../../hooks/usePolling';
+import { useSessionState } from '../../hooks/useSessionState';
+import { useConfirmClose } from '../../hooks/useConfirmClose';
 import { useI18n } from '../../i18n';
 import { userErrorMessage } from '../../utils/userError';
 
@@ -14,7 +17,7 @@ const COMMANDS = [
   ['/plan 内容', 'plan'], ['/skill 名称 内容', 'skill'], ['/mcp 名称 内容', 'mcp'], ['/tool web_search 内容', 'tool'], ['/shortcuts', 'shortcuts'], ['/approvals', 'approvals'], ['/approve ID', 'approve'], ['/reject ID', 'reject'], ['/help', 'help'],
 ] as const;
 
-export function ChannelSettings() {
+export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void }) {
   const { t, locale } = useI18n();
   const { toast, confirm } = useFeedback();
   const [channels, setChannels] = useState<ChatChannel[]>([]);
@@ -22,12 +25,13 @@ export function ChannelSettings() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState('');
-  const [editor, setEditor] = useState<{ id?: string } | null>(null);
-  const [form, setForm] = useState<ChatChannelPayload>(EMPTY_FORM);
+  const [editor, setEditor] = useSessionState<{ id?: string } | null>('channel-editor', null);
+  const [form, setForm] = useSessionState<ChatChannelPayload>('channel-form', EMPTY_FORM);
   const [sessions, setSessions] = useState<Conversation[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState('');
-  const [newTitle, setNewTitle] = useState('');
+  const [newTitle, setNewTitle] = useSessionState('channel-new-title', '');
+  const [sessionsRetry, setSessionsRetry] = useState(0);
   const [formError, setFormError] = useState('');
   const [loginId, setLoginId] = useState('');
   const [qrImage, setQrImage] = useState('');
@@ -55,11 +59,9 @@ export function ChannelSettings() {
   useEffect(() => {
     alive.current = true;
     void refresh(true);
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 2000);
-    const onVisible = () => { if (!document.hidden) void refresh(); };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => { alive.current = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+    return () => { alive.current = false; };
   }, [refresh]);
+  usePolling(() => refresh(), 2000, true, false);
 
   useEffect(() => {
     let cancelled = false;
@@ -72,7 +74,7 @@ export function ChannelSettings() {
     }).catch((cause) => { if (!cancelled) setSessionsError(userErrorMessage(cause, { summary: t('channels.sessionsFailed') })); })
       .finally(() => { if (!cancelled) setSessionsLoading(false); });
     return () => { cancelled = true; };
-  }, [editor, form.group_id, t]);
+  }, [editor, form.group_id, t, sessionsRetry]);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,6 +134,10 @@ export function ChannelSettings() {
   }
 
   const editorBusy = busy === 'save';
+  const requestEditorClose = useConfirmClose(() => {
+    const original = channels.find((channel) => channel.id === editor?.id);
+    return original ? form.name !== original.name || form.group_id !== original.group_id || form.conversation_id !== original.conversation_id : Boolean(form.group_id || form.conversation_id || newTitle || form.name !== t('channels.defaultName'));
+  }, editorBusy, () => setEditor(null));
   const canSave = Boolean(form.name.trim() && form.group_id && form.conversation_id && !sessionsLoading && !sessionsError && !busy);
   return (
     <div className="channel-page">
@@ -176,13 +182,13 @@ export function ChannelSettings() {
         <div className="channel-command-list">{COMMANDS.map(([command, key]) => <div key={key}><code>{command}</code><span>{t(`channels.commands.${key}`)}</span></div>)}</div>
         <p className="channel-guide-note">{t('channels.guideNote')}</p>
       </details>
-      <Dialog open={editor !== null} title={t(editor?.id ? 'channels.editTitle' : 'channels.add')} description={t('channels.editorDescription')} icon={<MessageSquare size={20} />} closeLabel={t('common.close')} onClose={editorBusy ? undefined : () => setEditor(null)} closeOnBackdrop={!editorBusy} footer={<><Button disabled={editorBusy} onClick={() => setEditor(null)}>{t('common.cancel')}</Button><Button variant="primary" form="channel-form" type="submit" disabled={!canSave} icon={editorBusy ? <LoaderCircle size={15} className="is-spinning" /> : <Check size={15} />}>{t('common.save')}</Button></>}>
+      <Dialog open={editor !== null} title={t(editor?.id ? 'channels.editTitle' : 'channels.add')} description={t('channels.editorDescription')} icon={<MessageSquare size={20} />} closeLabel={t('common.close')} onClose={editorBusy ? undefined : () => void requestEditorClose()} closeOnBackdrop={false} busy={editorBusy} footer={<><Button disabled={editorBusy} onClick={() => void requestEditorClose()}>{t('common.cancel')}</Button><Button variant="primary" form="channel-form" type="submit" disabled={!canSave} icon={editorBusy ? <LoaderCircle size={15} className="is-spinning" /> : <Check size={15} />}>{t('common.save')}</Button></>}>
         <form id="channel-form" className="form-grid" onSubmit={(event) => void save(event)}>
           <FormField label={t('channels.name')} htmlFor="channel-name" required><input id="channel-name" value={form.name} maxLength={80} required disabled={editorBusy} onChange={(event) => setForm({ ...form, name: event.target.value })} /></FormField>
           <FormField label={t('channels.group')} htmlFor="channel-group" required><select id="channel-group" value={form.group_id} required disabled={editorBusy} onChange={(event) => setForm({ ...form, group_id: event.target.value, conversation_id: '' })}><option value="">{t('channels.selectGroup')}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></FormField>
-          {groups.length === 0 ? <p className="form-field-hint">{t('channels.noGroups')}</p> : null}
+          {groups.length === 0 ? <div className="inline-status"><p>{t('channels.noGroups')}</p>{onCreateGroup ? <Button onClick={onCreateGroup}>{t('group.create')}</Button> : null}</div> : null}
           <FormField label={t('channels.session')} htmlFor="channel-session" required hint={t('channels.sessionHint')}><select id="channel-session" value={form.conversation_id} required disabled={!form.group_id || sessionsLoading || editorBusy} onChange={(event) => setForm({ ...form, conversation_id: event.target.value })}><option value="">{t(sessionsLoading ? 'channels.loading' : 'channels.selectSession')}</option>{sessions.map((session) => <option key={session.id} value={session.id}>{session.title} · {session.id.slice(0, 8)}</option>)}<option value="__new__">{t('channels.newSession')}</option></select></FormField>
-          {sessionsError ? <p className="channel-inline-error" role="alert">{sessionsError}</p> : null}
+          {sessionsError ? <div className="page-recovery" role="alert"><span>{sessionsError}</span><Button type="button" onClick={() => setSessionsRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {form.conversation_id === '__new__' ? <FormField label={t('channels.sessionName')} htmlFor="channel-session-name"><input id="channel-session-name" value={newTitle} maxLength={80} placeholder={t('channels.defaultSession')} disabled={editorBusy} onChange={(event) => setNewTitle(event.target.value)} /></FormField> : null}
           {formError ? <p className="channel-inline-error" role="alert">{formError}</p> : null}
         </form>

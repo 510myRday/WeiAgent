@@ -270,7 +270,7 @@ export const SourceCard = memo(function SourceCard({
             role="group"
             aria-label={t('tools.webSearch.sourcePriority', { index: String(index + 1) })}
           >
-            <IconButton
+            <IconButton size="sm"
               type="button"
               variant="ghost"
               className="web-search-source__reorder-btn"
@@ -280,7 +280,7 @@ export const SourceCard = memo(function SourceCard({
             >
               <ArrowUp size={15} />
             </IconButton>
-            <IconButton
+            <IconButton size="sm"
               type="button"
               variant="ghost"
               className="web-search-source__reorder-btn"
@@ -534,7 +534,7 @@ export const SourceCard = memo(function SourceCard({
                                     {keyLabels[keyIndex].trim()}
                                   </small>
                                 ) : null}
-                                <IconButton
+                                <IconButton size="sm"
                                   type="button"
                                   variant="ghost"
                                   className="web-search-key-card__edit"
@@ -568,7 +568,7 @@ export const SourceCard = memo(function SourceCard({
                             ) : null}
                           </div>
                           <div className="web-search-key-card__actions">
-                            <IconButton
+                            <IconButton size="sm"
                               type="button"
                               variant="ghost"
                               className="web-search-key-card__check"
@@ -581,7 +581,7 @@ export const SourceCard = memo(function SourceCard({
                                 ? <LoaderCircle size={14} className="is-spinning" />
                                 : <ScanSearch size={15} />}
                             </IconButton>
-                            <IconButton
+                            <IconButton size="sm"
                               type="button"
                               variant="ghost"
                               className="web-search-key-card__remove"

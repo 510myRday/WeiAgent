@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { useState, type ComponentProps } from 'react';
 
@@ -17,8 +17,12 @@ const usage = {
 };
 
 beforeEach(() => {
+  localStorage.clear();
   localStorage.setItem('weiagent-locale', 'zh');
+  composerTestKey += 1;
 });
+
+let composerTestKey = 0;
 
 function renderComposer(overrides: Partial<ComponentProps<typeof ChatComposer>> = {}) {
   const defaults = getComposerDefaults();
@@ -42,7 +46,7 @@ function getComposerDefaults(): ComponentProps<typeof ChatComposer> {
     isSending: false,
     isSavingModel: false,
     isModelSavePending: false,
-    draftKey: 'chat-composer-test',
+    draftKey: `chat-composer-test-${composerTestKey}`,
     supportsImages: true,
     supportsImageGeneration: false,
     generationMode: 'chat',
@@ -452,10 +456,10 @@ test('selects multiple group members and sends one direct mention batch', () => 
   const input = screen.getByRole('textbox');
   fireEvent.change(input, { target: { value: '@Spe' } });
   expect(screen.getByText('Poster and visual specialist')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Specialist' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Specialist' }));
   fireEvent.change(input, { target: { value: '@' } });
   expect(screen.queryByRole('button', { name: 'Specialist' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Reviewer' }));
   expect(container.querySelectorAll('.group-member-mention')).toHaveLength(2);
   expect(screen.queryByText('直接对话，不触发主智能体')).not.toBeInTheDocument();
   fireEvent.change(input, { target: { value: 'Please review this' } });
@@ -470,4 +474,30 @@ test('selects multiple group members and sends one direct mention batch', () => 
   );
   expect(screen.queryByText('@Specialist')).not.toBeInTheDocument();
   expect(screen.queryByText('@Reviewer')).not.toBeInTheDocument();
+});
+
+test('switching conversations preserves text and attached images without waiting for the text debounce', async () => {
+  const firstKey = `draft-roundtrip-${composerTestKey}`;
+  const defaults = getComposerDefaults();
+  const view = (draftKey: string) => <I18nProvider><FeedbackProvider><ChatComposer {...defaults} draftKey={draftKey} /></FeedbackProvider></I18nProvider>;
+  const { container, rerender } = render(view(firstKey));
+  await act(async () => {});
+  fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: 'Keep my reference' } });
+  fireEvent.drop(container.querySelector('.composer-box')!, { dataTransfer: { types: ['Files'], files: [new File(['image'], 'reference.png', { type: 'image/png' })], dropEffect: 'none' } });
+  await screen.findByRole('button', { name: '打开原图: reference.png' });
+  rerender(view(`${firstKey}-other`));
+  await act(async () => {});
+  rerender(view(firstKey));
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '消息' })).toHaveValue('Keep my reference'));
+  expect(await screen.findByRole('button', { name: '打开原图: reference.png' })).toBeVisible();
+});
+
+test('an IME confirmation never submits a message or accepts a mention', async () => {
+  const onSend = vi.fn();
+  renderComposer({ onSend, mentionMembers: [{ id: 'member-ime', name: '测试成员', description: '', avatar_icon: 'bot', avatar_color: '#168447', model_provider_id: '', model_id: '', is_builtin: false, created_at: '', updated_at: '' }] });
+  const input = screen.getByRole('textbox', { name: '消息' });
+  fireEvent.change(input, { target: { value: '@' } });
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true, keyCode: 229 });
+  expect(input).toHaveValue('@');
+  expect(onSend).not.toHaveBeenCalled();
 });

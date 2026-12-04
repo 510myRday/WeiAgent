@@ -3,7 +3,8 @@ import { AlertCircle, Braces, Cable, CheckCircle2, ChevronDown, ChevronUp, Code2
 
 import type { McpIdentityHeader, McpOAuthConfig, McpServer, McpServerDraft, McpTransport } from '../../toolTypes';
 import { useI18n } from '../../i18n';
-import { Button, Dialog, FormField, IconButton } from '../../components/ui';
+import { useConfirmClose } from '../../hooks/useConfirmClose';
+import { Button, Dialog, FormField, IconButton, Tabs } from '../../components/ui';
 import {
   EMPTY_MCP_DRAFT,
   draftFromServer,
@@ -54,6 +55,10 @@ export function McpServerDialog({
   const gutterRef = useRef<HTMLDivElement>(null);
   const dirtyRef = useRef(false);
   const initializedServerRef = useRef<string | null>(null);
+  const requestClose = useConfirmClose(() => dirtyRef.current, saving || testing, onClose, () => {
+    dirtyRef.current = false;
+    initializedServerRef.current = null;
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -245,17 +250,19 @@ export function McpServerDialog({
     <Dialog
       open={open}
       title={server ? t('tools.mcp.editTitle') : t('tools.mcp.addTitle')}
-      description={t('tools.mcp.dialogDescription')}
+      description={t('ux.mcpSaveTestHint')}
       icon={<Cable size={21} />}
       closeLabel={t('common.close')}
-      onClose={onClose}
+      onClose={() => void requestClose()}
+      busy={saving || testing}
+      closeOnBackdrop={false}
       size="xl"
       className="mcp-server-dialog"
       bodyClassName="mcp-server-dialog__body"
       footer={(
         <>
           <Button variant="secondary" type="button" disabled={!canSubmit} onClick={() => void onTest(draft)} icon={<TestTube2 size={15} />}>
-            {testing ? t('tools.mcp.testing') : t('tools.mcp.testConnection')}
+            {testing ? t('tools.mcp.testing') : t('ux.saveAndTest')}
           </Button>
           <Button variant="primary" type="button" disabled={!canSubmit} onClick={() => void onSave(draft)} icon={<Save size={15} />}>
             {saving ? t('common.saving') : t('common.save')}
@@ -263,11 +270,12 @@ export function McpServerDialog({
         </>
       )}
     >
+      <fieldset className="editor-fieldset" disabled={saving || testing}>
       <div className="mcp-editor-toolbar">
-        <div className="mcp-editor-mode" role="tablist" aria-label={t('tools.mcp.editorMode')}>
-          <button type="button" className={mode === 'visual' ? 'is-active' : ''} onClick={() => switchMode('visual')} role="tab" aria-selected={mode === 'visual'}><Eye size={15} />{t('tools.mcp.visualMode')}</button>
-          <button type="button" className={mode === 'json' ? 'is-active' : ''} onClick={() => switchMode('json')} role="tab" aria-selected={mode === 'json'}><Code2 size={15} />{t('tools.mcp.jsonMode')}</button>
-        </div>
+        <Tabs idPrefix="mcp-editor" label={t('tools.mcp.editorMode')} value={mode} onChange={switchMode} items={[
+          { key: 'visual', panelId: 'mcp-editor-panel', label: t('tools.mcp.visualMode'), icon: <Eye size={15} /> },
+          { key: 'json', panelId: 'mcp-editor-panel', label: t('tools.mcp.jsonMode'), icon: <Code2 size={15} /> },
+        ]} />
         <label className="mcp-enable-row">
           <span>{t('tools.mcp.enabled')}</span>
           <span className="toggle-switch mcp-enable-toggle">
@@ -276,6 +284,7 @@ export function McpServerDialog({
           </span>
         </label>
       </div>
+      <div id="mcp-editor-panel" role="tabpanel" aria-labelledby={`mcp-editor-tab-${mode}`}>
       {mode === 'json' ? (
         <FormField label={t('tools.mcp.jsonConfig')} htmlFor="mcp-json-config" hint={effectiveJsonError || t('tools.mcp.jsonHint')}>
           <div className={`mcp-json-editor-shell${effectiveJsonError ? ' has-error' : ''}`}>
@@ -300,7 +309,7 @@ export function McpServerDialog({
               {effectiveJsonError ? <AlertCircle size={14} /> : <CheckCircle2 size={14} />}
               {effectiveJsonError || t('tools.mcp.jsonValid')}
             </span>
-            <Button variant="ghost" type="button" disabled={saving || testing} onClick={formatJson} icon={<Braces size={15} />}>
+            <Button size="sm" variant="ghost" type="button" disabled={saving || testing} onClick={formatJson} icon={<Braces size={15} />}>
               {t('tools.mcp.formatJson')}
             </Button>
           </div>
@@ -333,7 +342,7 @@ export function McpServerDialog({
               <FormField label={<span className="mcp-label-with-help">{t('tools.mcp.args')}<span title={t('tools.mcp.argsHelp')}><HelpCircle size={14} /></span></span>} htmlFor="mcp-args" hint={t('tools.mcp.argsHint')}><input id="mcp-args" value={stdioArgsText} placeholder={t('tools.mcp.argsPlaceholder')} onChange={(event) => updateStdioArgs(event.target.value)} /></FormField>
               <FormField
                 label={<span className="mcp-label-with-help">{t('tools.mcp.environment')}<span title={t('tools.mcp.environmentHelp')}><HelpCircle size={14} /></span></span>}
-                action={<IconButton variant="ghost" type="button" label={t('tools.mcp.addEnvironment')} onClick={addEnvironmentRow}><Plus size={15} /></IconButton>}
+                action={<IconButton size="sm" variant="ghost" type="button" label={t('tools.mcp.addEnvironment')} onClick={addEnvironmentRow}><Plus size={15} /></IconButton>}
                 hint={t('tools.mcp.keyValueHint')}
               >
                 <div className="mcp-environment-editor">
@@ -359,6 +368,7 @@ export function McpServerDialog({
                         onChange={(event) => updateEnvironmentRow(row.id, { value: event.target.value, preserved: false })}
                       />
                       <IconButton
+                        size="sm"
                         variant="ghost"
                         type="button"
                         label={row.visible ? t('tools.mcp.hideEnvironmentValue') : t('tools.mcp.showEnvironmentValue')}
@@ -366,7 +376,7 @@ export function McpServerDialog({
                       >
                         {row.visible ? <EyeOff size={15} /> : <Eye size={15} />}
                       </IconButton>
-                      <IconButton variant="ghost" type="button" label={t('tools.mcp.removeEnvironment')} onClick={() => removeEnvironmentRow(row.id)}>
+                      <IconButton size="sm" variant="ghost" type="button" label={t('tools.mcp.removeEnvironment')} onClick={() => removeEnvironmentRow(row.id)}>
                         <X size={15} />
                       </IconButton>
                     </div>
@@ -449,6 +459,8 @@ export function McpServerDialog({
           </section>
         </div>
       )}
+      </div>
+      </fieldset>
     </Dialog>
   );
 }

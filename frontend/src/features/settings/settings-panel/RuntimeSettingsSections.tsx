@@ -40,10 +40,13 @@ export const RuntimeSection = memo(function RuntimeSection({ settingsForm, onPat
           type="number"
           min={1}
           max={65535}
+          aria-invalid={!Number.isInteger(settingsForm.port) || settingsForm.port < 1 || settingsForm.port > 65535}
+          aria-describedby={!Number.isInteger(settingsForm.port) || settingsForm.port < 1 || settingsForm.port > 65535 ? 'settings-port-error' : undefined}
           value={settingsForm.port}
           onChange={(e) => onPatch({ port: Number(e.target.value) })}
           required
         />
+        {!Number.isInteger(settingsForm.port) || settingsForm.port < 1 || settingsForm.port > 65535 ? <p id="settings-port-error" className="error-text" role="alert">{t('ux.portRange')}</p> : null}
         <FormField label={t('settings.logLevel')} htmlFor="settings-log" required>
           <select
             id="settings-log"

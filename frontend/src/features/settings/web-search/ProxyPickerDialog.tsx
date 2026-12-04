@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { CircleAlert, CircleX, ExternalLink, LoaderCircle, Network, Pin, Search } from 'lucide-react';
 
 import type { IpProxy, IpProxyProtocol } from '../../../types';
-import { sortIpProxies } from '../IpProxySettings';
+import { sortIpProxies } from '../ipProxyUtils';
 import { useI18n } from '../../../i18n';
 import { Button, Dialog } from '../../../components/ui';
 import type { ProxyLatencySort } from './types';
@@ -32,15 +32,11 @@ export function ProxyPickerDialog({
 
   const selectedProxy = ipProxies.find((proxy) => (
     proxy.url === value
-    && proxy.enabled
-    && proxy.status === 'available'
   )) ?? null;
   const filteredIpProxies = useMemo(() => {
     const query = proxySearch.trim().toLocaleLowerCase();
     const eligibleProxies = ipProxies.filter((proxy) => (
-      proxy.enabled
-      && proxy.status === 'available'
-      && (
+      (
         (!query || [proxy.name, proxy.url, proxy.ip_address, proxy.country, proxy.region, proxy.city]
           .some((value) => value?.toLocaleLowerCase().includes(query)))
         && (proxyProtocolFilter === 'all' || proxy.protocol === proxyProtocolFilter)
@@ -106,7 +102,7 @@ export function ProxyPickerDialog({
       </div>
       <div className="web-search-proxy-picker-dialog__summary">
         <span>{t('tools.webSearch.proxyPickerCount', { count: filteredIpProxies.length })}</span>
-        {selectedProxy ? <span>{t('tools.webSearch.proxyPickerSelected', { name: selectedProxy.name })}</span> : null}
+        {selectedProxy ? <span>{t('tools.webSearch.proxyPickerSelected', { name: selectedProxy.name })}{!selectedProxy.enabled || selectedProxy.status !== 'available' ? ` · ${t('ux.proxySelectionUnavailable')}` : ''}</span> : value ? <span>{t('ux.proxySelectionUnavailable')}</span> : null}
       </div>
       {isLoading ? (
         <div className="web-search-proxy-picker-dialog__empty" role="status">
@@ -134,6 +130,7 @@ export function ProxyPickerDialog({
               type="button"
               role="option"
               aria-selected={proxy.url === value}
+              disabled={!proxy.enabled || proxy.status !== 'available'}
               className={`web-search-proxy-option${proxy.url === value ? ' is-selected' : ''}`}
               onClick={() => onSelect(proxy.url)}
             >
@@ -145,7 +142,7 @@ export function ProxyPickerDialog({
                   <span>{proxy.name}</span>
                 </strong>
                 <code title={proxy.url}>{displayProxyUrl(proxy.url)}</code>
-                <small>{formatProxyLocation(proxy)}</small>
+                <small>{!proxy.enabled ? t('ux.proxyDisabled') : proxy.status !== 'available' ? t('ux.proxyNotReady', { status: t(`ipProxy.status.${proxy.status}`) }) : formatProxyLocation(proxy)}</small>
               </span>
               <span className="web-search-proxy-option__meta">
                 <span className="web-search-proxy-option__badge is-protocol">

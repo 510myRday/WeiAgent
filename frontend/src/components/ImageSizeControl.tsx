@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { useI18n } from '../i18n';
-import { Button, Dialog } from './ui';
+import { Button, Dialog, Tabs } from './ui';
 
 const IMAGE_SIZE_OPTIONS = [
   'auto',
@@ -129,26 +129,11 @@ export function ImageSizeControl({
         )}
       >
         <form id="image-size-custom-form" className="image-size-custom-dialog__form" onSubmit={handleCustomSubmit}>
-          <div className="image-size-custom-dialog__mode" role="tablist" aria-label={t('provider.imageCustomModeLabel')}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={customMode === 'dimensions'}
-              className={customMode === 'dimensions' ? 'is-active' : ''}
-              onClick={() => changeCustomMode('dimensions')}
-            >
-              {t('provider.imageCustomDimensions')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={customMode === 'ratio'}
-              className={customMode === 'ratio' ? 'is-active' : ''}
-              onClick={() => changeCustomMode('ratio')}
-            >
-              {t('provider.imageCustomRatio')}
-            </button>
-          </div>
+          <Tabs idPrefix="image-size-mode" label={t('provider.imageCustomModeLabel')} value={customMode} onChange={changeCustomMode} items={[
+            { key: 'dimensions', panelId: 'image-size-mode-panel', label: t('provider.imageCustomDimensions') },
+            { key: 'ratio', panelId: 'image-size-mode-panel', label: t('provider.imageCustomRatio') },
+          ]} />
+          <div className="image-size-custom-dialog__form" id="image-size-mode-panel" role="tabpanel" aria-labelledby={`image-size-mode-tab-${customMode}`}>
           <label htmlFor="image-size-custom-input">
             {customMode === 'dimensions' ? t('provider.imageCustomDimensions') : t('provider.imageCustomRatio')}
           </label>
@@ -176,6 +161,7 @@ export function ImageSizeControl({
               {t('provider.imageCustomInvalid')}
             </span>
           ) : null}
+          </div>
         </form>
       </Dialog>
     </div>

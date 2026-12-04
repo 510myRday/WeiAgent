@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, FormEvent } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef, useMemo, FormEvent } from 'react';
 import {
   ArrowLeft,
   KeyRound,
@@ -28,8 +28,6 @@ import { PanelShell } from '../../components/layout';
 import { AutoSaveIndicator, Button, FormField, ListItem, PaneHeader, useFeedback } from '../../components/ui';
 import { userErrorMessage } from '../../utils/userError';
 import { sortByName } from '../../utils/sort';
-import { IpProxySettings } from './IpProxySettings';
-import { ChannelSettings } from './ChannelSettings';
 import { ProxyPickerDialog } from './web-search/ProxyPickerDialog';
 import {
   clearNewProviderDraft,
@@ -80,6 +78,8 @@ interface SettingsPanelProps {
   onProviderRemove: (id: string) => Promise<void>;
   onOpenMain: () => void;
   onBackToList: () => void;
+  onCreateGroup?: () => void;
+  onSectionChange?: (section: SettingsSection) => void;
 }
 
 type PendingToolDefaultsSave = {
@@ -89,6 +89,8 @@ type PendingToolDefaultsSave = {
 };
 
 const TOOL_DEFAULTS_CONTEXT_KEY = 'global-tool-defaults';
+const IpProxySettings = lazy(() => import('./IpProxySettings').then((module) => ({ default: module.IpProxySettings })));
+const ChannelSettings = lazy(() => import('./ChannelSettings').then((module) => ({ default: module.ChannelSettings })));
 
 
 export function SettingsPanel({
@@ -104,10 +106,13 @@ export function SettingsPanel({
   onProviderRemove,
   onOpenMain,
   onBackToList,
+  onCreateGroup,
+  onSectionChange,
 }: SettingsPanelProps) {
   const { t } = useI18n();
   const { confirm, toast } = useFeedback();
-  const [activeSection, setActiveSection] = useState<SettingsSection>('runtime');
+  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
+  const changeSection = (section: SettingsSection) => { setActiveSection(section); onSectionChange?.(section); onOpenMain(); };
   const [providerForm, setProviderForm] = useState(
     () => loadNewProviderDraft()?.form ?? defaultProviderForm,
   );
@@ -371,7 +376,7 @@ export function SettingsPanel({
     if (!runtimeDirty) return;
 
     if (!isValidRuntimeSettings(settingsForm)) {
-      setAutoSaveStatus('pending');
+      setAutoSaveStatus('invalid');
       if (saveTimerRef.current !== undefined) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = undefined;
@@ -425,7 +430,7 @@ export function SettingsPanel({
 
     const payload = buildProviderPayload(providerForm);
     if (!payload) {
-      setProviderAutoSaveStatus('pending');
+      setProviderAutoSaveStatus('invalid');
       if (providerSaveTimerRef.current !== undefined) {
         window.clearTimeout(providerSaveTimerRef.current);
         providerSaveTimerRef.current = undefined;
@@ -829,7 +834,7 @@ export function SettingsPanel({
                 title={t('settings.title')}
                 subtitle={t('settings.description')}
                 leading={<Server size={18} />}
-                onClick={() => { setActiveSection('runtime'); onOpenMain(); }}
+                onClick={() => changeSection('runtime')}
               />
               <ListItem
                 type="button"
@@ -837,7 +842,7 @@ export function SettingsPanel({
                 title={t('settings.agentTitle')}
                 subtitle={t('settings.agentDescription')}
                 leading={<Brain size={18} />}
-                onClick={() => { setActiveSection('agent'); onOpenMain(); }}
+                onClick={() => changeSection('agent')}
               />
               <ListItem
                 type="button"
@@ -845,7 +850,7 @@ export function SettingsPanel({
                 title={t('provider.title')}
                 subtitle={t('provider.description')}
                 leading={<KeyRound size={18} />}
-                onClick={() => { setActiveSection('providers'); onOpenMain(); }}
+                onClick={() => changeSection('providers')}
               />
               <ListItem
                 type="button"
@@ -853,7 +858,7 @@ export function SettingsPanel({
                 title={t('ipProxy.title')}
                 subtitle={t('ipProxy.description')}
                 leading={<Network size={18} />}
-                onClick={() => { setActiveSection('proxies'); onOpenMain(); }}
+                onClick={() => changeSection('proxies')}
               />
               <ListItem
                 type="button"
@@ -861,7 +866,7 @@ export function SettingsPanel({
                 title={t('channels.title')}
                 subtitle={t('channels.navDescription')}
                 leading={<MessageSquare size={18} />}
-                onClick={() => { setActiveSection('channels'); onOpenMain(); }}
+                onClick={() => changeSection('channels')}
               />
             </div>
           </div>
@@ -901,7 +906,9 @@ export function SettingsPanel({
                   : activeSection === 'channels' ? t('channels.description')
                   : t('ipProxy.description')}
             actions={activeSection === 'providers'
-              ? <AutoSaveIndicator status={providerAutoSaveStatus} t={t} onRetry={retryProviderSaveNow} />
+              ? activeProvider
+                ? <AutoSaveIndicator status={providerAutoSaveStatus} t={t} onRetry={retryProviderSaveNow} />
+                : <span className="model-note-badge">{t('ux.createToSave')}</span>
               : (activeSection === 'proxies' || activeSection === 'channels')
                 ? undefined
                 : <AutoSaveIndicator
@@ -927,9 +934,9 @@ export function SettingsPanel({
               onRetryMaxLlmIterations={() => setToolDefaultsRequestKey((current) => current + 1)}
             />
           ) : activeSection === 'channels' ? (
-            <ChannelSettings />
+            <Suspense fallback={<p role="status">{t('sidebar.loading')}</p>}><ChannelSettings onCreateGroup={onCreateGroup} /></Suspense>
           ) : activeSection === 'proxies' ? (
-            <IpProxySettings onCountChange={setProxyCount} />
+            <Suspense fallback={<p role="status">{t('sidebar.loading')}</p>}><IpProxySettings onCountChange={setProxyCount} /></Suspense>
           ) : (
             <div className="provider-page">
               <div className="form-card provider-picker-bar">

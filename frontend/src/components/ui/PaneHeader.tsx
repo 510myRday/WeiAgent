@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { WorkspaceReturn } from '../layout/WorkspaceNavigation';
 
 type PaneHeaderProps = {
   title: ReactNode;
@@ -8,6 +9,7 @@ type PaneHeaderProps = {
   actions?: ReactNode;
   compact?: boolean;
   className?: string;
+  showWorkspaceReturn?: boolean;
 };
 
 export function PaneHeader({
@@ -18,7 +20,12 @@ export function PaneHeader({
   actions,
   compact = false,
   className = '',
+  showWorkspaceReturn = true,
 }: PaneHeaderProps) {
+  const contextualReturn = showWorkspaceReturn && className.split(/\s+/).includes('config-page-header')
+    ? <WorkspaceReturn />
+    : null;
+
   return (
     <header className={['pane-header', compact ? 'pane-header-compact' : '', className].filter(Boolean).join(' ')}>
       {leading}
@@ -27,7 +34,12 @@ export function PaneHeader({
         <h2>{title}</h2>
         {description ? <p>{description}</p> : null}
       </div>
-      {actions ? <div className="pane-actions">{actions}</div> : null}
+      {actions || contextualReturn ? (
+        <div className="pane-actions">
+          {actions}
+          {contextualReturn}
+        </div>
+      ) : null}
     </header>
   );
 }

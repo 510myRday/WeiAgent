@@ -49,6 +49,7 @@ import {
   useFeedback,
 } from '../../components/ui';
 import { useI18n } from '../../i18n';
+import { useConfirmClose } from '../../hooks/useConfirmClose';
 import { displayProxyUrl, proxyProtocolLabel } from '../../utils/proxy';
 import { userErrorMessage } from '../../utils/userError';
 import { formatCheckedAt } from './web-search/utils';
@@ -217,6 +218,12 @@ export function IpProxySettings({
     setImportText('');
     setImportRows([]);
   }
+
+  const requestDialogClose = useConfirmClose(() => {
+    if (dialog === 'import') return Boolean(importText.trim());
+    const original = proxies.find((proxy) => proxy.id === editingId);
+    return original ? proxyForm.name !== original.name || proxyForm.url !== original.url || proxyForm.enabled !== original.enabled : Boolean(proxyForm.name.trim() || proxyForm.url.trim());
+  }, isSubmitting, closeDialog);
 
   function handleImportTextChange(value: string) {
     setImportText(value);
@@ -683,7 +690,7 @@ export function IpProxySettings({
                       </td>
                       <td>
                         <div className="ip-proxy-row-actions">
-                          <IconButton
+                          <IconButton size="sm"
                             type="button"
                             variant="ghost"
                             label={t('ipProxy.testOne')}
@@ -692,10 +699,10 @@ export function IpProxySettings({
                           >
                             {isTesting ? <LoaderCircle size={15} className="is-spinning" /> : <Activity size={15} />}
                           </IconButton>
-                          <IconButton type="button" variant="ghost" label={t('ipProxy.edit')} disabled={isTesting || isDeleting} onClick={() => openEditDialog(proxy)}>
+                          <IconButton size="sm" type="button" variant="ghost" label={t('ipProxy.edit')} disabled={isTesting || isDeleting} onClick={() => openEditDialog(proxy)}>
                             <Pencil size={15} />
                           </IconButton>
-                          <IconButton
+                          <IconButton size="sm"
                             type="button"
                             variant="ghost"
                             active={proxy.is_pinned}
@@ -706,7 +713,7 @@ export function IpProxySettings({
                           >
                             <Pin size={15} fill={proxy.is_pinned ? 'currentColor' : 'none'} />
                           </IconButton>
-                          <IconButton type="button" variant="danger" label={t('ipProxy.delete')} disabled={isTesting || isDeleting || pinningIds.has(proxy.id)} onClick={() => void handleDelete(proxy)}>
+                          <IconButton size="sm" type="button" variant="danger" label={t('ipProxy.delete')} disabled={isTesting || isDeleting || pinningIds.has(proxy.id)} onClick={() => void handleDelete(proxy)}>
                             <Trash2 size={15} />
                           </IconButton>
                         </div>
@@ -728,11 +735,13 @@ export function IpProxySettings({
         description={t('ipProxy.formDescription')}
         icon={<ServerCog size={20} />}
         closeLabel={t('common.close')}
-        onClose={closeDialog}
+        onClose={() => void requestDialogClose()}
+        closeOnBackdrop={false}
+        busy={isSubmitting}
         size="md"
         footer={(
           <>
-            <Button type="button" variant="secondary" onClick={closeDialog} disabled={isSubmitting}>
+            <Button type="button" variant="secondary" onClick={() => void requestDialogClose()} disabled={isSubmitting}>
               {t('common.cancel')}
             </Button>
             <Button
@@ -805,13 +814,15 @@ export function IpProxySettings({
         description={t('ipProxy.importDescription')}
         icon={<Upload size={20} />}
         closeLabel={t('common.close')}
-        onClose={closeDialog}
+        onClose={() => void requestDialogClose()}
+        closeOnBackdrop={false}
+        busy={isSubmitting}
         size="lg"
         className="ip-proxy-import-dialog"
         bodyClassName="ip-proxy-import-dialog__body"
         footer={(
           <>
-            <Button type="button" variant="secondary" onClick={closeDialog} disabled={isSubmitting}>
+            <Button type="button" variant="secondary" onClick={() => void requestDialogClose()} disabled={isSubmitting}>
               {t('common.cancel')}
             </Button>
             <Button

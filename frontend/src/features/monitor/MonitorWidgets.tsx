@@ -61,6 +61,18 @@ export function calculateCostUsd(
   ) / 1_000_000;
 }
 
+/** Unknown pricing must not be presented as a free request. */
+export function hasCostEstimate(log: Pick<LlmLogEntry, 'provider_name' | 'model_id' | 'input_tokens' | 'output_tokens' | 'cache_write_tokens' | 'cache_read_tokens' | 'cost_usd'>, providers: ModelProvider[]): boolean {
+  const config = findModelConfig(providers, log.provider_name, log.model_id);
+  if (!config) return log.cost_usd != null && log.cost_usd > 0;
+  return [
+    [log.input_tokens, config.input_price],
+    [log.output_tokens, config.output_price],
+    [log.cache_read_tokens, config.cache_read_price],
+    [log.cache_write_tokens, config.cache_write_price],
+  ].every(([tokens, price]) => !tokens || price != null);
+}
+
 type LatencyTone =
   | 'under5'
   | 's5_10'

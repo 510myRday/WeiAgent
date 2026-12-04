@@ -1,0 +1,68 @@
+.ui-tabs,
+.workspace-tabs {
+  display: flex;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-1);
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  overscroll-behavior-inline: contain;
+}
+
+.ui-tab,
+.workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: max-content;
+  min-height: max(var(--button-height), var(--minimum-target-size));
+  flex: 1;
+  padding: 7px var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-snug);
+  white-space: nowrap;
+}
+
+.ui-tab:hover,
+.workspace-tab:hover {
+  background: var(--surface-hover);
+  color: var(--color-text);
+}
+
+.ui-tab[aria-selected='true'],
+.workspace-tab.active {
+  border-color: var(--border-strong);
+  background: var(--surface-pane);
+  color: var(--color-primary-deep);
+  box-shadow: var(--shadow-xs);
+}
+
+.ui-tab > svg {
+  flex-shrink: 0;
+}
+
+.ui-tab-count {
+  min-width: 20px;
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-xs);
+  background: var(--surface-active);
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-config-tabs {
+  margin-bottom: var(--section-gap);
+}
+
+.scheduling-list-tabs {
+  flex-shrink: 0;
+  margin: var(--space-3);
+}

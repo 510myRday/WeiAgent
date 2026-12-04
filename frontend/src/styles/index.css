@@ -6,6 +6,10 @@
 @import './layout.css';
 @import './components.css';
 @import './components/application.css';
+@import './components/controls.css';
+@import './components/panels.css';
+@import './components/navigation.css';
+@import './components/tabs.css';
 @import './features/chat.css';
 @import './features/groups.css';
 @import './features/agents.css';

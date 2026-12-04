@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import type {
   Agent,
   AgentProfile,
@@ -14,11 +14,14 @@ import {
   updateAgentProfile,
 } from '../api';
 import { readPersistedActiveAgentId, writePersistedActiveAgentId } from '../utils/navigationState';
+import { readWorkspaceRoute } from './useWorkspaceHistory';
 
 export function useAgents() {
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [activeAgentId, setActiveAgentId] = useState(readPersistedActiveAgentId);
+  const [initialRoute] = useState(readWorkspaceRoute);
+  const [activeAgentId, setActiveAgentId] = useState(() => initialRoute.agentId ?? readPersistedActiveAgentId());
   const [isLoadingAgents, setIsLoadingAgents] = useState(true);
+  const hasLoadedRef = useRef(false);
 
   useEffect(() => {
     writePersistedActiveAgentId(activeAgentId);
@@ -30,13 +33,14 @@ export function useAgents() {
       const next = await listAgents();
       setAgents(next);
       setActiveAgentId((current) =>
-        current && next.some((a) => a.id === current) ? current : next[0]?.id ?? '',
+        current && next.some((a) => a.id === current) ? current : !current && (hasLoadedRef.current || (initialRoute.nav === 'agents' && initialRoute.agentId === '')) ? '' : next[0]?.id ?? '',
       );
+      hasLoadedRef.current = true;
       return next;
     } finally {
       setIsLoadingAgents(false);
     }
-  }, []);
+  }, [initialRoute]);
 
   const addAgent = useCallback(async (payload: CreateAgentPayload) => {
     const created = await createAgent(payload);

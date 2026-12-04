@@ -1,4 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { mapConcurrent } from '../utils/async';
+import { writeComposerDraft } from '../features/chat/composerDrafts';
+import { writeChatDraft } from '../features/chat/chatDrafts';
 import { useI18n } from '../i18n';
 import type {
   AgentRun,
@@ -176,12 +179,12 @@ export function useConversations({
   const planModeCallIdsRef = useRef<Set<string>>(new Set());
   const planModeArgumentsRef = useRef('');
   const unreadConversationIdsRef = useRef(unreadConversationIdsByAgent);
-  const conversationSnapshotsRef = useRef<ConversationSnapshotMap>(
-    readJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, {}),
-  );
-  const conversationRunSnapshotsRef = useRef<ConversationRunSnapshotMap>(
-    readJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, {}),
-  );
+  const [initialSnapshots] = useState(() => ({
+    conversations: readJsonStorage<ConversationSnapshotMap>(CONVERSATION_SNAPSHOTS_STORAGE_KEY, {}),
+    runs: readJsonStorage<ConversationRunSnapshotMap>(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, {}),
+  }));
+  const conversationSnapshotsRef = useRef(initialSnapshots.conversations);
+  const conversationRunSnapshotsRef = useRef(initialSnapshots.runs);
   onErrorRef.current = onError;
   activeAgentIdRef.current = activeAgentId;
   activeConversationIdRef.current = activeConversationId;
@@ -237,6 +240,7 @@ export function useConversations({
     agentId: string,
     nextConversations: Conversation[],
     activeRunIds: Map<string, string>,
+    persist = true,
   ) => {
     const nextUnread = { ...unreadConversationIdsRef.current };
     let unreadChanged = false;
@@ -283,11 +287,6 @@ export function useConversations({
       nextUnread[agentId] = retainedUnreadIds;
       unreadChanged = true;
     }
-    for (const conversationId of Object.keys(conversationRunSnapshotsRef.current)) {
-      if (!listedConversationIds.has(conversationId)) {
-        delete conversationRunSnapshotsRef.current[conversationId];
-      }
-    }
 
     if (unreadChanged) {
       const normalized = normalizeUnreadConversationMap(nextUnread);
@@ -295,20 +294,21 @@ export function useConversations({
       writeJsonStorage(UNREAD_CONVERSATIONS_STORAGE_KEY, normalized);
       setUnreadConversationIdsByAgent((current) => unreadMapsEqual(current, normalized) ? current : normalized);
     }
-    writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
-    writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
+    if (persist) {
+      writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
+      writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
+    }
   }, []);
 
   const refreshUnreadState = useCallback(async (agentIds: string[]) => {
     const requestId = ++unreadRefreshRequestIdRef.current;
     const uniqueAgentIds = [...new Set(agentIds.filter(Boolean))];
-    const results = await Promise.allSettled(uniqueAgentIds.map(async (agentId) => {
-      const [conversationsResult, activeRunsResult] = await Promise.all([
-        listConversations(agentId),
-        listActiveAgentRuns(agentId),
-      ]);
-      return { agentId, conversations: conversationsResult, activeRuns: activeRunsResult };
-    }));
+    const results = await mapConcurrent(uniqueAgentIds, 4, async (agentId) => {
+      try {
+        const [conversations, activeRuns] = await Promise.all([listConversations(agentId), listActiveAgentRuns(agentId)]);
+        return { status: 'fulfilled' as const, value: { agentId, conversations, activeRuns } };
+      } catch { return { status: 'rejected' as const }; }
+    });
     if (requestId !== unreadRefreshRequestIdRef.current) return;
     const listedConversationIds = new Set<string>();
 
@@ -320,6 +320,7 @@ export function useConversations({
         agentId,
         next,
         new Map(activeRuns.map((run) => [run.conversation_id, run.id])),
+        false,
       );
       if (agentId !== activeAgentIdRef.current) continue;
       const sorted = sortConversationList(next);
@@ -335,16 +336,17 @@ export function useConversations({
         return nextIds;
       });
     }
-    let snapshotsChanged = false;
-    for (const conversationId of Object.keys(conversationSnapshotsRef.current)) {
-      if (!listedConversationIds.has(conversationId)) {
-        delete conversationSnapshotsRef.current[conversationId];
-        snapshotsChanged = true;
+    // Failed scopes are not empty scopes. Keep their baselines until an authoritative refresh succeeds.
+    if (results.every((result) => result.status === 'fulfilled')) {
+      for (const conversationId of Object.keys(conversationSnapshotsRef.current)) {
+        if (!listedConversationIds.has(conversationId)) delete conversationSnapshotsRef.current[conversationId];
+      }
+      for (const conversationId of Object.keys(conversationRunSnapshotsRef.current)) {
+        if (!listedConversationIds.has(conversationId)) delete conversationRunSnapshotsRef.current[conversationId];
       }
     }
-    if (snapshotsChanged) {
-      writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
-    }
+    writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
+    writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
   }, [reconcileConversationList]);
 
   useEffect(() => {
@@ -1408,6 +1410,8 @@ export function useConversations({
   const removeConversation = useCallback(
     async (conversationId: string, agentId: string) => {
       await deleteConversation(conversationId);
+      writeChatDraft(`${agentId}:${conversationId}`, '');
+      void writeComposerDraft(`${agentId}:${conversationId}`, null).catch(() => undefined);
       delete conversationSnapshotsRef.current[conversationId];
       delete conversationRunSnapshotsRef.current[conversationId];
       writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);

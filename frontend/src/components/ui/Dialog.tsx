@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 import { IconButton } from './Button';
+import { registerModal } from './modalStack';
 
 export type DialogSize = 'sm' | 'md' | 'lg' | 'xl';
 
@@ -28,6 +29,7 @@ interface DialogProps {
   closeOnEscape?: boolean;
   className?: string;
   bodyClassName?: string;
+  busy?: boolean;
 }
 
 const focusableSelector = [
@@ -55,6 +57,7 @@ export function Dialog({
   closeOnEscape = true,
   className = '',
   bodyClassName = '',
+  busy = false,
 }: DialogProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -65,33 +68,17 @@ export function Dialog({
     if (!open) return;
 
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
-    const backgroundNodes = Array.from(document.body.children)
-      .filter((node): node is HTMLElement => node instanceof HTMLElement && node !== backdropRef.current)
-      .map((node) => ({
-        node,
-        hadInert: node.hasAttribute('inert'),
-        hadAriaHidden: node.getAttribute('aria-hidden'),
-      }));
-    document.body.style.overflow = 'hidden';
-    backgroundNodes.forEach(({ node }) => {
-      node.setAttribute('inert', '');
-      node.setAttribute('aria-hidden', 'true');
-    });
+    const unregister = backdropRef.current ? registerModal(backdropRef.current) : () => {};
 
     const focusDialog = window.requestAnimationFrame(() => {
+      if (dialogRef.current?.contains(document.activeElement)) return;
       const firstFocusable = dialogRef.current?.querySelector<HTMLElement>(focusableSelector);
       (firstFocusable ?? dialogRef.current)?.focus();
     });
 
     return () => {
       window.cancelAnimationFrame(focusDialog);
-      document.body.style.overflow = previousOverflow;
-      backgroundNodes.forEach(({ node, hadInert, hadAriaHidden }) => {
-        if (!hadInert) node.removeAttribute('inert');
-        if (hadAriaHidden === null) node.removeAttribute('aria-hidden');
-        else node.setAttribute('aria-hidden', hadAriaHidden);
-      });
+      unregister();
       previousFocus?.focus();
     };
   }, [open]);
@@ -99,8 +86,9 @@ export function Dialog({
   if (!open) return null;
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape' && closeOnEscape && onClose) {
+    if (event.key === 'Escape' && closeOnEscape && onClose && !busy) {
       event.preventDefault();
+      event.stopPropagation();
       onClose();
       return;
     }
@@ -132,7 +120,7 @@ export function Dialog({
       className="dialog-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && closeOnBackdrop) onClose?.();
+        if (!busy && event.target === event.currentTarget && closeOnBackdrop) onClose?.();
       }}
     >
       <div
@@ -140,6 +128,7 @@ export function Dialog({
         className={['dialog', `dialog-${size}`, className].filter(Boolean).join(' ')}
         role={role}
         aria-modal="true"
+        aria-busy={busy || undefined}
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
@@ -156,7 +145,7 @@ export function Dialog({
           <div className="dialog-header-actions">
             {headerActions}
             {onClose ? (
-              <IconButton variant="ghost" type="button" onClick={onClose} label={closeLabel}>
+              <IconButton variant="ghost" type="button" disabled={busy} onClick={onClose} label={closeLabel}>
                 <X size={19} />
               </IconButton>
             ) : null}

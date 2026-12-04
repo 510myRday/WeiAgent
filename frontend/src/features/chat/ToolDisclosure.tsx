@@ -16,6 +16,7 @@ import { useI18n } from '../../i18n';
 import type { McpServer } from '../../toolTypes';
 import type { ToolCallState } from '../../types';
 import { updateToolProcessCache, useToolProcess } from '../../hooks';
+import { useNow } from '../../hooks/useNow';
 import { ToolIcon } from './ToolIcon';
 
 type ToolDisclosureProps = {
@@ -146,26 +147,17 @@ export function ToolDisclosure({
   const isActive = displayStatus === 'running' || displayStatus === 'pending_approval';
   const [isOpen, setIsOpen] = useState(isActive);
   const [userToggled, setUserToggled] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const now = useNow(isActive && Boolean(tool.started_at_ms));
+  const elapsedSeconds = isActive && tool.started_at_ms ? Math.max(0, Math.floor((now - tool.started_at_ms) / 1000)) : 0;
   const [approvalDecision, setApprovalDecision] = useState<'approve' | 'reject' | 'always_approve' | null>(null);
   const [isStopping, setIsStopping] = useState(false);
 
   useEffect(() => {
     setUserToggled(false);
     setIsOpen(isActive);
-    setElapsedSeconds(0);
     setApprovalDecision(null);
   }, [isActive, tool.call_id]);
 
-  useEffect(() => {
-    if (!isActive || !tool.started_at_ms) return undefined;
-    const update = () => {
-      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - tool.started_at_ms!) / 1000)));
-    };
-    update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [isActive, tool.started_at_ms]);
 
   useEffect(() => {
     setApprovalDecision(null);

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 
+import { FeedbackProvider } from '../../components/ui';
 import { I18nProvider } from '../../i18n';
 import { McpServerDialog } from './McpServerDialog';
 
@@ -9,7 +10,7 @@ test('MCP editor can return to visual mode while JSON is incomplete', async () =
   const user = userEvent.setup();
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         saving={false}
@@ -18,7 +19,7 @@ test('MCP editor can return to visual mode while JSON is incomplete', async () =
         onSave={vi.fn()}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   const visualTab = screen.getByRole('tab', { name: '可视化配置' });
@@ -36,7 +37,7 @@ test('MCP editor exposes the enabled switch beside the editor mode controls', as
   const user = userEvent.setup();
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         saving={false}
@@ -45,7 +46,7 @@ test('MCP editor exposes the enabled switch beside the editor mode controls', as
         onSave={vi.fn()}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   const enabledSwitch = screen.getByRole('checkbox', { name: '启用' });
@@ -60,7 +61,7 @@ test('MCP editor places working directory and request timeout in advanced settin
   const user = userEvent.setup();
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         saving={false}
@@ -69,7 +70,7 @@ test('MCP editor places working directory and request timeout in advanced settin
         onSave={vi.fn()}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   expect(screen.queryByRole('textbox', { name: '工作目录' })).not.toBeInTheDocument();
@@ -85,7 +86,7 @@ test('MCP HTTP transports use a full-width token and fill advanced settings with
   const user = userEvent.setup();
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         saving={false}
@@ -94,7 +95,7 @@ test('MCP HTTP transports use a full-width token and fill advanced settings with
         onSave={vi.fn()}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   const transport = screen.getByRole('combobox', { name: '传输方式' });
@@ -121,7 +122,7 @@ test('MCP editor accepts both comma separators for tags and removes cancel actio
   const onSave = vi.fn(async () => {});
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         saving={false}
@@ -130,7 +131,7 @@ test('MCP editor accepts both comma separators for tags and removes cancel actio
         onSave={onSave}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   expect(screen.getByRole('option', { name: 'SSE' })).toBeInTheDocument();
@@ -163,7 +164,7 @@ test('MCP editor blocks a duplicate server name before saving', async () => {
   };
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         existingServers={[existingServer]}
@@ -173,7 +174,7 @@ test('MCP editor blocks a duplicate server name before saving', async () => {
         onSave={onSave}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   await user.type(screen.getByRole('textbox', { name: '服务名称' }), ' local mcp ');
@@ -185,7 +186,7 @@ test('MCP editor blocks a duplicate server name before saving', async () => {
 
 test('MCP visual command arguments use one command-line input', () => {
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         saving={false}
@@ -194,7 +195,7 @@ test('MCP visual command arguments use one command-line input', () => {
         onSave={vi.fn()}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   const args = screen.getByRole('textbox', { name: '命令参数' });
@@ -221,7 +222,7 @@ test('MCP JSON view keeps the server id out of the editable document', async () 
   };
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         server={server}
@@ -232,7 +233,7 @@ test('MCP JSON view keeps the server id out of the editable document', async () 
         onSave={vi.fn()}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   await user.click(screen.getByRole('tab', { name: 'JSON 配置' }));
@@ -246,7 +247,7 @@ test('MCP environment variables use editable rows and preserve secrets in JSON d
   const onSave = vi.fn(async () => {});
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         saving={false}
@@ -255,7 +256,7 @@ test('MCP environment variables use editable rows and preserve secrets in JSON d
         onSave={onSave}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   await user.click(screen.getByRole('button', { name: /添加环境变量/ }));
@@ -295,7 +296,7 @@ test('MCP visual values reveal the real secret while JSON keeps the preserve mar
   };
 
   render(
-    <I18nProvider>
+    <I18nProvider><FeedbackProvider>
       <McpServerDialog
         open
         server={server}
@@ -306,7 +307,7 @@ test('MCP visual values reveal the real secret while JSON keeps the preserve mar
         onSave={vi.fn()}
         onTest={vi.fn()}
       />
-    </I18nProvider>,
+    </FeedbackProvider></I18nProvider>,
   );
 
   const value = screen.getByLabelText('变量值');

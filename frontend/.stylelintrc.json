@@ -3,7 +3,14 @@
     "color-no-hex": true,
     "declaration-no-important": true,
     "no-duplicate-selectors": true,
-    "selector-max-specificity": "0,5,0"
+    "selector-max-specificity": "0,5,0",
+    "declaration-property-value-disallowed-list": {
+      "outline": [
+        "none",
+        "0",
+        "0px"
+      ]
+    }
   },
   "overrides": [
     {
@@ -15,6 +22,33 @@
         "color-no-hex": null,
         "no-duplicate-selectors": null,
         "selector-max-specificity": null
+      }
+    },
+    {
+      "files": [
+        "src/styles/features/**/*.css"
+      ],
+      "rules": {
+        "selector-disallowed-list": [
+          "/^\\.(?:pane-header|pane-title-block|pane-actions|config-page-header|form-card|form-field|form-grid|entity-form|agent-form|workspace-tabs|workspace-tab|button|icon-button|empty-state|settings-card|card-header|card-body)(?:[ .:>\\[]|$)/"
+        ]
+      }
+    },
+    {
+      "files": [
+        "src/styles/components.css",
+        "src/styles/components/application.css",
+        "src/styles/features/**/*.css",
+        "src/styles/responsive.css"
+      ],
+      "rules": {
+        "rule-selector-property-disallowed-list": {
+          "/\\.(?:icon-button|button|send-button)(?:[.:\\s,\\[]|$)/": [
+            "height",
+            "min-height",
+            "max-height"
+          ]
+        }
       }
     }
   ]

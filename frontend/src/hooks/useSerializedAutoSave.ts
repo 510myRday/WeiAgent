@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
 
-export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
+export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'invalid';
 
 export const AUTO_SAVE_DELAY_MS = 600;
 export const AUTO_SAVE_RETRY_DELAY_MS = 1200;

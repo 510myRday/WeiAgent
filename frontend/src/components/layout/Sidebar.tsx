@@ -1,10 +1,10 @@
-import { BookOpen, Bot, CalendarClock, ChartColumn, Globe, Settings, Users, Wrench } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { BookOpen, Bot, CalendarClock, ChartColumn, Globe, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 
 import type { AppSettings, AvatarIcon, NavKey } from '../../types';
 import { useI18n } from '../../i18n';
 import { AvatarBadge } from '../AvatarPicker';
-import { AvatarPopover, IconButton, useFeedback } from '../ui';
+import { AvatarPopover, Dialog, IconButton, useFeedback } from '../ui';
 import { userErrorMessage } from '../../utils/userError';
 
 interface SidebarProps {
@@ -14,11 +14,15 @@ interface SidebarProps {
   settings: AppSettings;
   onNavChange: (nav: NavKey) => void;
   onSettingsSave: (settings: AppSettings) => Promise<AppSettings>;
+  contextCollapsed?: boolean;
+  onToggleContext?: () => void;
 }
 
-export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, settings, onNavChange, onSettingsSave }: SidebarProps) {
+export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, settings, onNavChange, onSettingsSave, contextCollapsed, onToggleContext }: SidebarProps) {
   const { t, locale, setLocale } = useI18n();
   const { toast } = useFeedback();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [localeSaving, setLocaleSaving] = useState(false);
 
   function handleAvatarChange(next: { icon: AvatarIcon; color: string }) {
     void onSettingsSave({ ...settings, avatar_icon: next.icon, avatar_color: next.color })
@@ -29,6 +33,8 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
   }
 
   async function handleLocaleToggle() {
+    if (localeSaving) return;
+    setLocaleSaving(true);
     const previousLocale = locale;
     const nextLocale = locale === 'zh' ? 'en' : 'zh';
     setLocale(nextLocale);
@@ -41,8 +47,18 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
         summary: t('error.settingsSaveFailed'),
         recovery: t('error.retryConnection'),
       }));
+    } finally {
+      setLocaleSaving(false);
     }
   }
+
+  const secondaryNav = [
+    { key: 'agents' as const, icon: Bot },
+    { key: 'tools' as const, icon: Wrench },
+    { key: 'skills' as const, icon: BookOpen },
+    { key: 'monitor' as const, icon: ChartColumn },
+    { key: 'settings' as const, icon: Settings },
+  ];
 
   return (
     <aside className="sidebar app-rail" aria-label={t('sidebar.ariaLabel')}>
@@ -82,18 +98,17 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
           label={t('nav.groups')}
           showUnread={groupUnreadCount > 0}
         />
-        <NavButton active={activeNav === 'agents'} onClick={() => onNavChange('agents')} icon={<Bot size={21} />} label={t('nav.agents')} />
-        <NavButton active={activeNav === 'tools'} onClick={() => onNavChange('tools')} icon={<Wrench size={21} />} label={t('nav.tools')} />
-        <NavButton active={activeNav === 'skills'} onClick={() => onNavChange('skills')} icon={<BookOpen size={21} />} label={t('nav.skills')} />
-        <NavButton active={activeNav === 'monitor'} onClick={() => onNavChange('monitor')} icon={<ChartColumn size={21} />} label={t('nav.monitor')} />
         <NavButton active={activeNav === 'scheduling'} onClick={() => onNavChange('scheduling')} icon={<CalendarClock size={21} />} label={t('nav.scheduling')} />
-        <NavButton active={activeNav === 'settings'} onClick={() => onNavChange('settings')} icon={<Settings size={21} />} label={t('nav.settings')} />
+        {secondaryNav.map(({ key, icon: Icon }) => <NavButton key={key} className="desktop-nav-item" active={activeNav === key} onClick={() => onNavChange(key)} icon={<Icon size={21} />} label={t(`nav.${key}`)} />)}
+        <NavButton className="mobile-more-button" active={secondaryNav.some(({ key }) => key === activeNav)} onClick={() => setMoreOpen(true)} icon={<MoreHorizontal size={21} />} label={t('ux.more')} />
       </nav>
 
       <div className="sidebar-spacer" />
       <div className="sidebar-footer">
+        {onToggleContext ? <IconButton variant="rail" label={t(contextCollapsed ? 'ux.showList' : 'ux.hideList')} aria-expanded={!contextCollapsed} onClick={onToggleContext}>{contextCollapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}</IconButton> : null}
         <IconButton
           className="lang-switch"
+          disabled={localeSaving}
           variant="rail"
           type="button"
           onClick={() => void handleLocaleToggle()}
@@ -103,6 +118,15 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
           <span>{locale === 'zh' ? 'EN' : '中'}</span>
         </IconButton>
       </div>
+      <Dialog open={moreOpen} title={t('ux.more')} closeLabel={t('common.close')} onClose={() => setMoreOpen(false)} size="sm">
+        <nav className="mobile-more-grid" aria-label={t('sidebar.ariaLabel')}>
+          {secondaryNav.map(({ key, icon: Icon }) => <button key={key} type="button" aria-current={activeNav === key ? 'page' : undefined} onClick={() => { setMoreOpen(false); onNavChange(key); }}><Icon size={21} /><span>{t(`nav.${key}`)}</span></button>)}
+        </nav>
+        <div className="mobile-preferences">
+          <AvatarPopover icon={settings.avatar_icon} color={settings.avatar_color} title={t('sidebar.avatarPreview')} pickerTitle={t('agentConfig.avatarChange')} colorLabel={t('agentConfig.avatarColor')} onChange={handleAvatarChange} trigger={() => <button type="button" className="button button-secondary">{t('agentConfig.avatarChange')}</button>} />
+          <button type="button" className="button button-secondary" disabled={localeSaving} onClick={() => void handleLocaleToggle()}><Globe size={17} />{locale === 'zh' ? 'English' : '中文'}</button>
+        </div>
+      </Dialog>
     </aside>
   );
 }

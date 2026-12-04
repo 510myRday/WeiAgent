@@ -56,7 +56,7 @@ function ConversationRowImpl({
         )}
         onClick={() => onSelect(conversation.id)}
       />
-      <IconButton
+      <IconButton size="sm"
         className="conversation-action conversation-pin-action"
         variant="ghost"
         type="button"
@@ -68,7 +68,7 @@ function ConversationRowImpl({
       >
         <Pin size={14} fill={conversation.is_pinned ? 'currentColor' : 'none'} />
       </IconButton>
-      <IconButton
+      <IconButton size="sm"
         className="conversation-action conversation-delete-action"
         variant="ghost"
         type="button"

@@ -246,8 +246,8 @@ export function McpServerSettings({
                 <div className="mcp-tool-selection-controls">
                   <span className="mcp-selected-count">{t('tools.mcp.selectedTools', { count: selectedToolCount })}</span>
                   <span className="mcp-tool-action-divider" aria-hidden="true" />
-                  <Button className="mcp-tool-bulk-action mcp-tool-bulk-action-enable" variant="ghost" type="button" disabled={saving || !server.enabled} onClick={() => void setSelectedTools(true)} icon={<CheckCheck size={15} />}>{t('tools.mcp.enableSelected')}</Button>
-                  <Button className="mcp-tool-bulk-action mcp-tool-bulk-action-disable" variant="ghost" type="button" disabled={saving || !server.enabled} onClick={() => void setSelectedTools(false)} icon={<XCircle size={15} />}>{t('tools.mcp.disableSelected')}</Button>
+                  <Button size="sm" className="mcp-tool-bulk-action mcp-tool-bulk-action-enable" variant="ghost" type="button" disabled={saving || !server.enabled} onClick={() => void setSelectedTools(true)} icon={<CheckCheck size={15} />}>{t('tools.mcp.enableSelected')}</Button>
+                  <Button size="sm" className="mcp-tool-bulk-action mcp-tool-bulk-action-disable" variant="ghost" type="button" disabled={saving || !server.enabled} onClick={() => void setSelectedTools(false)} icon={<XCircle size={15} />}>{t('tools.mcp.disableSelected')}</Button>
                 </div>
               ) : null}
             </div>

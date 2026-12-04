@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 
 import type { Agent } from '../../types';
@@ -10,7 +10,9 @@ import {
   updateToolDefaults,
 } from '../../api';
 import { useI18n } from '../../i18n';
-import { Button, IconButton, useFeedback, InheritToggle } from '../../components/ui';
+import { AutoSaveIndicator, Button, IconButton, useFeedback, InheritToggle } from '../../components/ui';
+import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
+import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
 
 interface TaskPlanningToolSettingsProps {
   scope: 'defaults' | 'agent';
@@ -27,6 +29,7 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,7 +50,7 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
       if (!cancelled) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [agentId, scope, t]);
+  }, [agentId, scope, t, loadAttempt]);
 
   const effective = scope === 'defaults' ? config : settings?.effective;
   const enabled = Boolean(effective?.task_planning?.enabled);
@@ -57,7 +60,18 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
   );
   const progressIntervalInherited = scope === 'agent'
     && settings?.overrides.task_planning.progress_interval === undefined;
-  async function updateTaskPlanning(patch: { enabled?: boolean; progress_interval?: number }) {
+  const [progressInput, setProgressInput] = useState('');
+  const progressValid = /^\d+$/.test(progressInput) && Number(progressInput) >= 1 && Number(progressInput) <= 999;
+  const updateRef = useRef(updateTaskPlanning);
+  updateRef.current = updateTaskPlanning;
+  useBeforeUnloadGuard(progressValid && Number(progressInput) !== progressInterval);
+  useEffect(() => { setProgressInput(String(progressInterval)); }, [progressInterval, agentId, scope]);
+  useEffect(() => {
+    if (!effective || saving || progressIntervalInherited || !progressValid || Number(progressInput) === progressInterval) return;
+    const timer = window.setTimeout(() => void updateRef.current({ progress_interval: Number(progressInput) }), AUTO_SAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [effective, saving, progressIntervalInherited, progressValid, progressInput, progressInterval]);
+  async function updateTaskPlanning(patch: { enabled?: boolean; progress_interval?: number }, replaceOverride = false) {
     if (!effective || saving) return;
     setSaving(true);
     setError('');
@@ -72,7 +86,7 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
         const overrides: AgentToolsOverrides = {
           ...settings.overrides,
           task_planning: {
-            ...settings.overrides.task_planning,
+            ...(replaceOverride ? {} : settings.overrides.task_planning),
             ...patch,
           },
         };
@@ -109,11 +123,11 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
     } else {
       taskPlanning.progress_interval = progressInterval;
     }
-    void updateTaskPlanning(taskPlanning);
+    void updateTaskPlanning(taskPlanning, true);
   }
 
   if (loading) return <div className="terminal-loading-state"><div className="loading-spinner" /><p>{t('tools.taskPlanning.loading')}</p></div>;
-  if (!effective) return <div className="terminal-loading-state"><p>{error || t('tools.taskPlanning.loadFailed')}</p><Button variant="secondary" type="button" onClick={() => window.location.reload()} icon={<RefreshCw size={15} />}>{t('common.retry')}</Button></div>;
+  if (!effective) return <div className="terminal-loading-state" role="alert"><p>{error || t('tools.taskPlanning.loadFailed')}</p><Button variant="secondary" type="button" onClick={() => setLoadAttempt((value) => value + 1)} icon={<RefreshCw size={15} />}>{t('common.retry')}</Button></div>;
 
   return (
     <div className={`terminal-tool-settings-v2 ${scope === 'agent' ? 'is-agent-scope' : 'is-default-scope'}`}>
@@ -142,6 +156,7 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
         <section className="settings-card basic-settings-card">
           <div className="card-header">
             <h3>{t('tools.taskPlanning.basicSettings')}</h3>
+            <AutoSaveIndicator status={saving ? 'saving' : error ? 'error' : !progressValid ? 'invalid' : 'idle'} t={t} />
           </div>
           <div className="card-body">
             {scope === 'defaults' ? (
@@ -158,7 +173,7 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
             ) : null}
             <div className="setting-row">
               <div className="setting-info">
-                <label>{t('tools.taskPlanning.progressInterval')}</label>
+                <label htmlFor="task-planning-progress-interval">{t('tools.taskPlanning.progressInterval')}</label>
                 <p className="setting-desc">{t('tools.taskPlanning.progressIntervalDesc')}</p>
               </div>
               {scope === 'agent' ? (
@@ -171,16 +186,21 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
               ) : null}
               <div className="timeout-input">
                 <input
+                  id="task-planning-progress-interval"
                   type="number"
                   min={1}
                   max={999}
                   disabled={saving || progressIntervalInherited}
-                  value={progressInterval}
-                  onChange={(event) => void updateTaskPlanning({
-                    progress_interval: Math.min(999, Math.max(1, Number(event.target.value) || 1)),
-                  })}
+                  value={progressInput}
+                  aria-invalid={!progressValid}
+                  aria-describedby={!progressValid ? 'task-planning-progress-error' : undefined}
+                  onChange={(event) => setProgressInput(event.target.value)}
+                  onBlur={() => {
+                    if (progressValid && Number(progressInput) !== progressInterval) void updateTaskPlanning({ progress_interval: Number(progressInput) });
+                  }}
                 />
                 <span>{t('tools.taskPlanning.rounds')}</span>
+                {!progressValid ? <span id="task-planning-progress-error" role="alert">{t('ux.progressIntervalRange')}</span> : null}
               </div>
             </div>
             {error ? <p className="error-text" role="alert">{error}</p> : null}

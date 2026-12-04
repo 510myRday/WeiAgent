@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, FormEvent, type KeyboardEvent } from 'react';
+import { useState, useEffect, useRef, useCallback, useContext, FormEvent } from 'react';
 import { ArrowLeft, Brain, FileText, IdCard, Image as ImageIcon, Plus, Sparkles, SlidersHorizontal, Trash2, Wrench } from 'lucide-react';
 
 import type {
@@ -9,6 +9,7 @@ import type {
   CreateAgentPayload,
   UpdateAgentWorkspacePayload,
 } from '../../types';
+import { useSessionState, readSessionValue, writeSessionValue } from '../../hooks/useSessionState';
 import { readAgentWorkspace } from '../../api';
 import { useBeforeUnloadGuard, type AutoSaveStatus } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS, nextAutoSaveRetryDelay } from '../../hooks/useSerializedAutoSave';
@@ -17,7 +18,8 @@ import { defaultAvatarColor, randomAvatarIdentity, type AvatarIdentity } from '.
 import { AvatarBadge } from '../../components/AvatarPicker';
 import { AgentListItem, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
 import { PanelShell } from '../../components/layout';
-import { AutoSaveIndicator, AvatarPopover, Button, FormField, IconButton, PaneHeader, useFeedback } from '../../components/ui';
+import { WorkspaceNavigationContext } from '../../components/layout/WorkspaceNavigation';
+import { AutoSaveIndicator, AvatarPopover, Button, FormField, IconButton, PaneHeader, SearchInput, Tabs, useFeedback } from '../../components/ui';
 import { AgentToolsOverview } from '../settings/TerminalToolSettings';
 import { SkillsPanel } from '../tools/SkillsPanel';
 import { userErrorMessage } from '../../utils/userError';
@@ -38,6 +40,7 @@ interface AgentsPanelProps {
   ) => Promise<AgentProfile>;
   onAgentRemove: (id: string) => Promise<void>;
   onOpenProviderSettings: () => void;
+  onStartChat?: (agentId: string) => void;
   onOpenMain: () => void;
   onBackToList: () => void;
   onOpenIpProxies?: () => void;
@@ -99,6 +102,7 @@ export function AgentsPanel({
   onAgentProfileSave,
   onAgentRemove,
   onOpenProviderSettings,
+  onStartChat,
   onOpenMain,
   onBackToList,
   onOpenIpProxies,
@@ -106,15 +110,20 @@ export function AgentsPanel({
 }: AgentsPanelProps) {
   const { t } = useI18n();
   const { confirm, toast } = useFeedback();
+  const workspaceNavigation = useContext(WorkspaceNavigationContext);
   const createAvatarRef = useRef<AvatarIdentity | null>(null);
   const [agentForm, setAgentForm] = useState<CreateAgentPayload>(() => {
     if (activeAgentId) return defaultAgentForm;
     const avatar = randomAvatarIdentity(agents);
     createAvatarRef.current = avatar;
-    return newAgentForm(agents, avatar);
+    return readSessionValue<CreateAgentPayload | null>('agent-creation-draft', null) ?? newAgentForm(agents, avatar);
   });
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [workspaceReload, setWorkspaceReload] = useState(0);
+  const [filter, setFilter] = useSessionState('agent-filter', '');
+  const [creationDraft, setCreationDraft] = useSessionState<CreateAgentPayload | null>('agent-creation-draft', null);
   const [workspaceForm, setWorkspaceForm] = useState(defaultWorkspaceForm);
-  const [activeSection, setActiveSection] = useState<AgentConfigSection>('basic');
+  const [activeSection, setActiveSection] = useSessionState<AgentConfigSection>('agent-section', 'basic');
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(false);
   const [agentFormDirty, setAgentFormDirty] = useState(false);
   const [isSubmittingAgent, setIsSubmittingAgent] = useState(false);
@@ -158,6 +167,7 @@ export function AgentsPanel({
 
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
   const sortedAgents = sortAgentsByRecentConversation(agents, latestConversationUpdatedAtByAgent ?? {});
+  const filteredAgents = sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agent.description}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const activeAgentRef = useRef<Agent | undefined>(activeAgent);
   activeAgentRef.current = activeAgent;
   const selectedAgentProvider = providers.find((provider) => provider.id === agentForm.model_provider_id);
@@ -169,6 +179,14 @@ export function AgentsPanel({
   const displayedAgentDescription = activeAgent?.is_builtin && agentForm.description === activeAgent.description
     ? agentDisplayDescription(activeAgent, t)
     : agentForm.description;
+  const returnsToConversation = workspaceNavigation?.destination === 'chat' || workspaceNavigation?.destination === 'groups';
+  const displayedAutoSaveStatus: AutoSaveStatus = workspaceError ? 'error' : isLoadingWorkspace ? 'pending' : autoSaveStatus;
+  const showAutoSaveStatus = Boolean(activeAgent && displayedAutoSaveStatus !== 'idle');
+  const configPrimaryAction = returnsToConversation && workspaceNavigation
+    ? workspaceNavigation.onReturn
+    : activeAgent && onStartChat
+      ? () => onStartChat(activeAgent.id)
+      : null;
 
   const agentActionError = useCallback((cause: unknown) => {
     return userErrorMessage(cause, {
@@ -183,7 +201,7 @@ export function AgentsPanel({
       loadedWorkspaceAgentIdRef.current = '';
       const avatar = createAvatarRef.current ?? randomAvatarIdentity(agentsRef.current);
       createAvatarRef.current = avatar;
-      setAgentForm(newAgentForm(agentsRef.current, avatar));
+      setAgentForm(readSessionValue<CreateAgentPayload | null>('agent-creation-draft', null) ?? newAgentForm(agentsRef.current, avatar));
       setWorkspaceForm(defaultWorkspaceForm);
       setAgentFormDirty(false);
       setAutoSaveStatus('idle');
@@ -205,8 +223,8 @@ export function AgentsPanel({
     setWorkspaceForm(defaultWorkspaceForm);
     setAgentFormDirty(false);
     setAutoSaveStatus('idle');
-    setActiveSection('basic');
-  }, [activeAgent]);
+    if (!activeAgent) setActiveSection('basic');
+  }, [activeAgent, setActiveSection]);
 
   useEffect(() => {
     let cancelled = false;
@@ -217,6 +235,7 @@ export function AgentsPanel({
       return;
     }
     setIsLoadingWorkspace(true);
+    setWorkspaceError('');
     readAgentWorkspace(workspaceAgentId)
       .then((workspace) => {
         if (cancelled) return;
@@ -233,17 +252,16 @@ export function AgentsPanel({
         pendingSaveRef.current = null;
         saveRetryCountRef.current = 0;
         setWorkspaceForm(nextWorkspace);
-        setAgentFormDirty(false);
         setAutoSaveStatus('idle');
       })
-      .catch((cause) => toast.error(agentActionError(cause)))
+      .catch((cause) => { if (!cancelled) setWorkspaceError(agentActionError(cause)); })
       .finally(() => {
         if (!cancelled) setIsLoadingWorkspace(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [activeAgent?.id, agentActionError, toast]);
+  }, [activeAgent?.id, agentActionError, workspaceReload]);
 
   useEffect(() => {
     if (
@@ -262,7 +280,7 @@ export function AgentsPanel({
       || !payload.model_provider_id
       || !payload.model_id
     ) {
-      setAutoSaveStatus('pending');
+      setAutoSaveStatus('invalid');
       return;
     }
     if (agents.some((agent) =>
@@ -306,6 +324,10 @@ export function AgentsPanel({
       void flushAgentSaveQueueRef.current();
     }, AUTO_SAVE_DELAY_MS);
   }, [activeAgent, agentForm, agentFormDirty, agents, isLoadingWorkspace, t, toast, workspaceForm]);
+
+  useEffect(() => {
+    if (!activeAgent && agentFormDirty) setCreationDraft(agentForm);
+  }, [activeAgent, agentForm, agentFormDirty, setCreationDraft]);
 
   async function flushAgentSaveQueue(): Promise<boolean> {
     if (savePromiseRef.current) return savePromiseRef.current;
@@ -439,7 +461,10 @@ export function AgentsPanel({
     }
     setIsSubmittingAgent(true);
     try {
-      await onAgentAdd(payload);
+      const created = await onAgentAdd(payload);
+      setCreationDraft(null);
+      writeSessionValue('agent-creation-draft', null);
+      onAgentChange(created.id);
       toast.success(t('notification.agentCreated'));
       setAgentFormDirty(false);
     } catch (cause) {
@@ -491,6 +516,7 @@ export function AgentsPanel({
               </IconButton>
             )}
           />
+<SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchAgents')} />
           <div className="list-stack">
             {isLoadingAgents && agents.length === 0 ? <p className="muted">{t('chat.loading')}</p> : null}
             {!isLoadingAgents && agents.length === 0 ? (
@@ -501,7 +527,8 @@ export function AgentsPanel({
                 </Button>
               </div>
             ) : null}
-            {sortedAgents.map((agent) => (
+            {filter && filteredAgents.length === 0 ? <div className="list-empty-action"><p>{t('ux.noMatches')}</p><Button onClick={() => setFilter('')}>{t('ux.clearFilters')}</Button></div> : null}
+            {filteredAgents.map((agent) => (
               <AgentListItem
                 key={agent.id}
                 agent={agent}
@@ -516,13 +543,15 @@ export function AgentsPanel({
         <div className="main-pane config-main">
           <PaneHeader
             className="config-page-header"
+            showWorkspaceReturn={false}
             leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
             eyebrow={t('agentConfig.title')}
             title={activeAgent ? agentDisplayName(activeAgent, t) : t('agentConfig.newTitle')}
             description={activeAgent ? agentDisplayDescription(activeAgent, t) : t('agentConfig.selectAgent')}
             actions={(
               <>
-                {activeAgent ? <AutoSaveIndicator status={autoSaveStatus} t={t} onRetry={() => void flushAgentSaveNow()} /> : null}
+                {showAutoSaveStatus ? <AutoSaveIndicator status={displayedAutoSaveStatus} t={t} onRetry={() => void flushAgentSaveNow()} /> : null}
+                {activeAgent && configPrimaryAction ? <Button onClick={configPrimaryAction}>{t(returnsToConversation ? 'ux.returnToConversation' : 'ux.startChat')}</Button> : null}
                 {activeAgent?.is_builtin ? <span className="model-note-badge">{t('agentConfig.coreAgentModelHint')}</span> : null}
                 {!activeAgent ? <span className="model-note-badge">{t('agentConfig.workspaceCreateHint')}</span> : null}
                 {activeAgent && !activeAgent.is_builtin ? (
@@ -534,6 +563,8 @@ export function AgentsPanel({
             )}
           />
 
+          {workspaceError ? <div className="page-recovery" role="alert"><span>{workspaceError}</span><Button onClick={() => setWorkspaceReload((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
+          {!activeAgent && creationDraft ? <p className="inline-status">{t('ux.draftRetained')}<Button variant="ghost" onClick={() => { setCreationDraft(null); writeSessionValue('agent-creation-draft', null); setAgentForm(newAgentForm(agents)); setAgentFormDirty(false); }}>{t('ux.discardDraft')}</Button></p> : null}
           <AgentConfigTabs
             sections={visibleSections}
             activeSection={activeSection}
@@ -586,7 +617,7 @@ export function AgentsPanel({
                     </div>
 
                     <div className="agent-config-details agent-basic-fields">
-                      <FormField label={t('agentConfig.name')} htmlFor="agent-name" required>
+                      <FormField label={t('agentConfig.name')} htmlFor="agent-name" required error={agentFormDirty && !displayedAgentName.trim() ? t('ux.requiredField') : undefined}>
                         <input
                           id="agent-name"
                           value={displayedAgentName}
@@ -596,7 +627,7 @@ export function AgentsPanel({
                           required
                         />
                       </FormField>
-                      <FormField label={t('agentConfig.description')} htmlFor="agent-description" required>
+                      <FormField label={t('agentConfig.description')} htmlFor="agent-description" required error={agentFormDirty && !displayedAgentDescription.trim() ? t('ux.requiredField') : undefined}>
                         <textarea
                           id="agent-description"
                           value={displayedAgentDescription}
@@ -643,7 +674,7 @@ export function AgentsPanel({
                         htmlFor="agent-model"
                         required
                         action={(
-                          <IconButton variant="ghost" type="button" onClick={onOpenProviderSettings} label={t('agentConfig.openProviderSettings')}>
+                          <IconButton size="sm" variant="ghost" type="button" onClick={onOpenProviderSettings} label={t('agentConfig.openProviderSettings')}>
                             <SlidersHorizontal size={16} />
                           </IconButton>
                         )}
@@ -789,47 +820,14 @@ function AgentConfigTabs({
   getLabel: (section: AgentConfigSection) => string;
   onChange: (section: AgentConfigSection) => void;
 }) {
-  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, section: AgentConfigSection) {
-    const currentIndex = sections.findIndex((item) => item.key === section);
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % sections.length;
-    if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + sections.length) % sections.length;
-    if (event.key === 'Home') nextIndex = 0;
-    if (event.key === 'End') nextIndex = sections.length - 1;
-    if (nextIndex === null) return;
-
-    event.preventDefault();
-    const nextSection = sections[nextIndex].key;
-    onChange(nextSection);
-    event.currentTarget.parentElement
-      ?.querySelector<HTMLElement>(`#agent-config-tab-${nextSection}`)
-      ?.focus();
-  }
-
-  return (
-    <div className="agent-config-tabs" role="tablist" aria-label={label}>
-      {sections.map(({ key, icon: Icon }) => {
-        const active = activeSection === key;
-        return (
-          <button
-            key={key}
-            id={`agent-config-tab-${key}`}
-            className={`agent-config-tab${active ? ' is-active' : ''}`}
-            type="button"
-            role="tab"
-            tabIndex={active ? 0 : -1}
-            aria-selected={active}
-            aria-controls={`agent-config-panel-${key}`}
-            onClick={() => onChange(key)}
-            onKeyDown={(event) => handleKeyDown(event, key)}
-          >
-            <Icon size={16} aria-hidden="true" />
-            <span>{getLabel(key)}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
+  return <Tabs
+    className="agent-config-tabs"
+    idPrefix="agent-config"
+    label={label}
+    value={activeSection}
+    onChange={onChange}
+    items={sections.map(({ key, icon: Icon }) => ({ key, label: getLabel(key), icon: <Icon size={16} aria-hidden="true" />, panelId: `agent-config-panel-${key}` }))}
+  />;
 }
 
 

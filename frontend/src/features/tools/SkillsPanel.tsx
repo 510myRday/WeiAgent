@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
 
 import type { SkillContent, SkillGroupState, SkillImportTask, SkillManifest, SkillOverrides, SkillSettings } from '../../toolTypes';
 import { assignSkillGroup, cleanupSkillOrphans, createSkillGroup, deleteSkill, deleteSkillGroup, importSkill, listIpProxies, listSkillImportTasks, listSkills, pickDirectory, readAgentSkillsConfig, readSkillChanges, readSkillContent, renameSkillGroup, reorderSkillGroupItems, reorderSkillGroups, retrySkillImportTask, updateAgentSkillsConfig, updateSkill, updateSkillEnabled, updateSkillSettings } from '../../api';
 import type { IpProxy } from '../../types';
+import { Menu } from '../../components/ui/Menu';
+import { pollWhileVisible } from '../../hooks/usePolling';
+import { useSessionState } from '../../hooks/useSessionState';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
-import { Button, Dialog, FormField, IconButton, ListItem, PaneHeader, useFeedback } from '../../components/ui';
+import { Button, Dialog, FormField, IconButton, ListItem, PaneHeader, SearchInput, useFeedback, Tabs } from '../../components/ui';
 import { ProxyPickerDialog } from '../settings/web-search/ProxyPickerDialog';
 import { displayProxyUrl } from '../../utils/proxy';
 import { formatBytes } from '../../utils/format';
 import { SkillIcon } from './SkillIcon';
+import { groupSkills, isBuiltinSkillGroup as isBuiltinGroup } from './skills/groupSkills';
 import { displayPath, displaySkillFilePath } from './skills/displayPath';
 import { AgentSkillsOverview, SkillConflictDetail, SkillEditor, SkillOrphanDetail, SkillSourceBadge, SkillToggle } from './skills/SkillViews';
 
@@ -28,9 +32,6 @@ type ActiveSkill =
   | { kind: 'conflict'; name: string }
   | { kind: 'orphan'; name: string };
 
-function isBuiltinGroup(group: SkillGroupState | null | undefined) {
-  return Boolean(group?.is_builtin || group?.id === 'builtin');
-}
 
 export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embeddedAgentId, onOpenIpProxies }: SkillsPanelProps) {
   const { t } = useI18n();
@@ -39,17 +40,22 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
   const [importTasks, setImportTasks] = useState<SkillImportTask[]>([]);
   const [agentSettings, setAgentSettings] = useState<SkillSettings | null>(null);
   const [activeAgentId, setActiveAgentId] = useState(embeddedAgentId ?? '');
-  const [active, setActive] = useState<ActiveSkill | null>(null);
+  const [active, setActive] = useSessionState<ActiveSkill | null>(`skill-selection:${embeddedAgentId ?? 'global'}`, null);
+  const [filter, setFilter] = useSessionState('skill-filter', '');
+  const [statusFilter, setStatusFilter] = useSessionState<'all' | 'enabled' | 'disabled'>('skill-status-filter', 'all');
+  const [loadError, setLoadError] = useState('');
+  const [contentError, setContentError] = useState('');
+  const [loadRetry, setLoadRetry] = useState(0);
   const [content, setContent] = useState<SkillContent | null>(null);
   const [selectedContentPath, setSelectedContentPath] = useState('SKILL.md');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
-  const [importMode, setImportMode] = useState<'local' | 'network'>('local');
-  const [importLocalPath, setImportLocalPath] = useState('');
-  const [importNetworkUrl, setImportNetworkUrl] = useState('');
-  const [importProxyId, setImportProxyId] = useState('');
-  const [importGroupId, setImportGroupId] = useState('');
+  const [importOpen, setImportOpen] = useSessionState('skill-importOpen', false);
+  const [importMode, setImportMode] = useSessionState<'local' | 'network'>('skill-importMode', 'local');
+  const [importLocalPath, setImportLocalPath] = useSessionState('skill-importLocalPath', '');
+  const [importNetworkUrl, setImportNetworkUrl] = useSessionState('skill-importNetworkUrl', '');
+  const [importProxyId, setImportProxyId] = useSessionState('skill-importProxyId', '');
+  const [importGroupId, setImportGroupId] = useSessionState('skill-importGroupId', '');
   const [importProxies, setImportProxies] = useState<IpProxy[]>([]);
   const [importProxiesLoading, setImportProxiesLoading] = useState(false);
   const [importProxyPickerOpen, setImportProxyPickerOpen] = useState(false);
@@ -97,25 +103,10 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
     [importTasks],
   );
   const groupedSkills = useMemo(() => {
-    const skills = visibleSettings?.defaults ?? [];
-    const groups = [...(visibleSettings?.groups ?? [])]
-      .sort((left, right) => {
-        const leftBuiltin = isBuiltinGroup(left);
-        const rightBuiltin = isBuiltinGroup(right);
-        if (leftBuiltin !== rightBuiltin) return leftBuiltin ? -1 : 1;
-        return left.sort_order - right.sort_order;
-      })
-      .map((group) => ({
-      group,
-      items: skills.filter((skill) => skill.group_id === group.id),
-      }));
-    const ungrouped = skills.filter((skill) => !skill.group_id);
-    return [
-      ...groups.filter(({ group }) => isBuiltinGroup(group)),
-      { group: null as SkillGroupState | null, items: ungrouped },
-      ...groups.filter(({ group }) => !isBuiltinGroup(group)),
-    ];
-  }, [visibleSettings]);
+    const query = filter.trim().toLocaleLowerCase();
+    const skills = (visibleSettings?.defaults ?? []).filter((skill) => (!query || `${skill.name} ${skill.description} ${skill.source_skill ?? ''}`.toLocaleLowerCase().includes(query)) && (statusFilter === 'all' || skill.enabled === (statusFilter === 'enabled')));
+    return groupSkills(skills, visibleSettings?.groups ?? []);
+  }, [visibleSettings, filter, statusFilter]);
 
   function collapseKey(group: SkillGroupState | null) { return group?.id ?? 'ungrouped'; }
 
@@ -241,6 +232,32 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
     setSelectedSkills((current) => current.includes(name) ? current.filter((item) => item !== name) : [...current, name]);
   }
 
+  async function moveGroup(group: SkillGroupState, direction: -1 | 1) {
+    if (busy || embedded || isBuiltinGroup(group) || !settings) return;
+    const groups = [...settings.groups].filter((item) => !isBuiltinGroup(item)).sort((a, b) => a.sort_order - b.sort_order);
+    const index = groups.findIndex((item) => item.id === group.id);
+    const target = index + direction;
+    if (target < 0 || target >= groups.length) return;
+    [groups[index], groups[target]] = [groups[target], groups[index]];
+    setBusy(true);
+    try { setSettings(await reorderSkillGroups([...settings.groups.filter(isBuiltinGroup).map((item) => item.id), ...groups.map((item) => item.id)])); }
+    catch (error) { toast.error(error instanceof Error ? error.message : t('skills.saveFailed')); }
+    finally { setBusy(false); }
+  }
+
+  async function moveSkill(skill: SkillManifest, direction: -1 | 1) {
+    if (busy || embedded || skill.is_builtin || !settings) return;
+    const names = settings.defaults.filter((item) => item.group_id === skill.group_id).map((item) => item.name);
+    const index = names.indexOf(skill.name);
+    const target = index + direction;
+    if (target < 0 || target >= names.length) return;
+    [names[index], names[target]] = [names[target], names[index]];
+    setBusy(true);
+    try { setSettings(await reorderSkillGroupItems(skill.group_id ?? 'ungrouped', names)); }
+    catch (error) { toast.error(error instanceof Error ? error.message : t('skills.saveFailed')); }
+    finally { setBusy(false); }
+  }
+
   async function dropGroup(targetId: string) {
     if (!draggedGroupId || draggedGroupId === targetId || embedded || !settings) return;
     const ids = settings.groups.map((group) => group.id);
@@ -273,9 +290,10 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
     try {
       const next = await listSkills();
       setSettings(next);
+      setLoadError('');
       if (!active && next.defaults[0]) setActive({ kind: 'skill', name: next.defaults[0].name });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('skills.loadFailed'));
+      setLoadError(error instanceof Error ? error.message : t('skills.loadFailed'));
     } finally {
       setLoading(false);
     }
@@ -283,7 +301,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
 
   // This initial load intentionally runs once when the panel mounts.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { void loadGlobal(); }, []);
+  useEffect(() => { void loadGlobal(); }, [loadRetry]);
 
   useEffect(() => {
     let disposed = false;
@@ -297,7 +315,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
         const completedPendingTask = [...pendingImportTasks.current].some(
           (taskId) => next.some((task) => task.id === taskId && task.status === 'completed'),
         );
-        setImportTasks(next);
+        setImportTasks((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);
         next.forEach((task) => {
           if (task.status === 'queued' || task.status === 'running') {
             pendingImportTasks.current.add(task.id);
@@ -319,11 +337,10 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
         // The task list is supplementary; the main Skill view remains usable.
       }
     }
-    void pollImportTasks();
-    const timer = window.setInterval(() => void pollImportTasks(), 1200);
+    const stopPolling = pollWhileVisible(pollImportTasks, 1200);
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [activeSkill?.name]);
 
@@ -336,10 +353,12 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
       setAgentSettings(null);
       return;
     }
-    void readAgentSkillsConfig(activeAgentId).then(setAgentSettings).catch((error) => {
-      toast.error(error instanceof Error ? error.message : t('skills.loadFailed'));
+    let disposed = false;
+    void readAgentSkillsConfig(activeAgentId).then((next) => { if (!disposed) { setAgentSettings(next); setLoadError(''); } }).catch((error) => {
+      if (!disposed) setLoadError(error instanceof Error ? error.message : t('skills.loadFailed'));
     });
-  }, [activeAgentId, t, toast]);
+    return () => { disposed = true; };
+  }, [activeAgentId, t, loadRetry]);
 
   useEffect(() => {
     const skillName = activeSkill?.name;
@@ -348,11 +367,16 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
       setSelectedContentPath('SKILL.md');
       return;
     }
+    let disposed = false;
+    setContent(null);
+    setContentError('');
     void readSkillContent(skillName).then((next) => {
+      if (disposed) return;
       setContent(next);
       setSelectedContentPath(displaySkillFilePath(next.path || 'SKILL.md', next.cwd));
-    }).catch(() => setContent(null));
-  }, [activeSkill?.name]);
+    }).catch((error) => { if (!disposed) setContentError(error instanceof Error ? error.message : t('skills.loadFailed')); });
+    return () => { disposed = true; };
+  }, [activeSkill?.name, loadRetry, t]);
 
   useEffect(() => {
     let disposed = false;
@@ -411,13 +435,12 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
       }
     }
 
-    void pollSkillChanges();
-    const timer = window.setInterval(() => void pollSkillChanges(), 1500);
+    const stopPolling = pollWhileVisible(pollSkillChanges, 1500);
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      stopPolling();
     };
-  }, [active, activeSkill?.name, onBackToList, selectedContentPath, settings]);
+  }, [active, activeSkill?.name, onBackToList, selectedContentPath, settings, setActive]);
 
   function selectSkill(name: string) {
     setActive({ kind: 'skill', name });
@@ -647,19 +670,22 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
               </>
             )}
           />
+          <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchSkills')} />
+          <select className="skill-status-filter" aria-label={t('ux.filterStatus')} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}>{['all', 'enabled', 'disabled'].map((status) => <option key={status} value={status}>{t(`ux.skillStatuses.${status}`)}</option>)}</select>
+          {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setLoadRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {selectedSkills.length > 0 && !embedded ? (
             <div className="skills-selection-toolbar">
               <span>{t('skills.selectedCount', { count: selectedSkills.length })}</span>
               <div className="skills-selection-toolbar__actions">
                 <div className="skills-move-menu-wrap">
-                  <Button variant="secondary" type="button" onClick={() => setMoveMenuOpen((value) => !value)} disabled={busy} icon={<FolderOpen size={15} />}>
+                  <Button size="sm" variant="secondary" type="button" onClick={() => setMoveMenuOpen((value) => !value)} disabled={busy} icon={<FolderOpen size={15} />}>
                     {t('skills.moveToGroup')}
                   </Button>
                   {moveMenuOpen ? (
-                    <div className="skills-group-menu skills-move-menu" role="menu">
+                    <Menu className="skills-group-menu skills-move-menu" onClose={() => setMoveMenuOpen(false)}>
                       <button type="button" onClick={() => void moveSkills(null)}>{t('skills.ungrouped')}</button>
                       {(settings?.groups ?? []).filter((group) => !isBuiltinGroup(group)).map((group) => <button key={group.id} type="button" onClick={() => void moveSkills(group.id)}><FolderOpen size={14} />{group.name}</button>)}
-                    </div>
+                    </Menu>
                   ) : null}
                 </div>
                 <IconButton variant="ghost" type="button" label={t('skills.clearSelection')} onClick={() => setSelectedSkills([])}><X size={16} /></IconButton>
@@ -667,9 +693,10 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
             </div>
           ) : null}
           <div className="list-stack">
-            {groupedSkills.map(({ group, items }) => {
+            {(filter.trim() || statusFilter !== 'all') && groupedSkills.every(({ items }) => !items.length) ? <div className="list-empty-action"><p>{t('ux.noMatches')}</p><Button onClick={() => { setFilter(''); setStatusFilter('all'); }}>{t('ux.clearFilters')}</Button></div> : null}
+            {groupedSkills.filter(({ items }) => !filter.trim() && statusFilter === 'all' || items.length > 0).map(({ group, items }) => {
               const key = collapseKey(group);
-              const collapsed = collapsedGroups[key] ?? false;
+              const collapsed = filter.trim() ? false : collapsedGroups[key] ?? false;
               const builtinGroup = isBuiltinGroup(group);
               const groupName = builtinGroup ? t('skills.builtinGroup') : (group?.name ?? t('skills.ungrouped'));
               return (
@@ -680,9 +707,10 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                     <FolderOpen size={15} />
                     <span>{groupName}</span>
                   </button>
+                  {!embedded && group && !builtinGroup ? <span className="skills-group-order"><button type="button" disabled={busy} aria-label={t('ux.moveUp', { name: group.name })} onClick={() => void moveGroup(group, -1)}><ArrowUp size={14} /></button><button type="button" disabled={busy} aria-label={t('ux.moveDown', { name: group.name })} onClick={() => void moveGroup(group, 1)}><ArrowDown size={14} /></button></span> : null}
                   <span className="skills-group-heading-actions">
                     <span className="skills-group-count">{items.length}</span>
-                  {!embedded && group && !builtinGroup ? <div className="skills-group-menu-wrap"><IconButton variant="ghost" type="button" label={t('skills.groupActions')} onClick={(event) => openGroupMenu(event, group.id)}><MoreHorizontal size={16} /></IconButton></div> : null}
+                  {!embedded && group && !builtinGroup ? <div className="skills-group-menu-wrap"><IconButton size="sm" variant="ghost" type="button" label={t('skills.groupActions')} onClick={(event) => openGroupMenu(event, group.id)}><MoreHorizontal size={16} /></IconButton></div> : null}
                   </span>
                 </div>
                 {!collapsed ? items.map((skill) => (
@@ -692,7 +720,8 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                       <ListItem className="skills-list-item" type="button" active={active?.kind === 'skill' && active.name === skill.name} title={<span className="tool-list-title"><span>{skill.name}</span></span>} subtitle={<span className="skills-list-description" title={skill.description}><SkillSourceBadge sourceSkill={skill.source_skill} />{skill.description}</span>} leading={<SkillIcon skillName={skill.name} iconUrl={skill.icon_url} iconProxyUrl={skill.icon_proxy_url} size={19} />} onClick={() => selectSkill(skill.name)} />
                       {!embedded ? (
                         <span className="skills-list-item-actions">
-                          <IconButton className="skills-move-action" variant="ghost" type="button" label={t('skills.moveSkill')} onClick={() => openMoveSkillDialog(skill)} disabled={busy || skill.is_builtin}>
+
+                          <IconButton size="sm" className="skills-move-action" variant="ghost" type="button" label={t('skills.moveSkill')} onClick={() => openMoveSkillDialog(skill)} disabled={busy || skill.is_builtin}>
                             <FolderInput size={16} />
                           </IconButton>
                           <span className={`skills-state-dot ${skill.enabled ? 'is-enabled' : 'is-disabled'}`} title={skill.enabled ? t('skills.enabled') : t('skills.disabled')} aria-label={skill.enabled ? t('skills.enabled') : t('skills.disabled')} />
@@ -710,7 +739,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                   <span>{t('skills.conflicts')}</span>
                   <span className="mini-status-badge skills-conflict-badge"><AlertCircle size={11} />{skillConflicts.length}</span>
                 </div>
-                {skillConflicts.map((conflict) => (
+                {skillConflicts.filter((conflict) => !filter.trim() || conflict.name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())).map((conflict) => (
                   <ListItem
                     key={`conflict:${conflict.name}`}
                     className="skills-list-item skills-conflict-item"
@@ -730,7 +759,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                   <span>{t('skills.orphanCategory')}</span>
                   <span className="mini-status-badge skills-conflict-badge"><AlertCircle size={11} />{settings.orphan_skills.length}</span>
                 </div>
-                {settings.orphan_skills.map((name) => (
+                {settings.orphan_skills.filter((name) => !filter.trim() || name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())).map((name) => (
                   <ListItem
                     key={`orphan-skill:${name}`}
                     className="skills-list-item skills-orphan-item"
@@ -755,6 +784,8 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
       )}
       main={(
         <div className="main-pane config-main">
+          {loadError && embedded ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setLoadRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
+          {contentError ? <div className="page-recovery" role="alert"><span>{contentError}</span><Button onClick={() => setLoadRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {embedded ? (
             <div className="agent-tools-overview skills-agent-overview">
               <div className="agent-tools-overview__header">
@@ -769,6 +800,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
             <>
               <PaneHeader className="config-page-header" leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>} eyebrow={t('skills.title')} title={activeOrphan ? activeOrphan.name : (activeConflict?.name ?? activeSkill?.name ?? t('skills.title'))} description={activeOrphan ? t('skills.orphanHeaderDescription') : (activeConflict ? t('skills.nameConflictDescription', { name: activeConflict.name, count: activeConflict.count }) : (activeSkill?.description ?? t('skills.description')))} actions={(
                 <>
+                  {activeSkill && !activeSkill.is_builtin ? <><IconButton variant="ghost" label={t('ux.moveUp', { name: activeSkill.name })} disabled={busy} onClick={() => void moveSkill(activeSkill, -1)}><ArrowUp size={16} /></IconButton><IconButton variant="ghost" label={t('ux.moveDown', { name: activeSkill.name })} disabled={busy} onClick={() => void moveSkill(activeSkill, 1)}><ArrowDown size={16} /></IconButton></> : null}
                   {activeSkill && !activeSkill.is_builtin ? <IconButton variant="default" type="button" label={activeSkill.source_skill ? t('skills.attachedIconInherited') : t('skills.iconSettings')} onClick={openIconDialog} disabled={busy || iconSaving || Boolean(activeSkill.source_skill)}><Settings size={17} /></IconButton> : null}
                   {activeSkill && !activeSkill.is_builtin ? <IconButton variant="danger" type="button" label={t('skills.delete')} onClick={() => void removeActiveSkill()} disabled={busy}><Trash2 size={17} /></IconButton> : null}
                   {activeSkill ? <SkillToggle skill={activeSkill} agentMode={false} busy={busy} onGlobalToggle={toggleGlobal} onAgentToggle={toggleAgentSkill} /> : null}
@@ -783,17 +815,17 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
       )}
       />
       {groupMenu && groupMenuPosition ? createPortal(
-        <div className="skills-group-menu skills-group-menu--portal" role="menu" style={{ top: groupMenuPosition.top, left: groupMenuPosition.left }}>
+        <Menu className="skills-group-menu skills-group-menu--portal" onClose={() => { setGroupMenu(null); setGroupMenuPosition(null); }} style={{ top: groupMenuPosition.top, left: groupMenuPosition.left }}>
           {(() => {
             const group = settings?.groups.find((item) => item.id === groupMenu);
             return (
               <>
-                <button type="button" onClick={() => { if (group) openRenameGroup(group); }}><Pencil size={14} />{t('skills.renameGroup')}</button>
-                <button type="button" className="is-danger" onClick={() => { if (group) void removeGroup(group); }}><Trash2 size={14} />{t('skills.deleteGroup')}</button>
+                <button role="menuitem" type="button" onClick={() => { if (group) openRenameGroup(group); }}><Pencil size={14} />{t('skills.renameGroup')}</button>
+                <button role="menuitem" type="button" className="is-danger" onClick={() => { if (group) void removeGroup(group); }}><Trash2 size={14} />{t('skills.deleteGroup')}</button>
               </>
             );
           })()}
-        </div>,
+        </Menu>,
         document.body,
       ) : null}
       {groupDialog ? (
@@ -885,6 +917,8 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
       {iconOpen ? (
         <Dialog
           open={iconOpen}
+          busy={iconSaving || busy}
+          closeOnBackdrop={false}
           title={t('skills.iconSettings')}
           description={t('skills.iconSettingsDescription')}
           icon={<Settings size={21} />}
@@ -978,6 +1012,8 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
       {!embedded ? (
         <Dialog
           open={importOpen}
+          busy={importing}
+          closeOnBackdrop={false}
           title={t('skills.importTitle')}
           description={t('skills.importDescription')}
           icon={<FolderOpen size={21} />}
@@ -994,28 +1030,12 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
           )}
         >
           <div className="skills-import-picker">
-            <div className="skills-import-tabs" role="tablist" aria-label={t('skills.importModeLabel')}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={importMode === 'local'}
-                className={importMode === 'local' ? 'is-active' : ''}
-                onClick={() => setImportMode('local')}
-              >
-                <FolderOpen size={15} />{t('skills.localTab')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={importMode === 'network'}
-                className={importMode === 'network' ? 'is-active' : ''}
-                onClick={() => setImportMode('network')}
-              >
-                <Sparkles size={15} />{t('skills.networkTab')}
-              </button>
-            </div>
+            <Tabs idPrefix="skills-import" label={t('skills.importModeLabel')} value={importMode} onChange={setImportMode} items={[
+              { key: 'local', panelId: 'skills-import-panel', label: t('skills.localTab'), icon: <FolderOpen size={15} /> },
+              { key: 'network', panelId: 'skills-import-panel', label: t('skills.networkTab'), icon: <Sparkles size={15} /> },
+            ]} />
             {importMode === 'local' ? (
-              <div className="skills-import-panel" role="tabpanel">
+              <div className="skills-import-panel" id="skills-import-panel" role="tabpanel" aria-labelledby={`skills-import-tab-${importMode}`}>
                 <label className="form-field">
                   <span>{t('skills.localPathLabel')}</span>
                   <input
@@ -1032,7 +1052,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                 <p>{importLocalPath || t('skills.noLocalPath')}</p>
               </div>
             ) : (
-              <div className="skills-import-panel" role="tabpanel">
+              <div className="skills-import-panel" id="skills-import-panel" role="tabpanel" aria-labelledby={`skills-import-tab-${importMode}`}>
                 <label className="form-field">
                   <span>{t('skills.networkUrlLabel')}</span>
                   <input
@@ -1094,7 +1114,6 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
           onClose={() => setImportProxyPickerOpen(false)}
           onOpenIpProxies={onOpenIpProxies ? () => {
             setImportProxyPickerOpen(false);
-            setImportOpen(false);
             onOpenIpProxies();
           } : undefined}
         />

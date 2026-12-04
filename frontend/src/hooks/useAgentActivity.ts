@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { listConversations } from '../api';
+import { mapConcurrent } from '../utils/async';
+import { usePolling } from './usePolling';
 import { usePageVisibility } from './usePageVisibility';
 
 const REFRESH_INTERVAL_MS = 3000;
@@ -22,10 +24,10 @@ export function useAgentActivity(agentIds: string[]) {
   const refreshAgentActivity = useCallback(async (ids: string[] = agentIds) => {
     const uniqueAgentIds = [...new Set(ids.filter(Boolean))];
     const requestId = ++requestIdRef.current;
-    const results = await Promise.allSettled(uniqueAgentIds.map(async (agentId) => ({
-      agentId,
-      conversations: await listConversations(agentId),
-    })));
+    const results = await mapConcurrent(uniqueAgentIds, 4, async (agentId) => {
+      try { return { status: 'fulfilled' as const, value: { agentId, conversations: await listConversations(agentId) } }; }
+      catch { return { status: 'rejected' as const }; }
+    });
     if (requestId !== requestIdRef.current) return;
 
     setLatestConversationUpdatedAtByAgent((current) => {
@@ -51,7 +53,7 @@ export function useAgentActivity(agentIds: string[]) {
           delete next[result.value.agentId];
         }
       }
-      return next;
+      return Object.keys(current).length === Object.keys(next).length && Object.keys(next).every((id) => current[id] === next[id]) ? current : next;
     });
     setReadyAgentIdsKey(uniqueAgentIds.join('\n'));
   }, [agentIds]);
@@ -74,9 +76,11 @@ export function useAgentActivity(agentIds: string[]) {
     if (!isPageVisible) return;
     setReadyAgentIdsKey('');
     void refreshAgentActivity();
-    const timer = window.setInterval(() => void refreshAgentActivity(), REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    const generation = requestIdRef;
+    return () => { ++generation.current; };
   }, [agentIds, isPageVisible, refreshAgentActivity]);
+
+  usePolling(() => refreshAgentActivity(), REFRESH_INTERVAL_MS, isPageVisible && agentIds.length > 0, false);
 
   const isReady = readyAgentIdsKey === agentIds.join('\n');
   return { latestConversationUpdatedAtByAgent, isReady, refreshAgentActivity, touchAgentActivity };

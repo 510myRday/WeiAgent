@@ -1,0 +1,137 @@
+/* Shared control geometry. Feature layouts may place controls, not resize them. */
+.button,
+.primary-button,
+.secondary-button,
+.inline-button,
+.send-button,
+.back-button,
+.inline-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: max(var(--button-height), var(--minimum-target-size));
+  padding: 7px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-pane);
+  color: var(--color-text-soft);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-snug);
+  text-align: center;
+  transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+
+.button > svg,
+.icon-button > svg {
+  flex-shrink: 0;
+}
+
+.button > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.button-primary,
+.primary-button,
+.send-button {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.button-primary:hover:not(:disabled),
+.primary-button:hover:not(:disabled),
+.send-button:hover:not(:disabled) {
+  border-color: var(--color-primary-strong);
+  background: var(--color-primary-strong);
+}
+
+.button-secondary:hover:not(:disabled),
+.button-ghost:hover:not(:disabled),
+.secondary-button:hover:not(:disabled),
+.inline-button:hover:not(:disabled),
+.back-button:hover:not(:disabled),
+.inline-action:hover:not(:disabled) {
+  border-color: var(--color-primary-border);
+  background: var(--surface-hover);
+  color: var(--color-primary-deep);
+}
+
+.button-ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.button-danger {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
+.button-danger:hover:not(:disabled) {
+  border-color: var(--color-danger);
+}
+
+.button-size-sm {
+  --button-height: var(--control-height-sm);
+  padding: 4px 10px;
+  font-size: var(--font-size-label);
+}
+
+.button-size-lg {
+  --button-height: var(--control-height-touch);
+  padding-inline: var(--space-5);
+}
+
+.icon-button,
+.rail-button,
+.nav-item {
+  display: inline-grid;
+  width: max(var(--icon-button-size), var(--minimum-target-size));
+  height: max(var(--icon-button-size), var(--minimum-target-size));
+  min-height: max(var(--icon-button-size), var(--minimum-target-size));
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-pane);
+  color: var(--color-text-soft);
+  transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+
+.icon-button:hover:not(:disabled),
+.icon-button.is-active,
+.nav-item.active {
+  border-color: var(--color-primary-border);
+  background: var(--surface-hover);
+  color: var(--color-primary-deep);
+}
+
+.icon-button-ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.icon-button-danger,
+.icon-button.danger {
+  color: var(--color-danger-text);
+}
+
+.icon-button-danger:hover:not(:disabled),
+.icon-button.danger:hover:not(:disabled) {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
+.icon-button-size-sm {
+  --icon-button-size: var(--control-height-sm);
+}
+
+.icon-button-size-lg {
+  --icon-button-size: var(--control-height-touch);
+}
