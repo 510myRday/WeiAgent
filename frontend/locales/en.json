@@ -97,7 +97,7 @@
     "memory": "Memory",
     "instructions": "Instructions",
     "builtinBadge": "Built-in",
-    "coreAgentModelHint": "This is a core agent. Use a capable model with long context and stable reasoning.",
+    "builtinDeleteHint": "This is a built-in agent and cannot be deleted.",
     "create": "Create Agent",
     "delete": "Delete current Agent",
     "placeholder_name": "",

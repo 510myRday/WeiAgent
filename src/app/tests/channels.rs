@@ -56,6 +56,144 @@ fn channel_input(key: &str, text: &str) -> crate::domain::channels::ChannelInput
 }
 
 #[tokio::test]
+async fn channel_typing_tracks_only_subscribed_runs_and_stops_for_all_terminal_states() {
+    use crate::app::agent_executor::{AgentRunEvent, AgentRunPhase};
+    use crate::app::channels::typing::is_active;
+    use crate::domain::AgentRunStatus;
+
+    let (state, _, channel) = channel_test_state().await;
+    let unrelated = state.run_manager.create(Uuid::new_v4()).unwrap();
+    assert!(!is_active(&state, channel.id).await.unwrap());
+
+    for status in [
+        AgentRunStatus::Completed,
+        AgentRunStatus::Failed,
+        AgentRunStatus::Cancelled,
+    ] {
+        let registration = state.run_manager.create(channel.conversation_id).unwrap();
+        assert!(is_active(&state, channel.id).await.unwrap());
+        state.run_manager.record_event(
+            registration.info.id,
+            AgentRunEvent::Phase {
+                phase: AgentRunPhase::WaitingForApproval,
+                iteration: 1,
+                call_id: None,
+            },
+        );
+        assert!(!is_active(&state, channel.id).await.unwrap());
+        state.run_manager.record_event(
+            registration.info.id,
+            AgentRunEvent::Phase {
+                phase: AgentRunPhase::WaitingForModel,
+                iteration: 1,
+                call_id: None,
+            },
+        );
+        assert!(is_active(&state, channel.id).await.unwrap());
+        state.run_manager.finish(registration.info.id, status, None);
+        assert!(!is_active(&state, channel.id).await.unwrap());
+    }
+    state
+        .run_manager
+        .finish(unrelated.info.id, AgentRunStatus::Completed, None);
+}
+
+#[tokio::test]
+async fn channel_typing_follows_delegated_work_after_switching_conversations() {
+    use crate::app::channels::typing::is_active;
+    use crate::domain::{AgentRunStatus, groups::GroupDispatch};
+
+    let (state, group, channel) = channel_test_state().await;
+    let child = state
+        .store
+        .create_group_conversation(
+            group.id,
+            CreateConversationRequest {
+                title: Some("Child task".into()),
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let dispatch = GroupDispatch {
+        id: Uuid::new_v4(),
+        group_id: group.id,
+        conversation_id: channel.conversation_id,
+        agent_id: group.member_ids[0],
+        child_conversation_id: child,
+        prompt: "delegated task".into(),
+        attachments: vec![],
+        direct: false,
+        status: "queued".into(),
+        outcome: None,
+        report: None,
+        run_id: None,
+        coordinator_run_id: None,
+        coordinator_error: None,
+        child_user_message_id: None,
+        phase: None,
+        reported_at: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    state
+        .store
+        .insert_group_dispatch(dispatch.clone())
+        .await
+        .unwrap();
+    assert!(is_active(&state, channel.id).await.unwrap());
+    let registration = state.run_manager.create(child).unwrap();
+    state
+        .store
+        .update_group_dispatch(dispatch.id, |d| {
+            d.status = "running".into();
+        })
+        .await
+        .unwrap();
+    assert!(is_active(&state, channel.id).await.unwrap());
+
+    let conversation = state
+        .store
+        .create_group_conversation(
+            group.id,
+            CreateConversationRequest {
+                title: Some("New conversation".into()),
+            },
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .update_channel(channel.id, move |c| {
+            c.conversation_id = conversation.id;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(is_active(&state, channel.id).await.unwrap());
+
+    state
+        .run_manager
+        .finish(registration.info.id, AgentRunStatus::Completed, None);
+    state
+        .store
+        .update_group_dispatch(dispatch.id, |d| {
+            d.status = "replied".into();
+        })
+        .await
+        .unwrap();
+    assert!(is_active(&state, channel.id).await.unwrap());
+    state
+        .store
+        .update_group_dispatch(dispatch.id, |d| {
+            d.status = "done".into();
+        })
+        .await
+        .unwrap();
+    assert!(!is_active(&state, channel.id).await.unwrap());
+}
+
+#[tokio::test]
 async fn channel_messages_reuse_coordinator_and_member_routing_and_deduplicate() {
     let (state, group, channel) = channel_test_state().await;
     let input = channel_input("first", "ordinary message");
@@ -255,7 +393,7 @@ async fn channel_captures_late_replies_once_and_does_not_expose_reasoning_or_too
         channel.conversation_id,
         group.coordinator_agent_id,
         ChatRole::Assistant,
-        "public answer".into(),
+        "# public answer\n\n**重点**\n\n- 下一步".into(),
     );
     streaming.status = crate::domain::ChatMessageStatus::Streaming;
     streaming.reasoning_content = Some("SECRET_REASONING".into());
@@ -317,6 +455,21 @@ async fn channel_captures_late_replies_once_and_does_not_expose_reasoning_or_too
         .unwrap();
     assert!(delivery.text.contains("Bound conversation"));
     assert!(delivery.text.contains("public answer"));
+    assert!(
+        delivery
+            .text
+            .contains("【public answer】\n\n「重点」\n\n• 下一步")
+    );
+    assert!(delivery.text.starts_with("💬 Bound conversation\n🤖 "));
+    assert!(
+        state
+            .store
+            .read_conversation_messages(channel.conversation_id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| m.content == "# public answer\n\n**重点**\n\n- 下一步")
+    );
     assert!(!delivery.text.contains("SECRET"));
     state
         .store

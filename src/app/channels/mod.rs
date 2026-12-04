@@ -1,4 +1,5 @@
 pub(super) mod commands;
+pub(super) mod typing;
 pub(crate) mod weixin;
 
 use super::{AppState, handlers::conversations::start_message_run};
@@ -55,6 +56,7 @@ async fn run(state: AppState, id: Uuid) {
     tokio::join!(
         poll_loop(state.clone(), id, client.clone()),
         inbox_loop(state.clone(), id),
+        typing::run(state.clone(), id, client.clone()),
         outbox_loop(state, id, client)
     );
 }
@@ -425,13 +427,12 @@ async fn deliver(state: &AppState, id: Uuid, client: &reqwest::Client) -> AppRes
         for approval in commands::pending_approvals(state, conversation).await? {
             let title = state.store.get_conversation(conversation).await?.title;
             let notice = format!(
-                "【{title} · 需要审批】\n命令：{}\n工作目录：{}\n说明：{}\n\n批准：/approve {}\n拒绝：/reject {}\n所属会话：{}（若已切换会话，请先 /switch {}）",
+                "🔐 需要你的审批\n💬 {title}\n\n【执行内容】\n{}\n\n工作目录：{}\n说明：{}\n\n【请选择】\n批准 → /approve {}\n拒绝 → /reject {}\n\n若已切换会话，请先发送：\n/switch {}",
                 approval.command,
                 approval.cwd.as_deref().unwrap_or("默认目录"),
                 approval.justification.as_deref().unwrap_or("执行工具操作"),
                 approval.approval_id,
                 approval.approval_id,
-                conversation,
                 conversation
             );
             state

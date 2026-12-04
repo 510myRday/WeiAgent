@@ -32,16 +32,17 @@ function assistantMessage(overrides: Partial<UiMessage> = {}): UiMessage {
 }
 
 describe('getMessageActionState', () => {
-  test('user bubbles offer copy and edit, never retry', () => {
-    expect(getMessageActionState(userMessage())).toEqual({
+  test('user bubbles offer copy, edit and retry from themselves', () => {
+    const message = userMessage();
+    expect(getMessageActionState(message)).toEqual({
       canCopy: true,
       canEdit: true,
-      canRetry: false,
-      retrySource: undefined,
+      canRetry: true,
+      retrySource: message,
     });
   });
 
-  test('image-only user bubbles still offer edit', () => {
+  test('image-only user bubbles offer edit and retry', () => {
     const message = userMessage({
       content: '',
       attachments: [{
@@ -56,8 +57,16 @@ describe('getMessageActionState', () => {
     expect(getMessageActionState(message)).toMatchObject({
       canCopy: false,
       canEdit: true,
-      canRetry: false,
+      canRetry: true,
+      retrySource: message,
     });
+  });
+
+  test('unsaved user bubbles can retry using their client ID', () => {
+    const message = userMessage({ id: '' });
+    expect(getMessageActionState(message)).toMatchObject({ canEdit: false, canRetry: true, retrySource: message });
+    expect(getMessageActionState(userMessage({ content: '  ' })).canRetry).toBe(false);
+    expect(getMessageActionState(userMessage({ status: 'streaming' })).canRetry).toBe(false);
   });
 
   test('assistant bubbles offer copy and retry from the preceding user turn', () => {

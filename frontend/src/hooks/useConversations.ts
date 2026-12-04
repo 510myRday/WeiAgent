@@ -1068,8 +1068,16 @@ export function useConversations({
       const requestId = ++sendRequestIdRef.current;
       const controller = new AbortController();
       const firstUserMessage = messagesRef.current.find(isUserMessage);
+      // Unsaved bubbles have only a client ID. Replace them locally and send
+      // a fresh request; only persisted message IDs may be sent to the server.
+      const restartSource = restartFromMessageId
+        ? messagesRef.current.find((item) => isUserMessage(item)
+          && (item.id === restartFromMessageId || item.clientId === restartFromMessageId))
+        : undefined;
+      const persistedRestartId = restartSource ? restartSource.id || undefined : restartFromMessageId;
       const isFirstUserMessage = !firstUserMessage
-        || (restartFromMessageId !== undefined && firstUserMessage.id === restartFromMessageId);
+        || (restartFromMessageId !== undefined
+          && (firstUserMessage.id === restartFromMessageId || firstUserMessage.clientId === restartFromMessageId));
       const optimisticUserClientId = genClientId();
       const optimisticAssistantClientId = genClientId();
       sendAbortControllerRef.current?.abort();
@@ -1085,7 +1093,8 @@ export function useConversations({
       setMessages((current) => {
         const restartIndex = restartFromMessageId
           ? current.findIndex(
-            (item) => isUserMessage(item) && item.id === restartFromMessageId,
+            (item) => isUserMessage(item)
+              && (item.id === restartFromMessageId || item.clientId === restartFromMessageId),
           )
           : -1;
         const retained = restartIndex >= 0 ? current.slice(0, restartIndex) : current;
@@ -1161,7 +1170,7 @@ export function useConversations({
           attachments,
           thinkingLevel,
           generationMode,
-          restartFromMessageId,
+          persistedRestartId,
           shortcutActions,
           planMode,
           controller.signal,
@@ -1182,7 +1191,7 @@ export function useConversations({
             });
         }
         if (requestId !== sendRequestIdRef.current) return;
-        if (restartFromMessageId) {
+        if (persistedRestartId) {
           try {
             setConversationUsage(await readConversationUsage(conversationId));
           } catch {

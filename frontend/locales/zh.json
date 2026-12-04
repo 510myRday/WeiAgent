@@ -97,7 +97,7 @@
     "memory": "记忆",
     "instructions": "指令",
     "builtinBadge": "内置",
-    "coreAgentModelHint": "这是核心智能体，建议配置能力强、上下文长、推理稳定的模型。",
+    "builtinDeleteHint": "这是内置智能体，不能删除",
     "create": "创建 Agent",
     "delete": "删除当前 Agent",
     "placeholder_name": "",

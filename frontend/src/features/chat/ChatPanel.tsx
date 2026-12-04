@@ -261,9 +261,8 @@ export function ChatPanel({
   const [thinkingLevelsByAgent, setThinkingLevelsByAgent] = useState<Record<string, ThinkingLevel>>(
     readThinkingLevels,
   );
-  const [generationMode, setGenerationMode] = useState<GenerationMode>('chat');
   const [planMode, setPlanMode] = useState(false);
-  const [selectedModelValue, setSelectedModelValue] = useState('');
+  const [modelSelection, setModelSelection] = useState({ agentId: '', value: '' });
   const [isModelSavePending, setIsModelSavePending] = useState(false);
   const [isSavingModel, setIsSavingModel] = useState(false);
   const [imageOptionsDraft, setImageOptionsDraft] = useState<ComposerImageOptions>({});
@@ -310,6 +309,7 @@ export function ChatPanel({
     [agents, latestConversationUpdatedAtByAgent],
   );
   const modelTargetAgent = coordinator ?? activeAgent;
+  const selectedModelValue = modelSelection.agentId === modelTargetAgent?.id ? modelSelection.value : '';
   const pendingModelSelection = useMemo(() => {
     if (!selectedModelValue) return null;
     try {
@@ -338,7 +338,8 @@ export function ChatPanel({
     ? thinkingLevelsByAgent[activeScopeId] ?? DEFAULT_THINKING_LEVEL
     : DEFAULT_THINKING_LEVEL;
   const thinkingLevel = supportsThinking ? preferredThinkingLevel : 'off';
-  const effectiveGenerationMode: GenerationMode = supportsImageGeneration ? 'image' : generationMode;
+  // The provider determines the protocol. Drafts and previous chats cannot override it.
+  const effectiveGenerationMode: GenerationMode = supportsImageGeneration ? 'image' : 'chat';
   const imageOptionSize = activeModelConfig?.image_options?.size;
   const imageOptionQuality = activeModelConfig?.image_options?.quality;
   const imageOptionCount = activeModelConfig?.image_options?.n;
@@ -379,13 +380,6 @@ export function ChatPanel({
       window.clearTimeout(imageOptionsSaveTimerRef.current);
     }
   }, []);
-  useEffect(() => {
-    if (supportsImageGeneration) {
-      setGenerationMode('image');
-    } else {
-      setGenerationMode('chat');
-    }
-  }, [supportsImageGeneration]);
   useEffect(() => {
     const conversationKey = planModeStorageKey(activeConversationId);
     const newConversationKey = planModeStorageKey('');
@@ -680,10 +674,10 @@ export function ChatPanel({
       window.clearTimeout(modelSaveTimerRef.current);
       modelSaveTimerRef.current = undefined;
     }
-    setSelectedModelValue(activeModelValue);
+    setModelSelection({ agentId: modelTargetAgent?.id ?? '', value: activeModelValue });
     setIsModelSavePending(false);
     setIsSavingModel(false);
-  }, [activeModelValue, conversationActionError, onAgentEdit, toast]);
+  }, [activeModelValue, conversationActionError, modelTargetAgent?.id, onAgentEdit, toast]);
 
   const handleThinkingLevelChange = useCallback((level: ThinkingLevel) => {
     if (!activeScopeId) return;
@@ -748,7 +742,7 @@ export function ChatPanel({
     const requestId = modelSaveRequestRef.current + 1;
     modelSaveRequestRef.current = requestId;
     pendingModelSaveRef.current = null;
-    setSelectedModelValue(soleModelOption.value);
+    setModelSelection({ agentId: modelTargetAgent.id, value: soleModelOption.value });
     setIsModelSavePending(true);
     setIsSavingModel(true);
     void onAgentEdit(modelTargetAgent.id, {
@@ -756,7 +750,7 @@ export function ChatPanel({
       model_id: soleModelOption.modelId,
     }).catch((cause) => {
       if (modelSaveRequestRef.current === requestId) {
-        setSelectedModelValue(activeModelValue);
+        setModelSelection({ agentId: modelTargetAgent.id, value: activeModelValue });
         setIsModelSavePending(false);
       }
       toast.error(conversationActionError(cause));
@@ -1048,7 +1042,7 @@ export function ChatPanel({
     if (value === activeModelValue) {
       pendingModelSaveRef.current = null;
       modelSaveRequestRef.current += 1;
-      setSelectedModelValue(activeModelValue);
+      setModelSelection({ agentId: modelTargetAgent.id, value: activeModelValue });
       setIsModelSavePending(false);
       return;
     }
@@ -1061,7 +1055,7 @@ export function ChatPanel({
       selection,
       previousValue: activeModelValue,
     };
-    setSelectedModelValue(value);
+    setModelSelection({ agentId: modelTargetAgent.id, value });
     setIsModelSavePending(true);
     modelSaveTimerRef.current = window.setTimeout(() => {
       modelSaveTimerRef.current = undefined;
@@ -1162,7 +1156,7 @@ export function ChatPanel({
       });
     } catch (cause) {
       if (modelSaveRequestRef.current === requestId) {
-        setSelectedModelValue(pending.previousValue);
+        setModelSelection({ agentId: pending.agentId, value: pending.previousValue });
         setIsModelSavePending(false);
       }
       toast.error(conversationActionError(cause));
@@ -1241,7 +1235,7 @@ export function ChatPanel({
   const handleSendMessage = useCallback((
     content: string,
     attachments: ImageAttachment[],
-    imageMode: GenerationMode,
+    _imageMode: GenerationMode,
     shortcutActions: ChatShortcutAction[],
     requestedPlanMode = false,
     mentionAgentIds?: string[],
@@ -1254,7 +1248,7 @@ export function ChatPanel({
     ) return;
     const isStreamMode = !supportsImageGeneration;
     const thinking = supportsThinking ? thinkingLevel : 'off';
-    const mode = supportsImageGeneration ? 'image' : imageMode;
+    const mode = effectiveGenerationMode;
     if (isSending) {
       enqueueMessage(content, activeScopeId, isStreamMode, attachments, thinking, mode, shortcutActions, requestedPlanMode, mentionAgentIds);
     } else {
@@ -1264,6 +1258,7 @@ export function ChatPanel({
   }, [
     activeAgent,
     activeScopeId,
+    effectiveGenerationMode,
     isModelSavePending,
     isSavingImageOptions,
     isSavingModel,
@@ -1578,7 +1573,7 @@ export function ChatPanel({
               <div className="chat-model-control">
                 <select
                   className="chat-model-select"
-                  value={selectedModelValue}
+                  value={selectedModelValue || activeModelValue}
                   aria-label={t('chat.selectModel')}
                   aria-busy={isModelSavePending || isSavingModel}
                   disabled={
@@ -1690,7 +1685,6 @@ export function ChatPanel({
             imageOptions={imageOptionsDraft}
             imageSizeControlKey={targetModelId ?? ''}
             isSavingImageOptions={isSavingImageOptions}
-            onGenerationModeChange={setGenerationMode}
             onImageOptionsChange={handleImageOptionsChange}
             supportsThinking={supportsThinking}
             thinkingLevel={thinkingLevel}

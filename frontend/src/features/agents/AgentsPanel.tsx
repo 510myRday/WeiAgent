@@ -552,9 +552,14 @@ export function AgentsPanel({
               <>
                 {showAutoSaveStatus ? <AutoSaveIndicator status={displayedAutoSaveStatus} t={t} onRetry={() => void flushAgentSaveNow()} /> : null}
                 {activeAgent && configPrimaryAction ? <Button onClick={configPrimaryAction}>{t(returnsToConversation ? 'ux.returnToConversation' : 'ux.startChat')}</Button> : null}
-                {activeAgent?.is_builtin ? <span className="model-note-badge">{t('agentConfig.coreAgentModelHint')}</span> : null}
                 {!activeAgent ? <span className="model-note-badge">{t('agentConfig.workspaceCreateHint')}</span> : null}
-                {activeAgent && !activeAgent.is_builtin ? (
+                {activeAgent?.is_builtin ? (
+                  <span className="agent-delete-disabled" title={t('agentConfig.builtinDeleteHint')}>
+                    <IconButton type="button" disabled label={t('agentConfig.builtinDeleteHint')}>
+                      <Trash2 size={17} />
+                    </IconButton>
+                  </span>
+                ) : activeAgent ? (
                   <IconButton variant="danger" type="button" onClick={handleDelete} label={t('agentConfig.delete')}>
                     <Trash2 size={17} />
                   </IconButton>

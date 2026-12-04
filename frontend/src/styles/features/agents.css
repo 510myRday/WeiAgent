@@ -2,6 +2,16 @@
   gap: 14px;
 }
 
+.agent-delete-disabled {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+
+.agent-delete-disabled > .icon-button:disabled {
+  color: var(--color-muted);
+  pointer-events: none;
+}
+
 .agent-section-panel {
   min-height: 360px;
 }

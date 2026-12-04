@@ -135,12 +135,38 @@ test('keeps an approved plan structured after execution', () => {
 });
 
 describe('message action bar', () => {
-  test('shows only copy and edit under user bubbles', () => {
+  test('shows copy, edit and retry under user bubbles', () => {
     renderMessage(userMessage());
 
     expect(screen.getByRole('button', { name: '复制' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '修改' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+  });
+
+  test('retrying a user bubble preserves its content, attachments and shortcuts', () => {
+    const prompt = userMessage({
+      content: '请优先帮我使用「设计」技能。\n\n画个图',
+      attachments: [{ id: 'image-1', name: 'image.png', media_type: 'image/png', source_type: 'base64', data: 'aW1hZ2U=' }],
+      shortcut_actions: [{ kind: 'skill', id: 'design', name: '设计' }],
+    });
+    const { onRestart } = renderMessage(prompt, { previousUser: userMessage({ id: 'older-user' }) });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(onRestart).toHaveBeenCalledWith(prompt.id, prompt.content, prompt.attachments, prompt.shortcut_actions);
+  });
+
+  test('retrying an unsaved user bubble uses its client ID', () => {
+    const prompt = userMessage({ id: '', clientId: 'unsaved-user' });
+    const { onRestart } = renderMessage(prompt);
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(onRestart).toHaveBeenCalledWith(prompt.clientId, prompt.content, undefined, []);
+  });
+
+  test('disables user retry while a request is running', () => {
+    const { onRestart } = renderMessage(userMessage(), { isSending: true });
+    const retry = screen.getByRole('button', { name: '重试' });
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(onRestart).not.toHaveBeenCalled();
   });
 
   test('shows copy and retry under assistant bubbles', () => {

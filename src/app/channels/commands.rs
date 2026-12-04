@@ -9,7 +9,36 @@ use crate::{
 use axum::extract::{Path, State};
 use uuid::Uuid;
 
-pub const HELP: &str = "普通文本由内置智能体处理；@成员名 内容 指定群成员（支持多个）。\n\n会话操作\n/new [名称] 或 /新建 [名称]\n/sessions 或 /会话列表\n/switch 会话ID或完整名称 或 /切换 …\n/status 或 /当前会话\n/members 或 /成员\n/stop 或 /停止\n\n与网页端相同的能力\n/compress 或 /压缩：压缩上下文\n/plan 内容：使用规划模式\n/skill 名称 内容：优先使用 Skill\n/mcp 名称 内容：优先使用 MCP\n/tool web_search 内容：优先使用网页搜索\n/shortcuts：列出可用快捷指令\n/approvals：查看待审批操作\n/approve ID 或 /reject ID：批准或拒绝本次操作\n\n/help 或 /帮助：查看本说明\n以 // 开头可发送以 / 开头的普通文本。";
+pub const HELP: &str = "🧭 WeiAgent 使用指南
+
+直接发消息 → 内置智能体处理
+@成员名 内容 → 指定成员，可 @ 多人
+
+💬 会话管理
+/new [名称] → 新建并切换
+/sessions → 查看会话列表
+/switch 会话ID或完整名称 → 切换会话
+/status → 当前会话与运行状态
+/members → 查看群成员
+/stop → 停止当前任务
+
+🛠 任务与工具
+/plan 内容 → 先规划再执行
+/skill 名称 内容 → 优先使用技能
+/mcp 名称 内容 → 优先使用 MCP
+/tool web_search 内容 → 优先搜索网页
+/shortcuts → 查看可用快捷指令
+/compress → 压缩会话上下文
+
+🔐 操作审批
+/approvals → 查看待审批操作
+/approve ID → 批准本次操作
+/reject ID → 拒绝本次操作
+
+💡 小提示
+支持中文指令，如 /新建、/成员、/停止。
+/help 或 /帮助 → 再次查看指南
+以 // 开头 → 发送以 / 开头的普通文本";
 
 pub fn split_command(text: &str) -> Option<(&str, &str)> {
     let text = text.trim();
@@ -181,18 +210,23 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
         "/approvals" | "/待审批" => {
             let approvals = pending_approvals(state, channel.conversation_id).await?;
             if approvals.is_empty() {
-                "当前会话没有待审批的操作。".into()
+                "✅ 暂无待审批操作\n\n当前会话无需你确认，可以继续发消息。".into()
             } else {
-                approvals
+                let items = approvals
                     .iter()
-                    .map(|a| {
+                    .enumerate()
+                    .map(|(index, a)| {
                         format!(
-                            "{}\n{}\n/approve {} 或 /reject {}",
-                            a.command, a.approval_id, a.approval_id, a.approval_id
+                            "【操作 {}】\n{}\n\n批准 → /approve {}\n拒绝 → /reject {}",
+                            index + 1,
+                            a.command,
+                            a.approval_id,
+                            a.approval_id
                         )
                     })
                     .collect::<Vec<_>>()
-                    .join("\n\n")
+                    .join("\n\n────────\n\n");
+                format!("🔐 待审批操作 · {} 项\n\n{items}", approvals.len())
             }
         }
         "/approve" | "/reject" => {
@@ -220,9 +254,9 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
             )
             .await?;
             if command == "/approve" {
-                "已批准本次操作。".into()
+                "✅ 已批准本次操作。".into()
             } else {
-                "已拒绝本次操作。".into()
+                "⛔ 已拒绝本次操作。".into()
             }
         }
         "/sessions" | "/会话列表" => {
@@ -230,23 +264,31 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .store
                 .list_group_conversations(channel.group_id)
                 .await?;
-            sessions
+            let items = sessions
                 .iter()
                 .take(50)
-                .map(|c| {
+                .enumerate()
+                .map(|(index, c)| {
                     format!(
-                        "{}{}\n{}",
+                        "{}. {}{}\nID：{}",
+                        index + 1,
+                        c.title,
                         if c.id == channel.conversation_id {
-                            "● "
+                            " ← 当前"
                         } else {
                             ""
                         },
-                        c.title,
                         c.id
                     )
                 })
                 .collect::<Vec<_>>()
-                .join("\n\n")
+                .join("\n\n");
+            let count = if sessions.len() > 50 {
+                format!("{} 个（显示前 50 个）", sessions.len())
+            } else {
+                format!("{} 个", sessions.len())
+            };
+            format!("💬 会话列表 · {count}\n\n{items}\n\n切换 → /switch 会话ID或完整名称")
         }
         "/new" | "/新建" => {
             if args.chars().count() > 80 {
@@ -273,7 +315,10 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     Ok(())
                 })
                 .await?;
-            format!("已新建并切换到「{}」。", c.title)
+            format!(
+                "✅ 已新建并切换\n\n💬 {}\n现在发送消息，即可开始新话题。",
+                c.title
+            )
         }
         "/switch" | "/切换" => {
             let matches: Vec<_> = state
@@ -296,19 +341,25 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     Ok(())
                 })
                 .await?;
-            format!("已切换到「{}」。", matches[0].title)
+            format!(
+                "✅ 已切换会话\n\n💬 {}\n接下来的消息会发到这个会话。",
+                matches[0].title
+            )
         }
         "/members" | "/成员" => {
             let group = state.store.get_group(channel.group_id).await?;
-            state
+            let items = state
                 .store
                 .list_agents()
                 .await?
                 .iter()
                 .filter(|a| group.member_ids.contains(&a.id))
-                .map(|a| format!("@{}\n{}", a.name, a.id))
+                .map(|a| format!("• @{}\nID：{}", a.name, a.id))
                 .collect::<Vec<_>>()
-                .join("\n\n")
+                .join("\n\n");
+            format!(
+                "👥 群成员\n\n{items}\n\n指定成员 → @成员名 消息内容\n同名成员可用 @成员ID 区分。"
+            )
         }
         "/status" | "/当前会话" => {
             let group = state.store.get_group(channel.group_id).await?;
@@ -317,18 +368,23 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .get_conversation(channel.conversation_id)
                 .await?;
             let run = state.run_manager.active_for_conversation(c.id);
+            let status = run
+                .map(|r| match r.phase.as_deref() {
+                    Some("waiting_for_model") => "正在思考",
+                    Some("compacting_context") => "正在整理上下文",
+                    Some("executing_tool") => "正在执行工具",
+                    Some("waiting_for_approval") => "等待你的审批",
+                    _ => "正在处理",
+                })
+                .unwrap_or("空闲，可以发消息");
             format!(
-                "群聊：{}\n会话：{}\nID：{}\n状态：{}",
-                group.name,
-                c.title,
-                c.id,
-                run.map(|r| r.phase.unwrap_or_else(|| "处理中".into()))
-                    .unwrap_or_else(|| "空闲".into())
+                "📍 当前会话\n\n群聊：{}\n会话：{}\n\n状态：{status}\nID：{}",
+                group.name, c.title, c.id,
             )
         }
         "/stop" | "/停止" => {
             crate::app::groups::stop(state, channel.conversation_id).await?;
-            "已停止当前会话的任务。".into()
+            "⏹ 已停止当前会话的任务。".into()
         }
         "/compress" | "/compact" | "/压缩" => {
             let _ = conversations::compress_conversation_context(
@@ -336,7 +392,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 Path(channel.conversation_id),
             )
             .await?;
-            "已压缩当前会话的上下文。".into()
+            "✅ 上下文已压缩\n\n可以在当前会话中继续交流。".into()
         }
         "/shortcuts" | "/快捷指令" => {
             let agent = state
@@ -346,7 +402,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .coordinator_agent_id;
             let skills = state.skill_manager.settings(Some(agent)).await?;
             let mcp = state.store.read_mcp_agent_settings(agent).await?;
-            let mut lines = vec!["/compress\n/plan 内容".into()];
+            let mut lines = vec!["⚡ 可用快捷指令\n\n【会话与规划】\n/compress → 压缩上下文\n/plan 内容 → 规划任务\n\n【技能】".into()];
             lines.extend(
                 skills
                     .effective
@@ -354,12 +410,19 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     .filter(|s| s.enabled)
                     .map(|s| format!("/skill {} 内容", s.name)),
             );
+            if !skills.effective.iter().any(|s| s.enabled) {
+                lines.push("暂无已启用的技能".into());
+            }
+            lines.push("\n【MCP 服务】".into());
             lines.extend(
                 mcp.effective
                     .iter()
                     .filter(|s| s.enabled)
-                    .map(|s| format!("/mcp {} 内容", s.id)),
+                    .map(|s| format!("• {}\n/mcp {} 内容", s.name, s.id)),
             );
+            if !mcp.effective.iter().any(|s| s.enabled) {
+                lines.push("暂无已启用的 MCP 服务".into());
+            }
             if state
                 .store
                 .read_agent_tools_config(agent)
@@ -367,7 +430,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .web_search
                 .enabled
             {
-                lines.push("/tool web_search 内容".into())
+                lines.push("\n【网页搜索】\n/tool web_search 内容".into())
             }
             lines.join("\n")
         }

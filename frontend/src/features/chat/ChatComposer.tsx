@@ -103,7 +103,6 @@ interface ChatComposerProps {
   usage: ConversationUsage;
   /** Model context window size in tokens. */
   contextSize: number;
-  onGenerationModeChange: (mode: GenerationMode) => void;
   onImageOptionsChange: (patch: Partial<ComposerImageOptions>) => void;
   onThinkingLevelChange: (level: ThinkingLevel) => void;
   onUnsupportedImage: () => void;
@@ -152,7 +151,6 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   thinkingLevel,
   usage,
   contextSize,
-  onGenerationModeChange,
   onImageOptionsChange,
   onThinkingLevelChange,
   onUnsupportedImage,
@@ -218,8 +216,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   const hydratedKeyRef = useRef('');
   const latestRef = useRef({ text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, generationMode, planMode } as ComposerDraft });
   latestRef.current = { text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, generationMode, planMode } };
-  const callbacksRef = useRef({ onGenerationModeChange, onPlanModeChange, toast, t });
-  callbacksRef.current = { onGenerationModeChange, onPlanModeChange, toast, t };
+  const callbacksRef = useRef({ onPlanModeChange, toast, t });
+  callbacksRef.current = { onPlanModeChange, toast, t };
 
   function saveMetadata(key: string, value: ComposerDraft) {
     const hasDraft = value.attachments.length || value.mentions.length || value.shortcuts.length || value.planMode || value.generationMode === 'image';
@@ -259,12 +257,11 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
         ...attachment,
         id: createAttachmentId(),
       })));
-      if (message.generationMode) onGenerationModeChange(message.generationMode);
       onPlanModeChange?.(Boolean(message.planMode));
       writeChatDraft(draftKey, content);
       inputRef.current?.focus();
     },
-  }), [canAttachImages, draftKey, onGenerationModeChange, onPlanModeChange, onUnsupportedImage, setAttachments, t]);
+  }), [canAttachImages, draftKey, onPlanModeChange, onUnsupportedImage, setAttachments, t]);
 
   useLayoutEffect(() => {
     let disposed = false;
@@ -285,7 +282,6 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
       setAttachments(stored.attachments);
       setMentionAgentIds(stored.mentions);
       setShortcutActions(stored.shortcuts);
-      callbacksRef.current.onGenerationModeChange(stored.generationMode);
       callbacksRef.current.onPlanModeChange?.(stored.planMode);
     }).catch(() => {
       if (!disposed) hydratedKeyRef.current = draftKey;
@@ -617,8 +613,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
               <button
                 type="button"
                 className={`thinking-button${generationMode === 'image' ? ' is-active' : ''}`}
-                onClick={() => onGenerationModeChange(generationMode === 'image' ? 'chat' : 'image')}
-                disabled={disabled || isSending || supportsImageGeneration}
+                disabled
                 aria-pressed={generationMode === 'image'}
                 aria-label={t('chat.imageMode')}
                 title={t('chat.imageMode')}

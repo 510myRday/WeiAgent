@@ -67,3 +67,28 @@ test('keeps the conversation list reference stable when unread refresh data is u
 
   expect(result.current.conversations).toBe(loaded);
 });
+
+test('retries an unsaved user bubble without duplicating it or sending its client ID to the server', async () => {
+  localStorage.clear();
+  vi.mocked(api.createMessageRun).mockClear();
+  vi.mocked(api.createMessageRun)
+    .mockRejectedValueOnce(new Error('Connection failed'))
+    .mockRejectedValueOnce(new Error('Still offline'));
+  const { result } = renderHook(() => useConversations({ activeAgentId: 'member', newConversationTitle: 'New conversation', imageOnlyConversationTitle: 'Image', imageAttachmentTitleNote: 'Image attached', runCancelledMessage: 'Cancelled', runInterruptedMessage: 'Interrupted' }), { wrapper: I18nProvider });
+  act(() => result.current.selectConversation('conversation'));
+
+  await act(async () => { await result.current.send('Try again', 'member', true, [], 'off'); });
+  const original = result.current.messages.find((message) => message.role === 'user');
+  expect(original?.id).toBe('');
+  expect(original?.clientId).toBeTruthy();
+
+  await act(async () => {
+    await result.current.send('Try again', 'member', true, [], 'off', 'chat', original!.clientId);
+  });
+  const users = result.current.messages.filter((message) => message.role === 'user');
+  expect(users).toHaveLength(1);
+  expect(users[0].content).toBe('Try again');
+  expect(users[0].clientId).not.toBe(original?.clientId);
+  expect(api.createMessageRun).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api.createMessageRun).mock.calls[1][6]).toBeUndefined();
+});

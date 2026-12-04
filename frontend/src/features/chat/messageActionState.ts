@@ -4,13 +4,13 @@ export type MessageActionState = {
   canCopy: boolean;
   canEdit: boolean;
   canRetry: boolean;
-  /** The user turn an assistant retry should restart from. */
+  /** The user turn to restart, including an unsaved user bubble. */
   retrySource?: UiMessage;
 };
 
 /**
  * Mirrors the per-bubble action bar:
- * - user bubbles: copy + edit
+ * - user bubbles: copy + edit + retry
  * - assistant bubbles: copy + retry (restart from the preceding user turn)
  */
 export function getMessageActionState(
@@ -21,12 +21,13 @@ export function getMessageActionState(
   const isUser = message.role === 'user';
   const isAssistant = message.role === 'assistant';
   const isStable = !isActiveStreaming;
-  const retrySource = isAssistant
+  const source = isUser ? message : previousUser;
+  const retrySource = (isUser || isAssistant)
     && isStable
-    && previousUser?.role === 'user'
-    && Boolean(previousUser.id)
-    && Boolean(previousUser.content.trim() || previousUser.attachments?.length)
-    ? previousUser
+    && source?.role === 'user'
+    && Boolean(source.id || (isUser && source.clientId))
+    && Boolean(source.content.trim() || source.attachments?.length)
+    ? source
     : undefined;
 
   return {

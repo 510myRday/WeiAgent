@@ -214,7 +214,7 @@ impl Store {
                                 "SELECT name FROM agents WHERE id=?1", [&message.agent_id], |row| row.get(0),
                             ).optional()?.unwrap_or_else(|| "智能体".into());
                             queue_text(&tx, id, &format!("reply:{}", message.id),
-                                &format!("【{title} · {name}】\n{}", message.content), &channel.context_token)?;
+                                &crate::domain::channels::text::reply(&title, &name, &message.content), &channel.context_token)?;
                         }
                         tx.execute(
                             "UPDATE channel_subscriptions SET cursor=?3 WHERE channel_id=?1 AND conversation_id=?2",
@@ -363,15 +363,31 @@ impl Store {
 /// Bound UTF-8 bytes as well as character count, without splitting Chinese or emoji.
 fn text_chunks(text: &str) -> Vec<&str> {
     let mut chunks = Vec::new();
-    let mut start = 0;
-    for (index, character) in text.char_indices() {
-        if index + character.len_utf8() - start > 3000 {
-            chunks.push(&text[start..index]);
-            start = index;
+    let mut remaining = text;
+    // Leave space for the sequence label added by queue_text.
+    const LIMIT: usize = 2900;
+    while remaining.len() > LIMIT {
+        let mut end = LIMIT;
+        while !remaining.is_char_boundary(end) {
+            end -= 1;
         }
+        let prefix = &remaining[..end];
+        let boundary = prefix
+            .rfind("\n\n")
+            .map(|i| i + 2)
+            .filter(|i| *i >= LIMIT / 2)
+            .or_else(|| {
+                prefix
+                    .rfind('\n')
+                    .map(|i| i + 1)
+                    .filter(|i| *i >= LIMIT / 2)
+            })
+            .unwrap_or(end);
+        chunks.push(&remaining[..boundary]);
+        remaining = &remaining[boundary..];
     }
-    if start < text.len() {
-        chunks.push(&text[start..]);
+    if !remaining.is_empty() {
+        chunks.push(remaining);
     }
     chunks
 }
@@ -423,5 +439,20 @@ mod tests {
         assert!(chunks.len() > 1);
         assert!(chunks.iter().all(|chunk| chunk.len() <= 3000));
         assert_eq!(chunks.join(""), text);
+    }
+
+    #[test]
+    fn splits_at_paragraph_or_line_boundaries_and_reserves_label_space() {
+        for separator in ["\n\n", "\n"] {
+            let paragraph = "段落".repeat(350);
+            let text = format!("{paragraph}{separator}{}", "后续".repeat(300));
+            let chunks = text_chunks(&text);
+            assert_eq!(chunks.len(), 2);
+            assert!(chunks[0].ends_with(separator));
+            assert_eq!(chunks.join(""), text);
+            for (index, chunk) in chunks.iter().enumerate() {
+                assert!(format!("[{}/{}]\n{chunk}", index + 1, chunks.len()).len() <= 3000);
+            }
+        }
     }
 }

@@ -750,7 +750,7 @@ const MessageRow = memo(function MessageRow({
                       className="message-action-button"
                       type="button"
                       onClick={() => onRestart(
-                        retrySource.id,
+                        retrySource.id || retrySource.clientId,
                         retrySource.content,
                         retrySource.attachments,
                         retryShortcutActions,

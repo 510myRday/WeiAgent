@@ -118,6 +118,38 @@ pub async fn updates(client: &Client, channel: &Channel) -> AppResult<Value> {
     .await
 }
 
+pub async fn typing_ticket(client: &Client, channel: &Channel) -> AppResult<Option<String>> {
+    let value = post(
+        client,
+        &channel.base_url,
+        &channel.token,
+        "getconfig",
+        json!({"ilink_user_id":channel.owner_id,"context_token":channel.context_token}),
+    )
+    .await?;
+    Ok(value["typing_ticket"]
+        .as_str()
+        .filter(|ticket| !ticket.is_empty())
+        .map(str::to_owned))
+}
+
+pub async fn send_typing(
+    client: &Client,
+    channel: &Channel,
+    ticket: &str,
+    typing: bool,
+) -> AppResult<()> {
+    post(
+        client,
+        &channel.base_url,
+        &channel.token,
+        "sendtyping",
+        json!({"ilink_user_id":channel.owner_id,"typing_ticket":ticket,"status":if typing {1} else {2}}),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn send(client: &Client, channel: &Channel, delivery: &ChannelDelivery) -> AppResult<()> {
     let context = if channel.context_token.is_empty() {
         &delivery.context_token

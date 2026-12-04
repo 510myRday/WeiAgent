@@ -56,7 +56,6 @@ function getComposerDefaults(): ComponentProps<typeof ChatComposer> {
     thinkingLevel: 'medium',
     usage,
     contextSize: 128000,
-    onGenerationModeChange: vi.fn(),
     onImageOptionsChange: vi.fn(),
     onThinkingLevelChange: vi.fn(),
     onUnsupportedImage: vi.fn(),
