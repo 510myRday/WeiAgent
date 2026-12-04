@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
-    app::run_manager::SteerMessage,
+    app::run_manager::SteerReceiver,
     app::{AppState, chat::PreparedChat},
     domain::{
         ChatMessage, ChatMessageStatus, ChatRole, ChatSystemEvent, ContextCompactionEvent,
@@ -36,6 +36,9 @@ const MAX_TOOL_CALLS_PER_ITERATION: usize = 8;
 const MAX_TOTAL_TOOL_CALLS: usize = 256;
 const MAX_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_TOOL_ARGUMENT_BYTES: usize = 64 * 1024;
+const MAX_TOOL_NAME_BYTES: usize = 1024;
+const MAX_TOTAL_TOOL_ARGUMENT_BYTES: usize = MAX_TOOL_CALLS_PER_ITERATION * MAX_TOOL_ARGUMENT_BYTES;
+const MAX_RESPONSE_ITEMS: usize = 64;
 const MAX_STREAM_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -192,12 +195,13 @@ async fn ensure_messages_within_context(
         &runtime.options,
         tools,
         active_task_plan,
-        messages.clone(),
+        std::mem::take(messages),
         compaction.checkpoint.clone(),
         runtime.events.as_ref(),
     )
     .await?;
 
+    *messages = outcome.messages;
     if outcome.did_compact {
         let before_tokens = outcome.estimated_tokens_before;
         let after_tokens = outcome.estimated_tokens_after;
@@ -207,7 +211,6 @@ async fn ensure_messages_within_context(
             reason = ?outcome.reason,
             "auto-compacted conversation context"
         );
-        *messages = outcome.messages;
         if let Some(checkpoint) = outcome.checkpoint {
             runtime
                 .state
@@ -262,10 +265,10 @@ pub async fn run_agent(
     options: RequestOptions,
     use_streaming_llm: bool,
     events: Option<mpsc::Sender<AgentRunEvent>>,
-    mut steer_receiver: mpsc::Receiver<SteerMessage>,
+    mut steer_receiver: SteerReceiver,
 ) -> AppResult<()> {
     let client = state.llm_registry.client_for(&prepared.provider)?;
-    let mut messages = prepared.messages_for_llm.clone();
+    let mut messages = std::mem::take(&mut prepared.messages_for_llm);
     let user_message = prepared.user_message.clone();
     let mut tool_budget = ToolBudget::default();
     state
@@ -311,14 +314,7 @@ pub async fn run_agent(
         if iteration >= max_llm_iterations {
             break;
         }
-        apply_pending_steers(
-            &state,
-            runtime.prepared,
-            &mut messages,
-            &mut steer_receiver,
-            &events,
-        )
-        .await?;
+        apply_pending_steers(&mut messages, &mut steer_receiver, &events).await?;
         let active_task_plan = if runtime.prepared.tools_config.task_planning.enabled {
             runtime
                 .state
@@ -399,14 +395,8 @@ pub async fn run_agent(
         if tool_calls.is_empty() {
             emit(&events, AgentRunEvent::Assistant(assistant_message.clone())).await?;
             messages.push(assistant_message);
-            if apply_pending_steers(
-                &state,
-                runtime.prepared,
-                &mut messages,
-                &mut steer_receiver,
-                &events,
-            )
-            .await?
+            if apply_pending_steers(&mut messages, &mut steer_receiver, &events).await?
+                || !steer_receiver.finish_if_empty().await
             {
                 iteration += 1;
                 continue;
@@ -449,6 +439,8 @@ pub async fn run_agent(
             }
         };
         if paused_for_plan {
+            steer_receiver.close().await;
+            apply_pending_steers(&mut messages, &mut steer_receiver, &events).await?;
             emit(&events, AgentRunEvent::Done).await?;
             return Ok(());
         }
@@ -463,6 +455,10 @@ pub async fn run_agent(
         }
     }
 
+    // The reserved final turn must include every accepted guidance message,
+    // even when no more tool-capable iterations are available.
+    steer_receiver.close().await;
+    apply_pending_steers(&mut messages, &mut steer_receiver, &events).await?;
     let summary =
         match finalize_after_budget(&runtime, &mut messages, max_llm_iterations, &mut compaction)
             .await
@@ -482,43 +478,15 @@ pub async fn run_agent(
 }
 
 async fn apply_pending_steers(
-    state: &AppState,
-    prepared: &PreparedChat,
     messages: &mut Vec<ChatMessage>,
-    receiver: &mut mpsc::Receiver<SteerMessage>,
+    receiver: &mut SteerReceiver,
     events: &Option<mpsc::Sender<AgentRunEvent>>,
 ) -> AppResult<bool> {
     let mut applied = false;
     while let Ok(input) = receiver.try_recv() {
-        let content = input.content.trim();
-        if content.is_empty() && input.attachments.is_empty() {
-            continue;
-        }
-        let message = ChatMessage {
-            id: Uuid::new_v4(),
-            agent_id: prepared.agent.id,
-            conversation_id: prepared.user_message.conversation_id,
-            role: ChatRole::User,
-            content: content.to_string(),
-            reasoning_content: None,
-            openai_response_items: Vec::new(),
-            status: ChatMessageStatus::Done,
-            created_at: Utc::now(),
-            tool_calls: None,
-            tool_call_id: None,
-            attachments: input.attachments,
-            usage: None,
-            shortcut_actions: Vec::new(),
-            system_event: None,
-        };
-        state
-            .store
-            .append_conversation_messages(message.conversation_id, std::slice::from_ref(&message))
-            .await?;
-        // Persist the original bytes for the UI, but send a compacted copy to
-        // the model just like a normally-sent user message.
+        let message = input.message;
         let mut llm_message = message.clone();
-        crate::app::chat::normalize_attachments_for_llm(&mut llm_message.attachments).await?;
+        llm_message.attachments = input.llm_attachments;
         messages.push(llm_message);
         emit(events, AgentRunEvent::User(message)).await?;
         applied = true;
@@ -568,9 +536,13 @@ async fn freeze_run_tools(state: &AppState, prepared: &PreparedChat) -> FrozenRu
     }
     if let Some(context) = &prepared.group_context {
         let mut group_tools = crate::app::groups::definitions(context);
-        if prepared.plan_mode { group_tools.retain(|tool| tool.function.name == "group_task_status"); }
+        if prepared.plan_mode {
+            group_tools.retain(|tool| tool.function.name == "group_task_status");
+        }
         if prepared.tools_config.task_planning.enabled {
-            for tool in &mut group_tools { crate::tools::registry::add_planning_id_parameter(tool); }
+            for tool in &mut group_tools {
+                crate::tools::registry::add_planning_id_parameter(tool);
+            }
         }
         frozen_tools.extend(group_tools);
     }
@@ -899,13 +871,8 @@ async fn execute_tool_calls(
         } else if call.function.name.starts_with("group_") {
             match parsed_arguments {
                 Ok(arguments) if arguments.is_object() => {
-                    crate::app::groups::execute(
-                        state,
-                        prepared,
-                        &call.function.name,
-                        arguments,
-                    )
-                    .await
+                    crate::app::groups::execute(state, prepared, &call.function.name, arguments)
+                        .await
                 }
                 _ => ToolResult::Error {
                     message: "group tool arguments must be a JSON object".into(),
@@ -928,13 +895,15 @@ async fn execute_tool_calls(
                     };
                     execute_tool_with_events(
                         state,
-                        &prepared.skill_snapshot,
+                        ToolSnapshots {
+                            skills: &prepared.skill_snapshot,
+                            mcp_servers,
+                        },
                         &call.function.name,
                         Value::Object(map),
                         context,
                         events,
                         iteration,
-                        mcp_servers,
                     )
                     .await
                 }
@@ -997,7 +966,7 @@ async fn execute_tool_calls(
 #[allow(clippy::too_many_arguments)]
 async fn execute_parallel_mcp_calls(
     state: &AppState,
-    prepared: &mut PreparedChat,
+    prepared: &PreparedChat,
     messages: &mut Vec<ChatMessage>,
     tool_calls: Vec<ToolCall>,
     budget: &mut ToolBudget,
@@ -1007,7 +976,7 @@ async fn execute_parallel_mcp_calls(
     mcp_servers: &[McpServer],
 ) -> AppResult<()> {
     let call_count = tool_calls.len();
-    let skill_snapshot = prepared.skill_snapshot.clone();
+    let skill_snapshot = &prepared.skill_snapshot;
     let mut pending = Vec::new();
     let mut results = Vec::new();
     for (index, call) in tool_calls.into_iter().enumerate() {
@@ -1089,31 +1058,52 @@ async fn execute_parallel_mcp_calls(
         pending.push((index, call, map, context));
     }
 
-    let mut completed =
-        futures_util::stream::iter(pending.into_iter().map(|(index, call, map, context)| {
-            let skill_snapshot = skill_snapshot.clone();
-            async move {
-                let result = execute_tool_with_events(
-                    state,
-                    &skill_snapshot,
-                    &call.function.name,
-                    Value::Object(map),
-                    context,
-                    events,
-                    iteration,
+    let executions = futures_util::stream::iter(pending.into_iter().map(
+        |(index, call, map, context)| async move {
+            let result = execute_tool_with_events(
+                state,
+                ToolSnapshots {
+                    skills: skill_snapshot,
                     mcp_servers,
-                )
-                .await;
-                (index, call, result)
-            }
-        }))
-        .buffer_unordered(MAX_TOOL_CALLS_PER_ITERATION)
-        .collect::<Vec<_>>()
-        .await;
-    results.append(&mut completed);
-    results.sort_by_key(|(index, _, _)| *index);
+                },
+                &call.function.name,
+                Value::Object(map),
+                context,
+                events,
+                iteration,
+            )
+            .await;
+            (index, call, result)
+        },
+    ))
+    .buffer_unordered(MAX_TOOL_CALLS_PER_ITERATION);
+    // Invalid calls already have a result. Persist those and then each tool
+    // completion immediately, while slower tools are still running.
+    let completed = futures_util::stream::iter(results).chain(executions);
+    persist_parallel_results(
+        state,
+        prepared,
+        messages,
+        completed,
+        events,
+        append_task_plan_progress,
+        call_count,
+    )
+    .await
+}
 
-    for (index, call, result) in results {
+pub(super) async fn persist_parallel_results(
+    state: &AppState,
+    prepared: &PreparedChat,
+    messages: &mut Vec<ChatMessage>,
+    completed: impl futures_util::Stream<Item = (usize, ToolCall, ToolResult)>,
+    events: &Option<mpsc::Sender<AgentRunEvent>>,
+    append_task_plan_progress: bool,
+    call_count: usize,
+) -> AppResult<()> {
+    tokio::pin!(completed);
+    let mut saved = Vec::with_capacity(call_count);
+    while let Some((index, call, result)) = completed.next().await {
         let result = if append_task_plan_progress && index + 1 == call_count {
             append_task_plan_progress_to_result(
                 state,
@@ -1124,24 +1114,23 @@ async fn execute_parallel_mcp_calls(
         } else {
             result
         };
+        let message =
+            store_tool_result(state, prepared, &call.id, &call.function.name, &result).await?;
+        saved.push((index, message));
         emit(
             events,
             AgentRunEvent::ToolResult {
-                call_id: call.id.clone(),
-                result: result.clone(),
+                call_id: call.id,
+                result,
             },
         )
         .await?;
-        persist_tool_result(
-            state,
-            prepared,
-            messages,
-            &call.id,
-            &call.function.name,
-            &result,
-        )
-        .await?;
     }
+    // Model context stays deterministic even when persistence and UI updates
+    // follow completion order. All responses belong to the same call batch.
+    saved.sort_by_key(|(index, _)| *index);
+    messages.extend(saved.into_iter().map(|(_, message)| message));
+
     Ok(())
 }
 
@@ -1289,12 +1278,35 @@ async fn run_llm_iteration(
         } else {
             completion.await?
         };
+        validate_tool_call_sizes(&output.tool_calls)?;
         Ok(IterationOutput {
             message_id: Uuid::new_v4(),
             created_at: Utc::now(),
             output,
         })
     }
+}
+
+fn validate_tool_call_sizes(calls: &[ToolCall]) -> AppResult<()> {
+    let mut total = 0_usize;
+    if calls.len() > MAX_TOOL_CALLS_PER_ITERATION {
+        return Err(AppError::Llm(
+            "tool call count exceeded the iteration limit".into(),
+        ));
+    }
+    for call in calls {
+        total = total.saturating_add(call.function.arguments.len());
+        if call.id.len() > MAX_TOOL_CALL_ID_BYTES
+            || call.function.name.len() > MAX_TOOL_NAME_BYTES
+            || call.function.arguments.len() > MAX_TOOL_ARGUMENT_BYTES
+            || total > MAX_TOTAL_TOOL_ARGUMENT_BYTES
+        {
+            return Err(AppError::Llm(
+                "tool call exceeded the response size budget".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Mutable state of one streamed assistant message.
@@ -1321,17 +1333,7 @@ async fn fail_stream(
     acc: &StreamAccumulator,
     error: AppError,
 ) -> AppError {
-    mark_interrupted(
-        runtime.state,
-        runtime.prepared,
-        acc.message_id,
-        acc.created_at,
-        &acc.content,
-        &acc.reasoning_content,
-        &acc.openai_response_items,
-        acc.persisted,
-    )
-    .await;
+    mark_interrupted(runtime.state, runtime.prepared, acc).await;
     error
 }
 
@@ -1412,6 +1414,8 @@ async fn stream_llm_iteration(
         last_save: Instant::now(),
     };
     let mut calls: BTreeMap<usize, ToolCallBuilder> = BTreeMap::new();
+    let mut argument_bytes = 0_usize;
+    let mut response_item_bytes = 0_usize;
     let mut finished_with_tool_calls = None;
     let mut usage = TokenUsage::default();
     let mut stream = runtime
@@ -1459,11 +1463,29 @@ async fn stream_llm_iteration(
                     .iter()
                     .any(|existing| existing == &item)
                 {
+                    let bytes = serde_json::to_vec(&item)?.len();
+                    if acc.openai_response_items.len() >= MAX_RESPONSE_ITEMS
+                        || response_item_bytes.saturating_add(bytes) > MAX_STREAM_CONTENT_BYTES
+                    {
+                        let error =
+                            AppError::Llm("response items exceeded the stream budget".into());
+                        return Err(fail_stream(runtime, &acc, error).await);
+                    }
+                    response_item_bytes += bytes;
                     acc.openai_response_items.push(item);
                 }
             }
             StreamEvent::ToolCallStart { index, id, name } => {
-                let builder = calls.entry(index).or_default();
+                if id.len() > MAX_TOOL_CALL_ID_BYTES || name.len() > MAX_TOOL_NAME_BYTES {
+                    let error = AppError::Llm(
+                        "tool call identifier or name exceeded its size limit".into(),
+                    );
+                    return Err(fail_stream(runtime, &acc, error).await);
+                }
+                let builder = match stream_tool_builder(&mut calls, index) {
+                    Ok(builder) => builder,
+                    Err(error) => return Err(fail_stream(runtime, &acc, error).await),
+                };
                 if !id.is_empty() {
                     builder.id = id;
                 }
@@ -1489,14 +1511,20 @@ async fn stream_llm_iteration(
                 }
             }
             StreamEvent::ToolCallArgsDelta { index, arguments } => {
-                let builder = calls.entry(index).or_default();
+                let builder = match stream_tool_builder(&mut calls, index) {
+                    Ok(builder) => builder,
+                    Err(error) => return Err(fail_stream(runtime, &acc, error).await),
+                };
                 if builder.arguments.len().saturating_add(arguments.len()) > MAX_TOOL_ARGUMENT_BYTES
+                    || argument_bytes.saturating_add(arguments.len())
+                        > MAX_TOTAL_TOOL_ARGUMENT_BYTES
                 {
                     let error = AppError::Llm(format!(
                         "tool arguments exceeded {MAX_TOOL_ARGUMENT_BYTES} bytes"
                     ));
                     return Err(fail_stream(runtime, &acc, error).await);
                 }
+                argument_bytes += arguments.len();
                 builder.arguments.push_str(&arguments);
                 if !builder.id.is_empty() {
                     emit(
@@ -1575,26 +1603,43 @@ struct ToolCallBuilder {
     started_emitted: bool,
 }
 
+fn stream_tool_builder(
+    calls: &mut BTreeMap<usize, ToolCallBuilder>,
+    index: usize,
+) -> AppResult<&mut ToolCallBuilder> {
+    if !calls.contains_key(&index) && calls.len() >= MAX_TOOL_CALLS_PER_ITERATION {
+        return Err(AppError::Llm(format!(
+            "tool call limit per iteration ({MAX_TOOL_CALLS_PER_ITERATION}) exceeded"
+        )));
+    }
+    Ok(calls.entry(index).or_default())
+}
+
+struct ToolSnapshots<'a> {
+    skills: &'a [crate::domain::SkillManifest],
+    mcp_servers: &'a [McpServer],
+}
+
 async fn execute_tool_with_events(
     state: &AppState,
-    skill_snapshot: &[crate::domain::SkillManifest],
+    snapshots: ToolSnapshots<'_>,
     name: &str,
     arguments: Value,
     mut context: ToolExecutionContext,
     events: &Option<mpsc::Sender<AgentRunEvent>>,
     iteration: usize,
-    mcp_servers: &[McpServer],
 ) -> ToolResult {
     if crate::skills::is_skill_tool(name) {
         return state
             .skill_manager
-            .execute_tool_with_snapshot(skill_snapshot, name, arguments)
+            .execute_tool_with_snapshot(snapshots.skills, name, arguments)
             .await;
     }
     if crate::tools::mcp::is_mcp_tool(name) {
-        let execution = state
-            .mcp_manager
-            .execute_tool_from_snapshot(mcp_servers, name, arguments);
+        let execution =
+            state
+                .mcp_manager
+                .execute_tool_from_snapshot(snapshots.mcp_servers, name, arguments);
         tokio::pin!(execution);
         if let Some(run_sender) = events.clone() {
             return tokio::select! {
@@ -1682,6 +1727,18 @@ async fn persist_tool_result(
     tool_name: &str,
     result: &ToolResult,
 ) -> AppResult<()> {
+    let message = store_tool_result(state, prepared, call_id, tool_name, result).await?;
+    messages.push(message);
+    Ok(())
+}
+
+async fn store_tool_result(
+    state: &AppState,
+    prepared: &PreparedChat,
+    call_id: &str,
+    tool_name: &str,
+    result: &ToolResult,
+) -> AppResult<ChatMessage> {
     // Persist and re-send a compact tool payload: drop volatile fields like
     // duration_ms and trim oversized stdout/stderr so prompt-cache tails stay smaller.
     let content = tool_result_content_for_message(tool_name, result);
@@ -1725,8 +1782,7 @@ async fn persist_tool_result(
             )
             .await?;
     }
-    messages.push(tool_message);
-    Ok(())
+    Ok(tool_message)
 }
 
 fn model_supports_multimodal(prepared: &PreparedChat) -> bool {
@@ -1830,27 +1886,21 @@ fn model_usage(prepared: &PreparedChat, tokens: &TokenUsage) -> ModelUsage {
     }
 }
 
-async fn mark_interrupted(
-    state: &AppState,
-    prepared: &PreparedChat,
-    message_id: Uuid,
-    created_at: chrono::DateTime<Utc>,
-    content: &str,
-    reasoning_content: &str,
-    response_items: &[Value],
-    persisted: bool,
-) {
-    if !persisted && content.is_empty() && reasoning_content.is_empty() && response_items.is_empty()
+async fn mark_interrupted(state: &AppState, prepared: &PreparedChat, acc: &StreamAccumulator) {
+    if !acc.persisted
+        && acc.content.is_empty()
+        && acc.reasoning_content.is_empty()
+        && acc.openai_response_items.is_empty()
     {
         return;
     }
     let mut message = partial_assistant(
         prepared,
-        message_id,
-        created_at,
-        content,
-        reasoning_content,
-        response_items,
+        acc.message_id,
+        acc.created_at,
+        &acc.content,
+        &acc.reasoning_content,
+        &acc.openai_response_items,
     );
     message.status = ChatMessageStatus::Failed;
     let _ = state
@@ -1874,6 +1924,32 @@ mod tests {
     use super::super::tool_result::{sanitize_tool_result_for_llm, trim_chars};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stream_call_budget_applies_to_both_start_and_argument_only_records() {
+        let mut calls = BTreeMap::new();
+        for index in 0..MAX_TOOL_CALLS_PER_ITERATION {
+            stream_tool_builder(&mut calls, index * 100).unwrap();
+        }
+        assert!(stream_tool_builder(&mut calls, 0).is_ok());
+        assert!(stream_tool_builder(&mut calls, 999).is_err());
+        assert_eq!(calls.len(), MAX_TOOL_CALLS_PER_ITERATION);
+    }
+
+    #[test]
+    fn non_streaming_calls_obey_the_same_argument_size_limit() {
+        let mut call = ToolCall {
+            id: "call".into(),
+            kind: "function".into(),
+            function: ToolCallFunction {
+                name: "test".into(),
+                arguments: "x".repeat(MAX_TOOL_ARGUMENT_BYTES),
+            },
+        };
+        assert!(validate_tool_call_sizes(std::slice::from_ref(&call)).is_ok());
+        call.function.arguments.push('x');
+        assert!(validate_tool_call_sizes(&[call]).is_err());
+    }
 
     #[test]
     fn sanitize_completed_drops_duration_ms() {

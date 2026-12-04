@@ -1,7 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::Utc;
-use image::{ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType};
-use std::io::Cursor;
 use uuid::Uuid;
 
 use crate::{
@@ -21,11 +19,6 @@ const MAX_SKILL_DESCRIPTION_CHARS: usize = 512;
 const MAX_IMAGE_ATTACHMENTS: usize = 8;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES: usize = 32 * 1024 * 1024;
-// Aggregate model input is governed by context compaction; this remains a
-// per-image outbound guard after resizing and JPEG compression.
-const MAX_LLM_IMAGE_BYTES: usize = 1_500_000;
-const MAX_LLM_IMAGE_DIMENSION: u32 = 1536;
-const LLM_IMAGE_JPEG_QUALITY: u8 = 78;
 const SUPPORTED_IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 pub struct PreparedChat {
@@ -64,8 +57,7 @@ pub async fn prepare_chat(
         attachments,
         thinking_level,
         restart_from_message_id,
-        false,
-        false,
+        ChatPreparationMode::Message,
     )
     .await
 }
@@ -86,8 +78,7 @@ pub async fn prepare_chat_plan_mode(
         attachments,
         thinking_level,
         restart_from_message_id,
-        false,
-        true,
+        ChatPreparationMode::Plan,
     )
     .await?;
     // This interactive planning flow is intentionally independent from the
@@ -109,10 +100,15 @@ pub async fn prepare_chat_context(
         &[],
         thinking_level,
         None,
-        true,
-        false,
+        ChatPreparationMode::Context,
     )
     .await
+}
+
+enum ChatPreparationMode {
+    Message,
+    Plan,
+    Context,
 }
 
 async fn prepare_chat_inner(
@@ -122,9 +118,10 @@ async fn prepare_chat_inner(
     attachments: &[ImageAttachment],
     thinking_level: ThinkingLevel,
     restart_from_message_id: Option<Uuid>,
-    allow_empty_message: bool,
-    plan_mode: bool,
+    mode: ChatPreparationMode,
 ) -> AppResult<PreparedChat> {
+    let allow_empty_message = matches!(mode, ChatPreparationMode::Context);
+    let plan_mode = matches!(mode, ChatPreparationMode::Plan);
     let content = content.trim();
     if !allow_empty_message && content.is_empty() && attachments.is_empty() {
         return Err(AppError::BadRequest(
@@ -237,28 +234,35 @@ async fn prepare_chat_inner(
         .store
         .repair_incomplete_tool_calls(conversation_id)
         .await?;
-    let mut history = state
+    let (mut history, checkpoint) = state
         .store
-        .read_conversation_messages(conversation_id)
+        .read_conversation_context(conversation_id)
         .await?;
-    if group_context.as_ref().is_some_and(|context| context.dispatch_id.is_none()) {
+    if group_context
+        .as_ref()
+        .is_some_and(|context| context.dispatch_id.is_none())
+    {
         for message in &mut history {
             if message.role == ChatRole::Assistant && message.agent_id != agent.id {
-                message.content = format!("[Group member {} reported]\n{}", message.agent_id, message.content);
-                if !model_config.is_some_and(|config| config.multimodal) && !message.attachments.is_empty() {
-                    let artifacts = message.attachments.iter().map(|a|a.name.as_str()).collect::<Vec<_>>().join(", ");
+                message.content = format!(
+                    "[Group member {} reported]\n{}",
+                    message.agent_id, message.content
+                );
+                if !model_config.is_some_and(|config| config.multimodal)
+                    && !message.attachments.is_empty()
+                {
+                    let artifacts = message
+                        .attachments
+                        .iter()
+                        .map(|a| a.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     message.content.push_str(&format!("\nGenerated image artifacts: {artifacts}. This coordinator model cannot view images directly."));
                     message.attachments.clear();
                 }
             }
         }
     }
-    let history = normalize_history_for_llm(
-        history,
-        model_config.is_some_and(|config| config.multimodal),
-    )
-    .await?;
-    let checkpoint = state.store.read_context_checkpoint(conversation_id).await?;
     let active_task_plan = if plan_mode {
         None
     } else {
@@ -268,10 +272,15 @@ async fn prepare_chat_inner(
         .as_ref()
         .map(crate::app::context_compress::ActiveTaskPlanContext::from_task_plan);
     let history_for_llm = crate::app::context_compress::build_llm_messages(
-        &history,
+        history,
         checkpoint.as_ref(),
         active_task_plan_context.as_ref(),
     );
+    let history_for_llm = normalize_history_for_llm(
+        history_for_llm,
+        model_config.is_some_and(|config| config.multimodal),
+    )
+    .await?;
     let user_message = ChatMessage {
         id: Uuid::new_v4(),
         agent_id: agent.id,
@@ -543,79 +552,7 @@ mod skill_prompt_tests {
 pub(crate) async fn normalize_attachments_for_llm(
     attachments: &mut [ImageAttachment],
 ) -> AppResult<()> {
-    for attachment in attachments {
-        let bytes = match &attachment.source {
-            ImageSource::Base64 { data } => STANDARD.decode(data).map_err(|_| {
-                AppError::BadRequest(format!(
-                    "image attachment {} contains invalid Base64 data",
-                    attachment.name
-                ))
-            })?,
-            ImageSource::Local { path } => tokio::fs::read(path).await.map_err(|error| {
-                AppError::BadRequest(format!(
-                    "historical image {} could not be read: {error}",
-                    attachment.name
-                ))
-            })?,
-            ImageSource::Url { .. } => continue,
-        };
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(AppError::BadRequest(format!(
-                "image attachment {} exceeds {MAX_IMAGE_BYTES} bytes",
-                attachment.name
-            )));
-        }
-        let (media_type, data) = compact_image_for_llm(&bytes, &attachment.name)?;
-        attachment.media_type = media_type;
-        attachment.source = ImageSource::Base64 { data };
-    }
-    Ok(())
-}
-
-fn compact_image_for_llm(bytes: &[u8], name: &str) -> AppResult<(String, String)> {
-    let image = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| {
-            AppError::BadRequest(format!("image attachment {name} format error: {error}"))
-        })?
-        .decode()
-        .map_err(|error| {
-            AppError::BadRequest(format!("image attachment {name} decode failed: {error}"))
-        })?;
-    if bytes.len() <= MAX_LLM_IMAGE_BYTES
-        && image.width() <= MAX_LLM_IMAGE_DIMENSION
-        && image.height() <= MAX_LLM_IMAGE_DIMENSION
-    {
-        return Ok((
-            detect_image_media_type(bytes).unwrap_or_else(|| "image/png".to_string()),
-            STANDARD.encode(bytes),
-        ));
-    }
-
-    let mut resized = image.thumbnail(MAX_LLM_IMAGE_DIMENSION, MAX_LLM_IMAGE_DIMENSION);
-    loop {
-        let mut encoded = Vec::new();
-        JpegEncoder::new_with_quality(&mut encoded, LLM_IMAGE_JPEG_QUALITY)
-            .encode_image(&resized)
-            .map_err(|error| {
-                AppError::BadRequest(format!("image attachment {name} encode failed: {error}"))
-            })?;
-        if encoded.len() <= MAX_LLM_IMAGE_BYTES {
-            return Ok(("image/jpeg".to_string(), STANDARD.encode(encoded)));
-        }
-        let next_width = (resized.width() * 3 / 4).max(1);
-        let next_height = (resized.height() * 3 / 4).max(1);
-        if next_width == resized.width() && next_height == resized.height() {
-            return Err(AppError::BadRequest(format!(
-                "image attachment {name} remains too large after optimization"
-            )));
-        }
-        resized = resized.resize(next_width, next_height, FilterType::Triangle);
-    }
-}
-
-fn detect_image_media_type(bytes: &[u8]) -> Option<String> {
-    crate::image_util::detect_image_media_type(bytes).map(str::to_string)
+    super::attachments::normalize(attachments).await
 }
 
 pub(crate) fn validate_attachments(attachments: &[ImageAttachment]) -> AppResult<()> {
@@ -634,6 +571,12 @@ pub(crate) fn validate_attachments(attachments: &[ImageAttachment]) -> AppResult
         }
         match &attachment.source {
             ImageSource::Base64 { data } => {
+                if data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+                    return Err(AppError::BadRequest(format!(
+                        "image attachment {} exceeds {MAX_IMAGE_BYTES} bytes",
+                        attachment.name
+                    )));
+                }
                 let bytes = STANDARD.decode(data).map_err(|_| {
                     AppError::BadRequest(format!(
                         "image attachment {} contains invalid base64 data",

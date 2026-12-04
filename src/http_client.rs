@@ -85,12 +85,12 @@ pub fn build_reqwest_client(config: HttpClientConfig) -> Result<reqwest::Client,
     if let Some(identity) = config.identity {
         builder = builder.identity(identity);
     }
+    if config.no_system_proxy {
+        builder = builder.no_proxy();
+    }
     if let Some(proxy_url) = config.proxy_url.as_deref() {
         let proxy = reqwest::Proxy::all(proxy_url)
             .map_err(|error| format!("failed to configure proxy: {error}"))?;
-        if config.no_system_proxy {
-            builder = builder.no_proxy();
-        }
         builder = builder.proxy(proxy);
     }
     builder

@@ -994,7 +994,6 @@ impl SkillManager {
                         &skill_temporary,
                         task_id,
                         &referenced,
-                        referenced.iter().filter(|item| !item.sibling).count() + 1,
                         &mut downloaded,
                         &mut downloaded_bytes,
                     )
@@ -1007,7 +1006,6 @@ impl SkillManager {
                     &skill_temporary,
                     task_id,
                     &referenced,
-                    referenced.iter().filter(|item| !item.sibling).count() + 1,
                     &mut downloaded,
                     &mut downloaded_bytes,
                 )
@@ -1099,10 +1097,10 @@ impl SkillManager {
         } else {
             Vec::new()
         };
-        if let Some(sibling_temporary) = sibling_temporary {
-            if let Some(staging_root) = sibling_temporary.parent() {
-                let _ = fs::remove_dir_all(staging_root).await;
-            }
+        if let Some(sibling_temporary) = sibling_temporary
+            && let Some(staging_root) = sibling_temporary.parent()
+        {
+            let _ = fs::remove_dir_all(staging_root).await;
         }
         self.update_skill_relations(&manifest.name, &attached_skill_names)
             .await?;
@@ -1480,7 +1478,7 @@ impl SkillManager {
             .defaults
             .into_iter()
             .find(|item| item.name == name)
-            .ok_or_else(|| AppError::NotFound)?;
+            .ok_or(AppError::NotFound)?;
         self.read_content(manifest, file_path).await
     }
 
@@ -2278,10 +2276,12 @@ fn select_github_skill_files(
                 // repository itself as the Skill directory so its resources do
                 // not get installed under the global skills directory.
                 (entry.path.clone(), false)
-            } else if let Some(prefix) = prefix.as_deref() {
+            } else {
+                let prefix = prefix.as_deref()?;
                 if let Some(relative) = entry.path.strip_prefix(prefix) {
                     (relative.to_string(), false)
-                } else if let Some(relative) = entry.path.strip_prefix(&sibling_prefix) {
+                } else {
+                    let relative = entry.path.strip_prefix(&sibling_prefix)?;
                     let first = relative.split('/').next().unwrap_or_default();
                     // Every directory next to the requested Skill is an attached resource.
                     // Files directly in the parent directory are not sibling directories.
@@ -2289,11 +2289,7 @@ fn select_github_skill_files(
                         return None;
                     }
                     (entry.path.clone(), true)
-                } else {
-                    return None;
                 }
-            } else {
-                return None;
             };
             let first = relative.split('/').next().unwrap_or_default();
             let in_standard_directory = SKILL_RESOURCE_DIRECTORIES
@@ -2367,10 +2363,10 @@ async fn download_referenced_files(
     temporary: &Path,
     task_id: Option<Uuid>,
     referenced: &HashSet<SkillReference>,
-    total_files: usize,
     downloaded: &mut usize,
     downloaded_bytes: &mut u64,
 ) -> AppResult<()> {
+    let total_files = referenced.iter().filter(|item| !item.sibling).count() + 1;
     for reference in referenced {
         if reference.sibling {
             continue;
@@ -2600,18 +2596,12 @@ mod tests {
             "https://github.com/zarazhangrui/frontend-slides/blob/main/SKILL.md",
         )
         .unwrap();
-        assert_eq!(
-            root_blob.github.as_ref().unwrap().skill_directory,
-            ""
-        );
+        assert_eq!(root_blob.github.as_ref().unwrap().skill_directory, "");
         let root_raw = normalize_remote_source(
             "https://raw.githubusercontent.com/zarazhangrui/frontend-slides/main/SKILL.md",
         )
         .unwrap();
-        assert_eq!(
-            root_raw.github.as_ref().unwrap().skill_directory,
-            ""
-        );
+        assert_eq!(root_raw.github.as_ref().unwrap().skill_directory, "");
 
         let cdn = github_jsdelivr_source(&tree).unwrap().unwrap();
         assert_eq!(

@@ -431,146 +431,6 @@ fn validate_extra_body(extra_body: &serde_json::Value) -> AppResult<()> {
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{normalize_model_configs, normalize_optional_url, validate_extra_body};
-    use crate::domain::{ImageModelConfig, ModelConfig};
-
-    #[test]
-    fn extra_body_accepts_objects_and_null() {
-        assert!(validate_extra_body(&serde_json::Value::Null).is_ok());
-        assert!(validate_extra_body(&serde_json::json!({"temperature": 0.2})).is_ok());
-    }
-
-    #[test]
-    fn extra_body_rejects_non_objects() {
-        assert!(validate_extra_body(&serde_json::json!(["invalid"])).is_err());
-    }
-
-    #[test]
-    fn model_configs_follow_the_model_list_and_fill_defaults() {
-        let configs = normalize_model_configs(
-            &["model-a".to_string(), "model-b".to_string()],
-            vec![ModelConfig {
-                model_id: "model-b".to_string(),
-                multimodal: true,
-                thinking: false,
-                context_size: 200_000,
-                input_price: Some(0.25),
-                output_price: Some(1.5),
-                cache_write_price: Some(0.08),
-                cache_read_price: Some(0.05),
-                image_options: None,
-            }],
-        )
-        .unwrap();
-
-        assert_eq!(configs.len(), 2);
-        assert_eq!(configs[0].model_id, "model-a");
-        assert!(!configs[0].multimodal);
-        assert_eq!(configs[0].context_size, 128_000);
-        assert_eq!(configs[1].model_id, "model-b");
-        assert!(configs[1].multimodal);
-        assert_eq!(configs[1].context_size, 200_000);
-        assert_eq!(configs[1].output_price, Some(1.5));
-        assert_eq!(configs[1].cache_write_price, Some(0.08));
-        assert_eq!(configs[1].cache_read_price, Some(0.05));
-    }
-
-    #[test]
-    fn model_configs_reject_invalid_prices() {
-        let result = normalize_model_configs(
-            &["model-a".to_string()],
-            vec![ModelConfig {
-                model_id: "model-a".to_string(),
-                multimodal: false,
-                thinking: false,
-                context_size: 128_000,
-                input_price: Some(-0.01),
-                output_price: None,
-                cache_write_price: None,
-                cache_read_price: None,
-                image_options: None,
-            }],
-        );
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn model_configs_reject_zero_context_size() {
-        let result = normalize_model_configs(
-            &["model-a".to_string()],
-            vec![ModelConfig {
-                model_id: "model-a".to_string(),
-                multimodal: false,
-                thinking: false,
-                context_size: 0,
-                input_price: None,
-                output_price: None,
-                cache_write_price: None,
-                cache_read_price: None,
-                image_options: None,
-            }],
-        );
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn image_options_reject_invalid_ranges_and_values() {
-        let result = normalize_model_configs(
-            &["image-model".to_string()],
-            vec![ModelConfig {
-                model_id: "image-model".to_string(),
-                multimodal: false,
-                thinking: false,
-                context_size: 128_000,
-                input_price: None,
-                output_price: None,
-                cache_write_price: None,
-                cache_read_price: None,
-                image_options: Some(ImageModelConfig {
-                    n: Some(11),
-                    ..Default::default()
-                }),
-            }],
-        );
-        assert!(result.is_err());
-
-        let result = normalize_model_configs(
-            &["image-model".to_string()],
-            vec![ModelConfig {
-                model_id: "image-model".to_string(),
-                multimodal: false,
-                thinking: false,
-                context_size: 128_000,
-                input_price: None,
-                output_price: None,
-                cache_write_price: None,
-                cache_read_price: None,
-                image_options: Some(ImageModelConfig {
-                    style: Some("unsupported".to_string()),
-                    ..Default::default()
-                }),
-            }],
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn image_endpoint_urls_require_http_or_https_without_credentials() {
-        assert!(normalize_optional_url(Some("file:///tmp/image".to_string())).is_err());
-        assert!(
-            normalize_optional_url(Some("https://user:pass@example.test/images".to_string()))
-                .is_err()
-        );
-        assert!(
-            normalize_optional_url(Some("https://api.example.test/images".to_string())).is_ok()
-        );
-    }
-}
-
 const API_KEY_SEPARATOR: char = '\n';
 
 pub fn read_providers_conn(conn: &Connection) -> AppResult<Vec<ModelProvider>> {
@@ -783,4 +643,144 @@ fn row_to_provider(row: ProviderRow) -> AppResult<ModelProvider> {
         created_at,
         updated_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_model_configs, normalize_optional_url, validate_extra_body};
+    use crate::domain::{ImageModelConfig, ModelConfig};
+
+    #[test]
+    fn extra_body_accepts_objects_and_null() {
+        assert!(validate_extra_body(&serde_json::Value::Null).is_ok());
+        assert!(validate_extra_body(&serde_json::json!({"temperature": 0.2})).is_ok());
+    }
+
+    #[test]
+    fn extra_body_rejects_non_objects() {
+        assert!(validate_extra_body(&serde_json::json!(["invalid"])).is_err());
+    }
+
+    #[test]
+    fn model_configs_follow_the_model_list_and_fill_defaults() {
+        let configs = normalize_model_configs(
+            &["model-a".to_string(), "model-b".to_string()],
+            vec![ModelConfig {
+                model_id: "model-b".to_string(),
+                multimodal: true,
+                thinking: false,
+                context_size: 200_000,
+                input_price: Some(0.25),
+                output_price: Some(1.5),
+                cache_write_price: Some(0.08),
+                cache_read_price: Some(0.05),
+                image_options: None,
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs[0].model_id, "model-a");
+        assert!(!configs[0].multimodal);
+        assert_eq!(configs[0].context_size, 128_000);
+        assert_eq!(configs[1].model_id, "model-b");
+        assert!(configs[1].multimodal);
+        assert_eq!(configs[1].context_size, 200_000);
+        assert_eq!(configs[1].output_price, Some(1.5));
+        assert_eq!(configs[1].cache_write_price, Some(0.08));
+        assert_eq!(configs[1].cache_read_price, Some(0.05));
+    }
+
+    #[test]
+    fn model_configs_reject_invalid_prices() {
+        let result = normalize_model_configs(
+            &["model-a".to_string()],
+            vec![ModelConfig {
+                model_id: "model-a".to_string(),
+                multimodal: false,
+                thinking: false,
+                context_size: 128_000,
+                input_price: Some(-0.01),
+                output_price: None,
+                cache_write_price: None,
+                cache_read_price: None,
+                image_options: None,
+            }],
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn model_configs_reject_zero_context_size() {
+        let result = normalize_model_configs(
+            &["model-a".to_string()],
+            vec![ModelConfig {
+                model_id: "model-a".to_string(),
+                multimodal: false,
+                thinking: false,
+                context_size: 0,
+                input_price: None,
+                output_price: None,
+                cache_write_price: None,
+                cache_read_price: None,
+                image_options: None,
+            }],
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn image_options_reject_invalid_ranges_and_values() {
+        let result = normalize_model_configs(
+            &["image-model".to_string()],
+            vec![ModelConfig {
+                model_id: "image-model".to_string(),
+                multimodal: false,
+                thinking: false,
+                context_size: 128_000,
+                input_price: None,
+                output_price: None,
+                cache_write_price: None,
+                cache_read_price: None,
+                image_options: Some(ImageModelConfig {
+                    n: Some(11),
+                    ..Default::default()
+                }),
+            }],
+        );
+        assert!(result.is_err());
+
+        let result = normalize_model_configs(
+            &["image-model".to_string()],
+            vec![ModelConfig {
+                model_id: "image-model".to_string(),
+                multimodal: false,
+                thinking: false,
+                context_size: 128_000,
+                input_price: None,
+                output_price: None,
+                cache_write_price: None,
+                cache_read_price: None,
+                image_options: Some(ImageModelConfig {
+                    style: Some("unsupported".to_string()),
+                    ..Default::default()
+                }),
+            }],
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn image_endpoint_urls_require_http_or_https_without_credentials() {
+        assert!(normalize_optional_url(Some("file:///tmp/image".to_string())).is_err());
+        assert!(
+            normalize_optional_url(Some("https://user:pass@example.test/images".to_string()))
+                .is_err()
+        );
+        assert!(
+            normalize_optional_url(Some("https://api.example.test/images".to_string())).is_ok()
+        );
+    }
 }

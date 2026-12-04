@@ -1,12 +1,7 @@
 // Internal MCP transport/auth helpers split out of the manager module.
-use std::{
-    ffi::OsStr,
-    process::Stdio,
-    sync::Arc,
-    time::Instant,
-};
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
+use std::{ffi::OsStr, process::Stdio, sync::Arc, time::Instant};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -180,11 +175,7 @@ impl StdioSession {
         protocol: StdioProtocol,
     ) -> AppResult<Self> {
         let McpTransport::Stdio {
-            command,
-            args,
-            cwd,
-            env: _,
-            ..
+            command, args, cwd, ..
         } = &server.transport
         else {
             unreachable!()
@@ -318,10 +309,8 @@ impl StdioSession {
                 .is_ok(),
             Err(_) => false,
         };
-        if exited {
-            if let Some(task) = self.stderr_task.take() {
-                let _ = task.await;
-            }
+        if exited && let Some(task) = self.stderr_task.take() {
+            let _ = task.await;
         }
     }
 
@@ -453,7 +442,11 @@ pub(super) fn split_stdio_command(command: &str) -> Vec<String> {
     parts
 }
 
-pub(super) fn build_stdio_command(program: &str, args: &[String], _path: Option<&OsStr>) -> Command {
+pub(super) fn build_stdio_command(
+    program: &str,
+    args: &[String],
+    _path: Option<&OsStr>,
+) -> Command {
     #[cfg(windows)]
     if (program.eq_ignore_ascii_case("npx") || program.eq_ignore_ascii_case("npm"))
         && let Some(command) = build_node_package_manager_command_for_program(program, args, _path)

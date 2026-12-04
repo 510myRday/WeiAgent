@@ -42,6 +42,10 @@ const MAX_RETAINED_PROCESSES: usize = 256;
 const OUTPUT_CHANNEL_CAPACITY: usize = 256;
 
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait generates must_use on boxed futures"
+)]
 pub trait TerminalEnvironment: Send + Sync {
     async fn managed_bin_paths(&self) -> Vec<PathBuf>;
 }
@@ -100,6 +104,10 @@ enum OutputStream {
 }
 
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait generates must_use on boxed futures"
+)]
 trait TerminalBackend: Send + Sync {
     async fn execute(
         &self,

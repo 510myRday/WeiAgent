@@ -1,5 +1,7 @@
+#[cfg(test)]
+use std::path::Path;
+
 use std::{
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -291,8 +293,8 @@ impl LlmLogger {
         }
         self.database
             .call(|conn| {
-                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
                 cleanup_logs_conn(conn)?;
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
                 Ok(())
             })
             .await
@@ -315,11 +317,7 @@ impl LlmLogger {
 
         let scheduled_cleanup =
             (self.writes_since_cleanup.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(32);
-        let over_size_limit =
-            database_files_bytes_for_path(self.database.path()) > MAX_DATABASE_BYTES;
-        if (scheduled_cleanup || over_size_limit)
-            && let Err(error) = self.database.call(cleanup_logs_conn).await
-        {
+        if scheduled_cleanup && let Err(error) = self.database.call(cleanup_logs_conn).await {
             tracing::warn!(%error, "failed to clean LLM logs");
         }
         Ok(id)
@@ -342,8 +340,11 @@ impl LlmLogger {
         self.database
             .call(move |conn| {
                 cleanup_logs_conn(conn)?;
-                list_logs_page_conn(conn, offset, limit, filter)
+                Ok(())
             })
+            .await?;
+        self.database
+            .read(move |conn| list_logs_page_conn(conn, offset, limit, filter))
             .await
     }
 }
@@ -356,12 +357,6 @@ fn list_logs_page_conn(
 ) -> AppResult<LlmLogListPage> {
     let limit = limit.clamp(1, MAX_LIST_LIMIT);
     let (where_sql, bind) = build_filter_clause(&filter);
-
-    let total: i64 = {
-        let sql = format!("SELECT COUNT(*) FROM llm_requests {where_sql}");
-        let mut stmt = conn.prepare(&sql)?;
-        stmt.query_row(rusqlite::params_from_iter(bind.iter()), |row| row.get(0))?
-    };
 
     let summary = {
         let sql = format!(
@@ -533,7 +528,7 @@ fn list_logs_page_conn(
 
     Ok(LlmLogListPage {
         items,
-        total: total as usize,
+        total: summary.request_count,
         offset,
         limit,
         agent_stats,
@@ -547,7 +542,7 @@ impl LlmLogger {
     pub async fn get_log(&self, log_id: &str) -> AppResult<LlmLogDetail> {
         let log_id = log_id.to_string();
         self.database
-            .call(move |conn| get_log_conn(conn, &log_id))
+            .read(move |conn| get_log_conn(conn, &log_id))
             .await
     }
 
@@ -627,10 +622,10 @@ fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<S
         .saturating_add(stored_response.as_deref().map(str::len).unwrap_or(0))
         .saturating_add(stored_error.as_deref().map(str::len).unwrap_or(0))
         .saturating_add(8 * 1024) as u64;
-    if database_used_bytes(conn)?.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
+    if log_budget_used_bytes(conn)?.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
         cleanup_logs_conn(conn)?;
     }
-    let used_bytes = database_used_bytes(conn)?;
+    let used_bytes = log_budget_used_bytes(conn)?;
     if used_bytes.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
         has_payload = false;
     }
@@ -639,6 +634,11 @@ fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<S
             "LLM log database reached the 500 MB capacity limit".to_string(),
         ));
     }
+    let sqlite_metric = |value: Option<u64>, field: &str| {
+        value
+            .map(|value| super::sql_util::u64_to_i64(value, field))
+            .transpose()
+    };
     let id = Uuid::new_v4().to_string();
     let (created_at, created_at_ms) = now_parts();
     let tx = conn.transaction()?;
@@ -664,12 +664,12 @@ fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<S
             request.identity.provider_name,
             request.identity.model_id,
             request.payload.raw_status.map(i64::from),
-            metrics.first_token_ms.map(|v| v as i64),
-            metrics.duration_ms.map(|v| v as i64),
-            metrics.input_tokens.map(|v| v as i64),
-            metrics.output_tokens.map(|v| v as i64),
-            metrics.cache_read_tokens.map(|v| v as i64),
-            metrics.cache_write_tokens.map(|v| v as i64),
+            sqlite_metric(metrics.first_token_ms, "first_token_ms")?,
+            sqlite_metric(metrics.duration_ms, "duration_ms")?,
+            sqlite_metric(metrics.input_tokens, "input_tokens")?,
+            sqlite_metric(metrics.output_tokens, "output_tokens")?,
+            sqlite_metric(metrics.cache_read_tokens, "cache_read_tokens")?,
+            sqlite_metric(metrics.cache_write_tokens, "cache_write_tokens")?,
             metrics.cost_usd,
             stored_error,
             has_payload as i64,
@@ -710,7 +710,7 @@ fn cleanup_logs_conn(conn: &mut Connection) -> AppResult<()> {
     }
 
     let target_bytes = MAX_DATABASE_BYTES * 9 / 10;
-    while database_used_bytes(conn)? > target_bytes {
+    while log_budget_used_bytes(conn)? > target_bytes {
         let removed = conn.execute(
             "DELETE FROM llm_requests WHERE id IN (
                 SELECT id FROM llm_requests
@@ -730,6 +730,30 @@ fn cleanup_logs_conn(conn: &mut Connection) -> AppResult<()> {
     Ok(())
 }
 
+fn log_budget_used_bytes(conn: &Connection) -> AppResult<u64> {
+    let used = database_used_bytes(conn)?;
+    if used < MAX_DATABASE_BYTES * 9 / 10 {
+        return Ok(used);
+    }
+    log_storage_bytes(conn)
+}
+
+fn log_storage_bytes(conn: &Connection) -> AppResult<u64> {
+    // The database also stores conversations, agents and queues. Their pages
+    // must not cause log eviction or prevent new log writes. Bundled SQLite
+    // enables DBSTAT; aggregate mode includes overflow pages and indexes.
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat
+         WHERE aggregate = TRUE AND name IN (
+             SELECT name FROM sqlite_schema
+             WHERE tbl_name IN ('llm_requests', 'llm_payloads')
+               AND type IN ('table', 'index')
+         )",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 fn database_used_bytes(conn: &Connection) -> AppResult<u64> {
     let (page_count, free_count) = database_page_counts(conn)?;
     let page_size: u64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
@@ -742,19 +766,6 @@ fn database_page_counts(conn: &Connection) -> AppResult<(u64, u64)> {
     let page_count = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
     let free_count = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
     Ok((page_count, free_count))
-}
-
-fn database_files_bytes_for_path(path: &Path) -> u64 {
-    ["", "-wal", "-shm"]
-        .into_iter()
-        .map(|suffix| {
-            let mut file = path.as_os_str().to_os_string();
-            file.push(suffix);
-            std::fs::metadata(std::path::PathBuf::from(file))
-                .map(|metadata| metadata.len())
-                .unwrap_or(0)
-        })
-        .fold(0_u64, u64::saturating_add)
 }
 
 fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<LlmLogEntry> {
@@ -1834,5 +1845,48 @@ mod tests {
                 .format("%Y-%m-%d")
                 .to_string()
         );
+    }
+
+    #[test]
+    fn log_capacity_counts_only_log_tables_and_indexes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::storage::db::SCHEMA_SQL).unwrap();
+        let request = LlmLogRequest {
+            include_payload: true,
+            payload: LlmLogPayload {
+                raw_request: "x".repeat(32 * 1024),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        write_log_conn(&mut conn, &request).unwrap();
+        let before = log_storage_bytes(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated_data(payload BLOB); INSERT INTO unrelated_data VALUES(zeroblob(2097152));").unwrap();
+        assert_eq!(log_storage_bytes(&conn).unwrap(), before);
+        assert!(database_used_bytes(&conn).unwrap() > before + 2 * 1024 * 1024);
+        conn.execute_batch("DELETE FROM llm_requests;").unwrap();
+        let payloads: i64 = conn
+            .query_row("SELECT COUNT(*) FROM llm_payloads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(payloads, 0);
+        assert!(log_storage_bytes(&conn).unwrap() < before);
+    }
+
+    #[test]
+    fn invalid_unsigned_metrics_do_not_become_negative_database_values() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::storage::db::SCHEMA_SQL).unwrap();
+        let request = LlmLogRequest {
+            metrics: LlmLogMetrics {
+                input_tokens: Some(u64::MAX),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(write_log_conn(&mut conn, &request).is_err());
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM llm_requests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }

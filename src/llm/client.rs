@@ -28,6 +28,10 @@ pub struct RequestOptions {
 }
 
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait generates must_use on boxed futures"
+)]
 pub trait ChatClient: Send + Sync {
     async fn complete(
         &self,

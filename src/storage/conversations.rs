@@ -15,17 +15,13 @@ use crate::{
 
 impl Store {
     async fn ensure_agent_exists(&self, agent_id: Uuid) -> AppResult<()> {
-        let agents = self.read_agents().await?;
-        if !agents.iter().any(|agent| agent.id == agent_id) {
-            return Err(AppError::NotFound);
-        }
-        Ok(())
+        self.get_agent(agent_id).await.map(|_| ())
     }
 
     pub async fn list_conversations(&self, agent_id: Uuid) -> AppResult<Vec<Conversation>> {
         self.ensure_agent_exists(agent_id).await?;
         self.database
-            .call(move |conn| conversation_db::list_conversations_conn(conn, agent_id))
+            .read(move |conn| conversation_db::list_conversations_conn(conn, agent_id))
             .await
     }
 
@@ -40,7 +36,7 @@ impl Store {
 
     pub async fn get_conversation(&self, id: Uuid) -> AppResult<Conversation> {
         self.database
-            .call(move |conn| conversation_db::get_conversation_conn(conn, id))
+            .read(move |conn| conversation_db::get_conversation_conn(conn, id))
             .await
     }
 
@@ -122,7 +118,16 @@ impl Store {
         conversation_id: Uuid,
     ) -> AppResult<Vec<ChatMessage>> {
         self.database
-            .call(move |conn| conversation_db::read_messages_conn(conn, conversation_id))
+            .read(move |conn| conversation_db::read_messages_conn(conn, conversation_id))
+            .await
+    }
+
+    pub async fn read_conversation_context(
+        &self,
+        conversation_id: Uuid,
+    ) -> AppResult<(Vec<ChatMessage>, Option<ContextCheckpoint>)> {
+        self.database
+            .read(move |conn| conversation_db::read_context_conn(conn, conversation_id))
             .await
     }
 
@@ -133,7 +138,7 @@ impl Store {
         limit: usize,
     ) -> AppResult<ConversationMessagePage> {
         self.database
-            .call(move |conn| {
+            .read(move |conn| {
                 conversation_db::read_message_page_conn(conn, conversation_id, before, limit)
             })
             .await
@@ -144,7 +149,7 @@ impl Store {
         conversation_id: Uuid,
     ) -> AppResult<ConversationUsage> {
         self.database
-            .call(move |conn| conversation_db::read_usage_conn(conn, conversation_id))
+            .read(move |conn| conversation_db::read_usage_conn(conn, conversation_id))
             .await
     }
 

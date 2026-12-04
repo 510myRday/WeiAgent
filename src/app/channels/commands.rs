@@ -381,28 +381,6 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
     Ok(Some(reply))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn commands_never_consume_mentions() {
-        assert_eq!(split_command("@新建 内容"), None);
-        assert_eq!(split_command("/new 名字"), Some(("/new", "名字")));
-        assert!(split_command("//path").is_none());
-    }
-    #[test]
-    fn only_leading_mentions_are_routing() {
-        let now = chrono::Utc::now();
-        let agent:crate::domain::Agent=serde_json::from_value(serde_json::json!({"id":Uuid::new_v4(),"name":"产品 经理","description":"","model_provider_id":Uuid::new_v4(),"model_id":"m","is_builtin":false,"avatar_icon":"bot","avatar_color":"#000000","created_at":now,"updated_at":now})).unwrap();
-        let agent = AgentResponse::from_agent(&agent);
-        let (body, ids) =
-            parse_mentions("@产品 经理 @产品 经理 请看 a@b.com", &[agent.clone()]).unwrap();
-        assert_eq!(body, "请看 a@b.com");
-        assert_eq!(ids, vec![agent.id]);
-        assert!(parse_mentions("@陌生人 hi", &[agent]).is_err());
-    }
-}
-
 pub async fn pending_approvals(
     state: &AppState,
     conversation: Uuid,
@@ -417,4 +395,29 @@ pub async fn pending_approvals(
             .map(|task| task.child_conversation_id),
     );
     Ok(state.approval_manager.pending_for_conversations(&scope))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn commands_never_consume_mentions() {
+        assert_eq!(split_command("@新建 内容"), None);
+        assert_eq!(split_command("/new 名字"), Some(("/new", "名字")));
+        assert!(split_command("//path").is_none());
+    }
+    #[test]
+    fn only_leading_mentions_are_routing() {
+        let now = chrono::Utc::now();
+        let agent:crate::domain::Agent=serde_json::from_value(serde_json::json!({"id":Uuid::new_v4(),"name":"产品 经理","description":"","model_provider_id":Uuid::new_v4(),"model_id":"m","is_builtin":false,"avatar_icon":"bot","avatar_color":"#000000","created_at":now,"updated_at":now})).unwrap();
+        let agent = AgentResponse::from_agent(&agent);
+        let (body, ids) = parse_mentions(
+            "@产品 经理 @产品 经理 请看 a@b.com",
+            std::slice::from_ref(&agent),
+        )
+        .unwrap();
+        assert_eq!(body, "请看 a@b.com");
+        assert_eq!(ids, vec![agent.id]);
+        assert!(parse_mentions("@陌生人 hi", &[agent]).is_err());
+    }
 }

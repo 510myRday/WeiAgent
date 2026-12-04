@@ -1,3 +1,4 @@
+mod attachments;
 pub(crate) mod channels;
 mod agent_executor;
 mod chat;

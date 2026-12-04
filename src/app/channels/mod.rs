@@ -250,10 +250,11 @@ async fn inbox_loop(state: AppState, id: Uuid) {
         let Ok(channel) = state.store.get_channel(id).await else {
             return;
         };
-        if channel.enabled && !channel.token.is_empty() {
-            if let Err(error) = process_inbox(&state, id).await {
-                tracing::warn!(channel_id=%id,%error,"channel inbox processing failed");
-            }
+        if channel.enabled
+            && !channel.token.is_empty()
+            && let Err(error) = process_inbox(&state, id).await
+        {
+            tracing::warn!(channel_id=%id,%error,"channel inbox processing failed");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -403,11 +404,13 @@ async fn outbox_loop(state: AppState, id: Uuid, client: reqwest::Client) {
         let Ok(channel) = state.store.get_channel(id).await else {
             return;
         };
-        if channel.enabled && !channel.token.is_empty() && channel.status != "expired" {
-            if let Err(error) = deliver(&state, id, &client).await {
-                tracing::warn!(channel_id=%id,%error,"channel delivery deferred");
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
+        if channel.enabled
+            && !channel.token.is_empty()
+            && channel.status != "expired"
+            && let Err(error) = deliver(&state, id, &client).await
+        {
+            tracing::warn!(channel_id=%id,%error,"channel delivery deferred");
+            tokio::time::sleep(Duration::from_secs(10)).await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

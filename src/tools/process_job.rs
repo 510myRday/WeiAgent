@@ -39,9 +39,9 @@ pub async fn terminate_process(pid: u32, mode: TerminateMode) -> AppResult<()> {
                 if status.success() {
                     return Ok(());
                 }
-                return Err(AppError::Process(format!(
+                Err(AppError::Process(format!(
                     "failed to terminate process {pid} with status {status}"
-                )));
+                )))
             }
             TerminateMode::GroupGraceful => {
                 let group = format!("-{pid}");
@@ -57,9 +57,9 @@ pub async fn terminate_process(pid: u32, mode: TerminateMode) -> AppResult<()> {
                 if term.success() || kill.success() {
                     return Ok(());
                 }
-                return Err(AppError::Process(format!(
+                Err(AppError::Process(format!(
                     "failed to terminate Unix process group rooted at {pid}"
-                )));
+                )))
             }
         }
     }

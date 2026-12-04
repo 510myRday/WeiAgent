@@ -56,8 +56,24 @@ pub async fn read_local_asset(
         )));
     }
 
-    let bytes = tokio::fs::read(&path).await?;
-    let content_type = validate_image_bytes(&path, &bytes)?;
+    // Bound the actual read too: the file can grow after metadata was read.
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(&path).await?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INLINE_ASSET_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > MAX_INLINE_ASSET_BYTES {
+        return Err(AppError::BadRequest(
+            "local image exceeds the inline display limit".into(),
+        ));
+    }
+    let (bytes, content_type) = tokio::task::spawn_blocking(move || {
+        let content_type = validate_image_bytes(&path, &bytes)?;
+        Ok::<_, AppError>((bytes, content_type))
+    })
+    .await
+    .map_err(|error| AppError::Process(error.to_string()))??;
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
@@ -131,15 +147,13 @@ pub async fn read_remote_asset(
         .filter(|value| value.starts_with("image/"))
         .ok_or_else(|| AppError::BadRequest("remote Skill icon is not an image".to_string()))?
         .to_string();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| AppError::Process(format!("failed to read Skill icon: {error}")))?;
-    if bytes.len() as u64 > MAX_INLINE_ASSET_BYTES {
-        return Err(AppError::BadRequest(
-            "remote Skill icon exceeds the inline display limit".to_string(),
-        ));
-    }
+    let bytes = crate::llm::http::read_response_body_limited_to(
+        response,
+        Duration::from_secs(20),
+        MAX_INLINE_ASSET_BYTES as usize,
+        "remote Skill icon",
+    )
+    .await?;
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)

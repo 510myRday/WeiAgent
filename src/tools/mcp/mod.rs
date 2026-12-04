@@ -544,10 +544,10 @@ impl McpManager {
         let signature = stdio_server_signature(server);
         let stale = {
             let mut sessions = self.stdio_sessions.lock().await;
-            if let Some(entry) = sessions.get(&server.id) {
-                if entry.signature == signature {
-                    return Ok(entry.clone());
-                }
+            if let Some(entry) = sessions.get(&server.id)
+                && entry.signature == signature
+            {
+                return Ok(entry.clone());
             }
             sessions.remove(&server.id)
         };
@@ -566,11 +566,11 @@ impl McpManager {
         ));
         let entry = Arc::new(StdioSessionEntry::new(signature, session));
         let mut sessions = self.stdio_sessions.lock().await;
-        if let Some(existing) = sessions.get(&server.id) {
-            if existing.signature == entry.signature {
-                let _ = entry.session.lock().await.stop().await;
-                return Ok(existing.clone());
-            }
+        if let Some(existing) = sessions.get(&server.id)
+            && existing.signature == entry.signature
+        {
+            let _ = entry.session.lock().await.stop().await;
+            return Ok(existing.clone());
         }
         sessions.insert(server.id, entry.clone());
         Ok(entry)

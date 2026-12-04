@@ -48,6 +48,10 @@ pub struct ToolExecutionContext {
 }
 
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait generates must_use on boxed futures"
+)]
 pub trait AgentTool: Send + Sync {
     fn definition(&self, config: &AgentToolsConfig) -> ToolDefinition;
     fn is_enabled(&self, config: &AgentToolsConfig) -> bool;
@@ -455,7 +459,9 @@ impl Drop for ApprovalRegistrationGuard {
 #[cfg(test)]
 mod tests {
     use super::terminal::MAX_TERMINAL_COMMAND_BYTES;
-    use super::{ToolRegistry, normalize_optional_cwd, unsupported_host_shell_syntax};
+    #[cfg(windows)]
+    use super::unsupported_host_shell_syntax;
+    use super::{ToolRegistry, normalize_optional_cwd};
     use crate::domain::{AgentToolsConfig, TaskPlanItem, TaskPlanItemStatus, ToolResult};
     use crate::tools::terminal::MAX_SESSION_WAIT_MS;
     use serde_json::json;

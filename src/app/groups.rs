@@ -336,7 +336,7 @@ fn url_image_attachment(value: &str) -> AppResult<ImageAttachment> {
     }
     let name = parsed
         .path_segments()
-        .and_then(|segments| segments.last())
+        .and_then(|mut segments| segments.next_back())
         .filter(|name| !name.is_empty())
         .unwrap_or("image")
         .to_string();
@@ -1249,16 +1249,14 @@ async fn tick(state: &AppState) -> AppResult<()> {
                     continue;
                 }
                 let mut input = request_with_attachments(d.prompt.clone(), d.attachments.clone());
-                if let Ok(agent) = state.store.get_agent(d.agent_id).await {
-                    if let Ok(provider) = state
+                if let Ok(agent) = state.store.get_agent(d.agent_id).await
+                    && let Ok(provider) = state
                         .store
                         .get_model_provider(agent.model_provider_id)
                         .await
-                    {
-                        if provider.provider_type == crate::domain::ProviderType::OpenAiImages {
-                            input.generation_mode = GenerationMode::Image;
-                        }
-                    }
+                    && provider.provider_type == crate::domain::ProviderType::OpenAiImages
+                {
+                    input.generation_mode = GenerationMode::Image;
                 }
                 if let Err(error) = materialize_local_attachments(&mut input.attachments).await {
                     let error = format!("Reference images could not be prepared: {error}");
@@ -1305,13 +1303,12 @@ async fn tick(state: &AppState) -> AppResult<()> {
                 }
             }
             "running" => {
-                if let Some(id) = d.run_id {
-                    if let Ok(run) = state.run_manager.get(id) {
-                        if run.status.is_terminal() {
-                            let done = finish_child(state, &d, run.status, run.error).await?;
-                            projection(state, &done).await?;
-                        }
-                    }
+                if let Some(id) = d.run_id
+                    && let Ok(run) = state.run_manager.get(id)
+                    && run.status.is_terminal()
+                {
+                    let done = finish_child(state, &d, run.status, run.error).await?;
+                    projection(state, &done).await?;
                 }
             }
             "replied" => {
@@ -1385,25 +1382,24 @@ async fn tick(state: &AppState) -> AppResult<()> {
                 }
             }
             "processing" => {
-                if let Some(id) = d.coordinator_run_id {
-                    if let Ok(run) = state.run_manager.get(id) {
-                        if run.status.is_terminal() {
-                            state
-                                .store
-                                .update_group_dispatch(d.id, move |d| {
-                                    if d.status == "processing" {
-                                        d.status = "done".into();
-                                        if run.status != AgentRunStatus::Completed {
-                                            d.coordinator_error =
-                                                Some(run.error.unwrap_or_else(|| {
-                                                    "Coordinator run was cancelled".into()
-                                                }));
-                                        }
-                                    }
-                                })
-                                .await?;
-                        }
-                    }
+                if let Some(id) = d.coordinator_run_id
+                    && let Ok(run) = state.run_manager.get(id)
+                    && run.status.is_terminal()
+                {
+                    state
+                        .store
+                        .update_group_dispatch(d.id, move |d| {
+                            if d.status == "processing" {
+                                d.status = "done".into();
+                                if run.status != AgentRunStatus::Completed {
+                                    d.coordinator_error =
+                                        Some(run.error.unwrap_or_else(|| {
+                                            "Coordinator run was cancelled".into()
+                                        }));
+                                }
+                            }
+                        })
+                        .await?;
                 }
             }
             _ => {}

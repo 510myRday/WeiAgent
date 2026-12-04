@@ -175,63 +175,28 @@ impl ActiveTaskPlanContext {
 
 /// Build the LLM-facing message list from full history + optional checkpoint.
 pub fn build_llm_messages(
-    history: &[ChatMessage],
+    mut history: Vec<ChatMessage>,
     checkpoint: Option<&ContextCheckpoint>,
     active_task_plan: Option<&ActiveTaskPlanContext>,
 ) -> Vec<ChatMessage> {
-    let Some(checkpoint) = checkpoint else {
-        return history
-            .iter()
-            .filter(|message| message.system_event.is_none())
-            .cloned()
-            .map(clear_message_usage)
-            .collect();
-    };
-    if checkpoint.summary.trim().is_empty() {
-        return history
-            .iter()
-            .filter(|message| message.system_event.is_none())
-            .cloned()
-            .map(clear_message_usage)
-            .collect();
-    }
-
-    let boundary = history
-        .iter()
-        .position(|message| message.id == checkpoint.covers_until_message_id);
-
-    let (covered, tail) = match boundary {
-        Some(index) => history.split_at(index.saturating_add(1)),
-        None => {
-            // Stale checkpoint id (history rewritten). Fall back to full history.
-            return history
+    let boundary = checkpoint
+        .filter(|checkpoint| !checkpoint.summary.trim().is_empty())
+        .and_then(|checkpoint| {
+            history
                 .iter()
-                .filter(|message| message.system_event.is_none())
-                .cloned()
-                .map(clear_message_usage)
-                .collect();
-        }
-    };
-
-    if covered.is_empty() {
-        return history
-            .iter()
-            .filter(|message| message.system_event.is_none())
-            .cloned()
-            .map(clear_message_usage)
-            .collect();
+                .rposition(|message| message.id == checkpoint.covers_until_message_id)
+                .map(|index| (checkpoint, index))
+        });
+    if let Some((checkpoint, index)) = boundary {
+        let summary = summary_anchor_message(&history[..=index], checkpoint, active_task_plan);
+        history.drain(..=index);
+        history.insert(0, summary);
     }
-
-    let summary_message = summary_anchor_message(covered, checkpoint, active_task_plan);
-    let mut out = Vec::with_capacity(tail.len() + 1);
-    out.push(summary_message);
-    out.extend(
-        tail.iter()
-            .filter(|message| message.system_event.is_none())
-            .cloned()
-            .map(clear_message_usage),
-    );
-    out
+    history
+        .into_iter()
+        .filter(|message| message.system_event.is_none())
+        .map(clear_message_usage)
+        .collect()
 }
 
 /// Force a compaction pass for the manual `/compress` command.
@@ -298,10 +263,6 @@ fn summary_anchor_message(
         .last()
         .map(|message| message.conversation_id)
         .unwrap_or_else(Uuid::nil);
-    let attachments = covered
-        .iter()
-        .flat_map(|message| message.attachments.iter().cloned())
-        .collect();
     ChatMessage {
         id: checkpoint.covers_until_message_id,
         agent_id,
@@ -314,7 +275,9 @@ fn summary_anchor_message(
         created_at: checkpoint.created_at,
         tool_calls: None,
         tool_call_id: None,
-        attachments,
+        // The summary replaces the covered turns, including their images.
+        // Originals remain in storage and can be inspected through tools.
+        attachments: Vec::new(),
         usage: None,
         shortcut_actions: Vec::new(),
         system_event: None,
@@ -1202,6 +1165,15 @@ mod tests {
     #[test]
     fn build_llm_messages_injects_summary_and_keeps_tail() {
         let mut a = msg(ChatRole::User, "old");
+        a.attachments.push(ImageAttachment {
+            id: "covered-image".into(),
+            name: "old.png".into(),
+            media_type: "image/png".into(),
+            is_mask: false,
+            source: ImageSource::Local {
+                path: "missing-covered-image.png".into(),
+            },
+        });
         let mut b = msg(ChatRole::Assistant, "old answer");
         let mut c = msg(ChatRole::User, "new");
         a.id = Uuid::new_v4();
@@ -1222,8 +1194,12 @@ mod tests {
                 "2. [pending] Run tests".to_string(),
             ],
         };
-        let built = build_llm_messages(&[a, b, c.clone()], Some(&checkpoint), Some(&plan));
+        let built = build_llm_messages(vec![a, b, c.clone()], Some(&checkpoint), Some(&plan));
         assert_eq!(built.len(), 2);
+        assert!(
+            built[0].attachments.is_empty(),
+            "covered images must not be copied into the summary"
+        );
         assert!(built[0].content.contains("goal: ship compact"));
         assert!(
             built[0]
@@ -1264,7 +1240,7 @@ mod tests {
         };
 
         let built = build_llm_messages(
-            &[old_user, old_assistant, retained],
+            vec![old_user, old_assistant, retained],
             Some(&checkpoint),
             None,
         );

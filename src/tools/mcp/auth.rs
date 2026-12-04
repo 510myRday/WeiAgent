@@ -23,8 +23,8 @@ use uuid::Uuid;
 use super::env::{expand_mcp_value, safe_baseline_environment};
 use super::protocol::is_mcp_remote;
 use crate::{
-    domain::{McpAuthState, McpAuthStatus, McpServer, McpTransport},
     domain::mcp::McpOAuthConfig,
+    domain::{McpAuthState, McpAuthStatus, McpServer, McpTransport},
     error::{AppError, AppResult},
 };
 
@@ -292,15 +292,16 @@ impl McpAuthRuntime {
     }
 
     pub(super) async fn oauth_access_token(&self, server: &McpServer) -> Option<String> {
-        let discovered = if let Some(config) = self.oauth_configs.lock().await.get(&server.id).cloned() {
-            Some(config)
-        } else {
-            let path = self.session_dir(server.id).join("oauth-config.json");
-            fs::read_to_string(path)
-                .await
-                .ok()
-                .and_then(|content| serde_json::from_str::<McpOAuthConfig>(&content).ok())
-        };
+        let discovered =
+            if let Some(config) = self.oauth_configs.lock().await.get(&server.id).cloned() {
+                Some(config)
+            } else {
+                let path = self.session_dir(server.id).join("oauth-config.json");
+                fs::read_to_string(path)
+                    .await
+                    .ok()
+                    .and_then(|content| serde_json::from_str::<McpOAuthConfig>(&content).ok())
+            };
         let configured = match &server.transport {
             McpTransport::StreamableHttp { oauth, .. } | McpTransport::Sse { oauth, .. } => {
                 oauth.as_ref()
@@ -412,7 +413,7 @@ impl McpAuthRuntime {
             auth.last_error = None;
         })
         .await;
-        open_browser_url(authorize_url.as_str()).map_err(|error| AppError::Process(error))?;
+        open_browser_url(authorize_url.as_str()).map_err(AppError::Process)?;
         let runtime = self.clone();
         let server_id = server.id;
         let task = tokio::spawn(async move {
@@ -507,18 +508,18 @@ impl McpAuthRuntime {
                                         .map(|seconds| chrono::Utc::now().timestamp() + seconds),
                                 };
                                 let dir = runtime.session_dir(server_id);
-                                if crate::fsutil::ensure_private_dir(&dir).await.is_ok() {
-                                    if let Ok(serialized) = serde_json::to_string_pretty(&token) {
-                                        let _ = crate::fsutil::write_atomic(
-                                            &dir.join("oauth-token.json"),
-                                            serialized,
-                                        )
-                                        .await;
-                                        let _ = crate::fsutil::set_private_file(
-                                            &dir.join("oauth-token.json"),
-                                        )
-                                        .await;
-                                    }
+                                if crate::fsutil::ensure_private_dir(&dir).await.is_ok()
+                                    && let Ok(serialized) = serde_json::to_string_pretty(&token)
+                                {
+                                    let _ = crate::fsutil::write_atomic(
+                                        &dir.join("oauth-token.json"),
+                                        serialized,
+                                    )
+                                    .await;
+                                    let _ = crate::fsutil::set_private_file(
+                                        &dir.join("oauth-token.json"),
+                                    )
+                                    .await;
                                 }
                                 runtime.mark_connected(server_id).await;
                             } else {
@@ -600,10 +601,14 @@ impl McpAuthRuntime {
                 .get(url)
                 .send()
                 .await
-                .map_err(|error| AppError::Llm(format!("MCP OAuth metadata request failed: {error}")))?
+                .map_err(|error| {
+                    AppError::Llm(format!("MCP OAuth metadata request failed: {error}"))
+                })?
                 .json::<Value>()
                 .await
-                .map_err(|error| AppError::Llm(format!("MCP OAuth metadata response was invalid: {error}")))?
+                .map_err(|error| {
+                    AppError::Llm(format!("MCP OAuth metadata response was invalid: {error}"))
+                })?
         } else {
             Value::Null
         };
@@ -613,7 +618,9 @@ impl McpAuthRuntime {
             .and_then(|items| items.first())
             .and_then(Value::as_str)
             .or(authorization_uri.as_deref())
-            .ok_or_else(|| AppError::Llm("MCP 401 did not advertise an authorization server".to_string()))?;
+            .ok_or_else(|| {
+                AppError::Llm("MCP 401 did not advertise an authorization server".to_string())
+            })?;
         let metadata_url = if issuer.ends_with("/.well-known/oauth-authorization-server") {
             issuer.to_string()
         } else {
@@ -629,11 +636,15 @@ impl McpAuthRuntime {
             .map_err(|error| AppError::Llm(format!("MCP OAuth server discovery failed: {error}")))?
             .json::<Value>()
             .await
-            .map_err(|error| AppError::Llm(format!("MCP OAuth server metadata was invalid: {error}")))?;
+            .map_err(|error| {
+                AppError::Llm(format!("MCP OAuth server metadata was invalid: {error}"))
+            })?;
         let authorize_url = metadata
             .get("authorization_endpoint")
             .and_then(Value::as_str)
-            .ok_or_else(|| AppError::Llm("MCP OAuth metadata has no authorization endpoint".to_string()))?;
+            .ok_or_else(|| {
+                AppError::Llm("MCP OAuth metadata has no authorization endpoint".to_string())
+            })?;
         let token_url = metadata
             .get("token_endpoint")
             .and_then(Value::as_str)
@@ -656,7 +667,9 @@ impl McpAuthRuntime {
             }))
             .send()
             .await
-            .map_err(|error| AppError::Llm(format!("MCP OAuth client registration failed: {error}")))?;
+            .map_err(|error| {
+                AppError::Llm(format!("MCP OAuth client registration failed: {error}"))
+            })?;
         if !registration.status().is_success() {
             let status = registration.status();
             let body = registration.text().await.unwrap_or_default();
@@ -669,30 +682,39 @@ impl McpAuthRuntime {
             self.mark_error(server.id, detail.clone()).await;
             return Err(AppError::Llm(detail));
         }
-        let registration = registration
-            .json::<Value>()
-            .await
-            .map_err(|error| AppError::Llm(format!("MCP OAuth registration response was invalid: {error}")))?;
+        let registration = registration.json::<Value>().await.map_err(|error| {
+            AppError::Llm(format!(
+                "MCP OAuth registration response was invalid: {error}"
+            ))
+        })?;
         let client_id = registration
             .get("client_id")
             .and_then(Value::as_str)
-            .ok_or_else(|| AppError::Llm("MCP OAuth registration response has no client_id".to_string()))?;
+            .ok_or_else(|| {
+                AppError::Llm("MCP OAuth registration response has no client_id".to_string())
+            })?;
         let config = McpOAuthConfig {
             authorize_url: authorize_url.to_string(),
             token_url: token_url.to_string(),
             client_id: client_id.to_string(),
-            client_secret: registration.get("client_secret").and_then(Value::as_str).map(str::to_string),
+            client_secret: registration
+                .get("client_secret")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             scopes: vec!["mcp:connect".to_string()],
             redirect_port: Some(redirect_port),
             redirect_uri: Some(redirect_uri),
         };
-        self.oauth_configs.lock().await.insert(server.id, config.clone());
+        self.oauth_configs
+            .lock()
+            .await
+            .insert(server.id, config.clone());
         let dir = self.session_dir(server.id);
-        if crate::fsutil::ensure_private_dir(&dir).await.is_ok() {
-            if let Ok(serialized) = serde_json::to_string_pretty(&config) {
-                let _ = crate::fsutil::write_atomic(&dir.join("oauth-config.json"), serialized).await;
-                let _ = crate::fsutil::set_private_file(&dir.join("oauth-config.json")).await;
-            }
+        if crate::fsutil::ensure_private_dir(&dir).await.is_ok()
+            && let Ok(serialized) = serde_json::to_string_pretty(&config)
+        {
+            let _ = crate::fsutil::write_atomic(&dir.join("oauth-config.json"), serialized).await;
+            let _ = crate::fsutil::set_private_file(&dir.join("oauth-config.json")).await;
         }
         self.start_oauth_with_config(server, config).await?;
         Ok(true)

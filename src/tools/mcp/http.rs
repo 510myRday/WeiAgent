@@ -53,6 +53,11 @@ pub(super) async fn rpc_streamable_http(
     let client = build_http_client(timeout_ms, client_cert, client_key).await?;
     let oauth_token = auth.oauth_access_token(server).await;
     let bearer_token = configured_token.or(oauth_token.as_deref());
+    let http_auth = McpHttpAuth {
+        bearer_token,
+        headers,
+        identity_header,
+    };
     let mut session: Option<String> = None;
     let mut protocol_version = MCP_PROTOCOL_VERSION.to_string();
     let mut handshake = McpHandshake::default();
@@ -60,12 +65,10 @@ pub(super) async fn rpc_streamable_http(
         let init = match http_request(
             &client,
             url,
-            bearer_token,
-            headers,
+            http_auth,
             session.as_deref(),
             mcp_initialize_request(),
             &protocol_version,
-            identity_header,
             Some(1),
         )
         .await
@@ -95,12 +98,10 @@ pub(super) async fn rpc_streamable_http(
         let _ = http_request(
             &client,
             url,
-            bearer_token,
-            headers,
+            http_auth,
             session.as_deref(),
             json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
             &protocol_version,
-            identity_header,
             None,
         )
         .await?;
@@ -108,12 +109,10 @@ pub(super) async fn rpc_streamable_http(
             let (value, _) = http_request(
                 &client,
                 url,
-                bearer_token,
-                headers,
+                http_auth,
                 session.as_deref(),
                 json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}),
                 &protocol_version,
-                identity_header,
                 Some(2),
             )
             .await?;
@@ -167,7 +166,7 @@ pub(super) async fn rpc_sse(
     let mut stream_response = client
         .get(url)
         .headers(build_headers(
-            bearer_token.as_deref(),
+            bearer_token,
             headers,
             identity_header.as_ref(),
             Some("text/event-stream"),
@@ -191,7 +190,7 @@ pub(super) async fn rpc_sse(
     let initialize_response = post_sse_message(
         &client,
         &endpoint_url,
-        bearer_token.as_deref(),
+        bearer_token,
         headers,
         identity_header.as_ref(),
         initialize,
@@ -214,7 +213,7 @@ pub(super) async fn rpc_sse(
     let _ = post_sse_message(
         &client,
         &endpoint_url,
-        bearer_token.as_deref(),
+        bearer_token,
         headers,
         identity_header.as_ref(),
         json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
@@ -225,7 +224,7 @@ pub(super) async fn rpc_sse(
         let response = post_sse_message(
             &client,
             &endpoint_url,
-            bearer_token.as_deref(),
+            bearer_token,
             headers,
             identity_header.as_ref(),
             json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}),
@@ -246,27 +245,32 @@ pub(super) async fn rpc_sse(
     })
 }
 
-pub(super) async fn http_request(
+#[derive(Clone, Copy)]
+struct McpHttpAuth<'a> {
+    bearer_token: Option<&'a str>,
+    headers: &'a std::collections::BTreeMap<String, String>,
+    identity_header: Option<&'a crate::domain::McpIdentityHeader>,
+}
+
+async fn http_request(
     client: &reqwest::Client,
     url: &str,
-    bearer_token: Option<&str>,
-    headers: &std::collections::BTreeMap<String, String>,
+    auth: McpHttpAuth<'_>,
     session: Option<&str>,
     body: Value,
     protocol_version: &str,
-    identity_header: Option<&crate::domain::McpIdentityHeader>,
     expected_id: Option<i64>,
 ) -> AppResult<(Value, Option<String>)> {
     let mut header_map = build_headers(
-        bearer_token,
-        headers,
-        identity_header,
+        auth.bearer_token,
+        auth.headers,
+        auth.identity_header,
         Some("application/json, text/event-stream"),
     )?;
-    if let Some(session) = session {
-        if let Ok(value) = HeaderValue::from_str(session) {
-            header_map.insert("mcp-session-id", value);
-        }
+    if let Some(session) = session
+        && let Ok(value) = HeaderValue::from_str(session)
+    {
+        header_map.insert("mcp-session-id", value);
     }
     let response = client
         .post(url)
@@ -311,14 +315,13 @@ pub(super) async fn http_request(
         return Ok((json!({}), session));
     }
     let value = parse_http_mcp_value(&text, &content_type, expected_id)?;
-    if let Some(expected_id) = expected_id {
-        if value.get("id").and_then(Value::as_i64) != Some(expected_id)
-            && value.get("result").is_none()
-        {
-            return Err(AppError::Llm(format!(
-                "MCP response id mismatch: expected {expected_id}"
-            )));
-        }
+    if let Some(expected_id) = expected_id
+        && value.get("id").and_then(Value::as_i64) != Some(expected_id)
+        && value.get("result").is_none()
+    {
+        return Err(AppError::Llm(format!(
+            "MCP response id mismatch: expected {expected_id}"
+        )));
     }
     Ok((parse_rpc_value(value)?, session))
 }
@@ -361,10 +364,10 @@ pub(super) async fn read_limited_body(
     response: reqwest::Response,
     limit: usize,
 ) -> AppResult<String> {
-    if let Some(length) = response.content_length() {
-        if length > limit as u64 {
-            return Err(AppError::Llm(format!("MCP response exceeds {limit} bytes")));
-        }
+    if let Some(length) = response.content_length()
+        && length > limit as u64
+    {
+        return Err(AppError::Llm(format!("MCP response exceeds {limit} bytes")));
     }
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
@@ -380,12 +383,11 @@ pub(super) async fn read_limited_body(
 
 pub(super) fn parse_sse_response(text: &str, expected_id: Option<i64>) -> AppResult<Value> {
     for event in text.split("\n\n").chain(text.split("\r\n\r\n")) {
-        if let Some((_, data)) = parse_sse_event(event) {
-            if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
-                if expected_id.is_none() || value.get("id").and_then(Value::as_i64) == expected_id {
-                    return Ok(value);
-                }
-            }
+        if let Some((_, data)) = parse_sse_event(event)
+            && let Ok(value) = serde_json::from_str::<Value>(data.trim())
+            && (expected_id.is_none() || value.get("id").and_then(Value::as_i64) == expected_id)
+        {
+            return Ok(value);
         }
     }
     Err(AppError::Llm(
@@ -400,10 +402,8 @@ pub(super) fn parse_http_mcp_value(
 ) -> AppResult<Value> {
     let looks_like_sse = content_type.contains("text/event-stream")
         || (expected_id.is_some() && text.contains("data:"));
-    if looks_like_sse {
-        if let Ok(value) = parse_sse_response(text, expected_id) {
-            return Ok(value);
-        }
+    if looks_like_sse && let Ok(value) = parse_sse_response(text, expected_id) {
+        return Ok(value);
     }
     serde_json::from_str::<Value>(text)
         .or_else(|_| parse_sse_json(text))
@@ -477,7 +477,7 @@ pub(super) fn build_headers(
         let value = HeaderValue::from_str(&expand_mcp_value(&identity.value)).map_err(|error| {
             AppError::BadRequest(format!("Invalid MCP identity header value: {error}"))
         })?;
-        if !header_map.keys().any(|key| key == &name) {
+        if !header_map.keys().any(|key| key == name) {
             header_map.insert(name, value);
         }
     }

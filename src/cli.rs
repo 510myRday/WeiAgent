@@ -850,11 +850,10 @@ impl ApiClient {
                                 }
                             }
                         } else if event_name == "assistant" {
-                            if let Ok(value) = serde_json::from_str::<Value>(&event_data) {
-                                if let Some(content) = value.get("content").and_then(Value::as_str)
-                                {
-                                    final_text = content.to_string();
-                                }
+                            if let Ok(value) = serde_json::from_str::<Value>(&event_data)
+                                && let Some(content) = value.get("content").and_then(Value::as_str)
+                            {
+                                final_text = content.to_string();
                             }
                         } else if event_name == "error" {
                             return Err(AppError::Process(event_data.clone()));
@@ -1214,7 +1213,7 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
         AgentCommand::Create(args) => {
             let full = args.full;
             let mut document = if let Some(path) = args.file.as_deref() {
-                file_json(&path).await?
+                file_json(path).await?
             } else {
                 json!({})
             };
@@ -1300,7 +1299,7 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
             let id = args.agent_id;
             let full = args.full;
             let document = if let Some(path) = args.file.as_deref() {
-                file_json(&path).await?
+                file_json(path).await?
             } else {
                 json!({})
             };

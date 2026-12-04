@@ -25,7 +25,7 @@ impl AgentTool for MultiEditFileTool {
         let description = "Edit, create, delete, or move text files in one atomic call. Prefer this over shell redirection or execute_terminal file rewrites for source, config, and documentation changes. Every operation is validated before anything is written; on failure files are left unchanged. Result warnings (for example possibly unbalanced delimiters) do not block the write; inspect them before continuing. For an edit, read the current file first when it is not already in context, keep each old_string short but unique, and put all replacements for one path in one edit operation. To fully rewrite an existing file, use a single create operation with overwrite=true instead of many edits. `operations` must be a JSON array, and each object inside it must include its own `type` field: `edit`, `create`, `delete`, or `move`; `type` is not a top-level field. Order edits so a later old_string never targets text produced by an earlier new_string; such edits are rejected. In TS/JS template strings write ${{...}} exactly; do not escape the dollar sign as \\${{...}}. In-workspace edits may require approval under request_approval. When cwd or a target path is outside the configured workspace roots, the server requests approval automatically before writing; sandbox_permissions=require_escalated with a short justification may also be supplied to make the expanded access request explicit. Do not bypass multi_file_operation via shell when an outside-root edit is needed.";
         tool_definition(
             MULTI_FILE_OPERATION_TOOL_NAME,
-            &description,
+            description,
             serde_json::json!({
                 "type": "object",
                 "additionalProperties": false,

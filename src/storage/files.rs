@@ -6,8 +6,12 @@ use tokio::fs;
 use crate::{error::AppResult, fsutil};
 
 pub(super) async fn ensure_text_file(path: &Path, content: String) -> AppResult<()> {
-    if fs::metadata(path).await.is_err() {
-        fsutil::write_atomic(path, content).await?;
+    match fs::metadata(path).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fsutil::write_atomic(path, content).await?;
+        }
+        Err(error) => return Err(error.into()),
     }
     Ok(())
 }

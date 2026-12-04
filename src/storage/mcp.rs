@@ -796,20 +796,18 @@ fn apply_overrides(defaults: &[McpServer], overrides: &McpAgentOverrides) -> Vec
                 .servers
                 .iter()
                 .find(|item| item.server_id == server.id)
+                && let Some(enabled) = item.enabled
             {
-                if let Some(enabled) = item.enabled {
-                    server.enabled = enabled;
-                }
+                server.enabled = enabled;
             }
             for tool in &mut server.tools {
                 if let Some(item) = overrides
                     .tools
                     .iter()
                     .find(|item| item.server_id == server.id && item.tool_name == tool.name)
+                    && let Some(enabled) = item.enabled
                 {
-                    if let Some(enabled) = item.enabled {
-                        tool.enabled = enabled;
-                    }
+                    tool.enabled = enabled;
                 }
             }
             server
@@ -863,7 +861,7 @@ mod tests {
             updated_at: Some(Utc::now().to_rfc3339()),
         };
         store
-            .replace_mcp_tools(server.id, &[tool.clone()])
+            .replace_mcp_tools(server.id, std::slice::from_ref(&tool))
             .await
             .unwrap();
         let refreshed_tool = McpTool {
@@ -1316,6 +1314,6 @@ mod tests {
             .unwrap();
         assert!(!disabled.enabled);
         assert_eq!(disabled.name, "Toggle MCP");
-        assert_eq!(store.list_mcp_servers().await.unwrap()[0].enabled, false);
+        assert!(!store.list_mcp_servers().await.unwrap()[0].enabled);
     }
 }

@@ -498,6 +498,8 @@ impl AgentToolsSettings {
     }
 }
 
+pub use results::*;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,5 +883,3 @@ mod tests {
         );
     }
 }
-
-pub use results::*;

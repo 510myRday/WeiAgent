@@ -280,10 +280,10 @@ impl AgentTool for TaskPlanningTool {
                 if let Err(message) = validate_item_indexes(&items, plan.plan.len()) {
                     return ToolResult::Error { message };
                 }
-                if status == TaskPlanItemStatus::Completed {
-                    if let Err(message) = validate_completed_item_order(&plan.plan, &items) {
-                        return ToolResult::Error { message };
-                    }
+                if status == TaskPlanItemStatus::Completed
+                    && let Err(message) = validate_completed_item_order(&plan.plan, &items)
+                {
+                    return ToolResult::Error { message };
                 }
                 let last_item = items.iter().copied().max().unwrap_or_default();
                 for item in &items {

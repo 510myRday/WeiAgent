@@ -53,7 +53,12 @@ impl Store {
         fs::create_dir_all(&attachments_dir).await?;
         fs::create_dir_all(&agents_dir).await?;
         let initial_settings = load_or_init_settings(&settings_file).await?;
-        let database = Arc::new(db::Database::open(&root)?);
+        let database_root = root.clone();
+        let database = Arc::new(
+            tokio::task::spawn_blocking(move || db::Database::open(&database_root))
+                .await
+                .map_err(|error| crate::error::AppError::Database(error.to_string()))??,
+        );
 
         let store = Self {
             data_dir: root,
@@ -95,9 +100,7 @@ impl Store {
 
     pub(super) async fn read_providers(&self) -> AppResult<Vec<ModelProvider>> {
         let _guard = self.provider_lock.lock().await;
-        self.database
-            .read(|connection| providers::read_providers_conn(connection))
-            .await
+        self.database.read(providers::read_providers_conn).await
     }
 
     pub fn database(&self) -> Arc<db::Database> {
@@ -110,9 +113,7 @@ impl Store {
     }
 
     pub(super) async fn read_agents_unlocked(&self) -> AppResult<Vec<Agent>> {
-        self.database
-            .read(|connection| read_agents_conn(connection))
-            .await
+        self.database.read(read_agents_conn).await
     }
 
     pub(super) async fn write_agents_unlocked(&self, agents: &[Agent]) -> AppResult<()> {

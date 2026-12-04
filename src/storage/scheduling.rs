@@ -306,8 +306,7 @@ const HEARTBEAT_EXECUTION_COLUMNS: &str = "e.id, e.conversation_id, e.scheduled_
 pub(crate) fn list_tasks_conn(conn: &Connection) -> AppResult<Vec<ScheduledTask>> {
     let mut statement = conn.prepare(&format!("SELECT {TASK_COLUMNS} FROM scheduled_tasks ORDER BY enabled DESC, next_run_at ASC, created_at DESC"))?;
     let rows = statement.query_map([], task_from_row)?;
-    rows.map(|row| row.map_err(AppError::from).and_then(|row| Ok(row)))
-        .collect()
+    rows.map(|row| row.map_err(AppError::from)).collect()
 }
 
 pub(crate) fn get_task_conn(conn: &Connection, task_id: Uuid) -> AppResult<ScheduledTask> {
@@ -392,8 +391,7 @@ pub(crate) fn list_executions_conn(
 ) -> AppResult<Vec<ScheduledTaskExecution>> {
     let mut statement = conn.prepare(&format!("SELECT {EXECUTION_COLUMNS} FROM scheduled_task_executions e WHERE e.task_id = ?1 ORDER BY e.scheduled_at DESC LIMIT 200"))?;
     let rows = statement.query_map([task_id.to_string()], execution_from_row)?;
-    rows.map(|row| row.map_err(AppError::from).and_then(|row| Ok(row)))
-        .collect()
+    rows.map(|row| row.map_err(AppError::from)).collect()
 }
 
 pub(crate) fn list_heartbeat_executions_conn(
@@ -402,8 +400,7 @@ pub(crate) fn list_heartbeat_executions_conn(
 ) -> AppResult<Vec<ConversationHeartbeatExecution>> {
     let mut statement = conn.prepare(&format!("SELECT {HEARTBEAT_EXECUTION_COLUMNS} FROM conversation_heartbeat_executions e WHERE e.conversation_id = ?1 ORDER BY e.scheduled_at DESC LIMIT 200"))?;
     let rows = statement.query_map([conversation_id.to_string()], heartbeat_execution_from_row)?;
-    rows.map(|row| row.map_err(AppError::from).and_then(|row| Ok(row)))
-        .collect()
+    rows.map(|row| row.map_err(AppError::from)).collect()
 }
 
 pub(crate) fn insert_heartbeat_execution_conn(
@@ -445,7 +442,7 @@ pub(crate) fn claim_task_conn(
 ) -> AppResult<Option<ScheduledTask>> {
     let tx = conn.transaction()?;
     let task_id: Option<String> = tx.query_row(
-        &format!("SELECT id FROM scheduled_tasks WHERE enabled = 1 AND next_run_at <= ?1 AND active_execution_id IS NULL ORDER BY next_run_at ASC LIMIT 1"),
+        "SELECT id FROM scheduled_tasks WHERE enabled = 1 AND next_run_at <= ?1 AND active_execution_id IS NULL ORDER BY next_run_at ASC LIMIT 1",
         [now.to_rfc3339()], |row| row.get(0)
     ).optional()?;
     let Some(task_id) = task_id else {
@@ -609,8 +606,7 @@ pub(crate) fn get_heartbeat_conn(
 pub(crate) fn list_heartbeats_conn(conn: &Connection) -> AppResult<Vec<ConversationHeartbeat>> {
     let mut statement = conn.prepare(&format!("SELECT {HEARTBEAT_COLUMNS} FROM conversation_heartbeats ORDER BY enabled DESC, next_fire_at ASC"))?;
     let rows = statement.query_map([], heartbeat_from_row)?;
-    rows.map(|row| row.map_err(AppError::from).and_then(|row| Ok(row)))
-        .collect()
+    rows.map(|row| row.map_err(AppError::from)).collect()
 }
 
 pub(crate) fn upsert_heartbeat_conn(
@@ -701,11 +697,11 @@ pub(crate) fn mark_heartbeat_pending_conn(
 impl Store {
     pub async fn recover_interrupted_executions(&self) -> AppResult<()> {
         self.database
-            .call(|conn| recover_interrupted_executions_conn(conn))
+            .call(recover_interrupted_executions_conn)
             .await
     }
     pub async fn list_scheduled_tasks(&self) -> AppResult<Vec<ScheduledTask>> {
-        self.database.read(|conn| list_tasks_conn(conn)).await
+        self.database.read(list_tasks_conn).await
     }
 
     pub async fn get_scheduled_task(&self, task_id: Uuid) -> AppResult<ScheduledTask> {
@@ -890,7 +886,7 @@ impl Store {
     }
 
     pub async fn list_conversation_heartbeats(&self) -> AppResult<Vec<ConversationHeartbeat>> {
-        self.database.read(|conn| list_heartbeats_conn(conn)).await
+        self.database.read(list_heartbeats_conn).await
     }
 
     pub async fn upsert_conversation_heartbeat(

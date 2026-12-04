@@ -499,6 +499,107 @@ async fn steering_an_active_run_persists_attachments_and_sends_them_to_the_model
 }
 
 #[tokio::test]
+async fn streamed_tool_call_count_is_rejected_before_any_tool_runs() {
+    let events = (0..9)
+        .map(|index| StreamEvent::ToolCallStart {
+            index,
+            id: format!("call-{index}"),
+            name: "execute_terminal".into(),
+        })
+        .collect();
+    let (app, store, conversation) = streaming_test_app(vec![events]).await;
+    let run = started_run_id(
+        post_message_run(
+            &app,
+            conversation,
+            json!({"content":"start", "stream":true}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(wait_run_terminal(&app, &run).await, "failed");
+    assert!(
+        run_events_text(&app, &run)
+            .await
+            .contains("tool call limit")
+    );
+    assert!(
+        store
+            .read_conversation_messages(conversation)
+            .await
+            .unwrap()
+            .iter()
+            .all(|message| message.role != ChatRole::Tool)
+    );
+}
+
+#[tokio::test]
+async fn streamed_tool_arguments_are_bounded_before_execution() {
+    let (app, store, conversation) = streaming_test_app(vec![vec![
+        StreamEvent::ToolCallStart {
+            index: 0,
+            id: "call".into(),
+            name: "execute_terminal".into(),
+        },
+        StreamEvent::ToolCallArgsDelta {
+            index: 0,
+            arguments: "x".repeat(64 * 1024 + 1),
+        },
+    ]])
+    .await;
+    let run = started_run_id(
+        post_message_run(
+            &app,
+            conversation,
+            json!({"content":"start", "stream":true}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(wait_run_terminal(&app, &run).await, "failed");
+    assert!(
+        run_events_text(&app, &run)
+            .await
+            .contains("tool arguments exceeded")
+    );
+    assert!(
+        store
+            .read_conversation_messages(conversation)
+            .await
+            .unwrap()
+            .iter()
+            .all(|message| message.role != ChatRole::Tool)
+    );
+}
+
+#[tokio::test]
+async fn streamed_response_items_have_an_aggregate_budget() {
+    let events = (0..65)
+        .map(|index| {
+            StreamEvent::OpenAiResponseItem(json!({
+                "id": format!("reasoning-{index}"), "type": "reasoning",
+            }))
+        })
+        .collect();
+    let (app, _, conversation) = streaming_test_app(vec![events]).await;
+    let run = started_run_id(
+        post_message_run(
+            &app,
+            conversation,
+            json!({"content":"start", "stream":true}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(wait_run_terminal(&app, &run).await, "failed");
+    assert!(
+        run_events_text(&app, &run)
+            .await
+            .contains("response items exceeded")
+    );
+}
+
+#[tokio::test]
 async fn restarting_from_user_message_replaces_it_and_following_history() {
     let (app, _, _, conversation_id) = test_app().await;
     let kept = run_message(
@@ -2354,11 +2455,11 @@ async fn group_direct_mentions_reuse_member_history_without_waking_coordinator()
         tasks[0].child_conversation_id,
         tasks[1].child_conversation_id
     );
-    let seen = client.seen.lock().unwrap();
-    assert!(
-        seen.iter().all(|(id, names)| *id == group.member_ids[0]
-            && !names.iter().any(|n| n.starts_with("group_")))
-    );
+    {
+        let seen = client.seen.lock().unwrap();
+        assert!(seen.iter().all(|(id, names)| *id == group.member_ids[0]
+            && !names.iter().any(|n| n.starts_with("group_"))));
+    }
     let ordinary = state
         .store
         .create_conversation(
@@ -2863,6 +2964,323 @@ async fn group_delegate_materializes_workspace_images_as_image_model_references(
             .decode(data)
             .unwrap(),
         expected_bytes
+    );
+}
+
+fn completed_call(
+    index: usize,
+) -> (
+    usize,
+    crate::llm::types::ToolCall,
+    crate::domain::ToolResult,
+) {
+    (
+        index,
+        crate::llm::types::ToolCall {
+            id: format!("call-{index}"),
+            kind: "function".into(),
+            function: crate::llm::types::ToolCallFunction {
+                name: "mcp_test".into(),
+                arguments: "{}".into(),
+            },
+        },
+        crate::domain::ToolResult::Completed {
+            stdout: format!("finished-{index}"),
+            stderr: String::new(),
+            exit_code: 0,
+            duration_ms: 0,
+            runtime: None,
+            cwd: None,
+            output_cursor: 0,
+            structured_content: None,
+            is_error: false,
+        },
+    )
+}
+
+#[tokio::test]
+async fn cancelling_a_parallel_batch_keeps_its_already_completed_result() {
+    use futures_util::StreamExt;
+    let (state, group, _) = group_test_state().await;
+    let conversation = state
+        .store
+        .create_conversation(
+            group.member_ids[0],
+            CreateConversationRequest { title: None },
+        )
+        .await
+        .unwrap();
+    let prepared = chat::prepare_chat(
+        &state,
+        conversation.id,
+        "test",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    let mut assistant = prepared.user_message.clone();
+    assistant.id = Uuid::new_v4();
+    assistant.role = ChatRole::Assistant;
+    assistant.tool_calls = Some(json!([completed_call(0).1, completed_call(1).1]));
+    state
+        .store
+        .append_conversation_messages(conversation.id, &[assistant])
+        .await
+        .unwrap();
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+    let worker_state = state.clone();
+    let worker = tokio::spawn(async move {
+        let completions = stream::iter([completed_call(0)]).chain(stream::pending());
+        agent_executor::persist_parallel_results(
+            &worker_state,
+            &prepared,
+            &mut Vec::new(),
+            completions,
+            &Some(sender),
+            false,
+            2,
+        )
+        .await
+    });
+    let event = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        event,
+        agent_executor::AgentRunEvent::ToolResult { .. }
+    ));
+    assert!(
+        !worker.is_finished(),
+        "the second tool should still be pending"
+    );
+    worker.abort();
+    let _ = worker.await;
+    state
+        .store
+        .repair_incomplete_tool_calls(conversation.id)
+        .await
+        .unwrap();
+    let messages = state
+        .store
+        .read_conversation_messages(conversation.id)
+        .await
+        .unwrap();
+    let finished = messages
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("call-0"))
+        .unwrap();
+    assert!(finished.content.contains("finished-0"));
+    assert!(!finished.content.contains("interrupted"));
+    let unfinished = messages
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("call-1"))
+        .unwrap();
+    assert!(unfinished.content.contains("interrupted"));
+}
+
+#[tokio::test]
+async fn parallel_completion_order_does_not_change_the_next_model_context_order() {
+    let (state, group, _) = group_test_state().await;
+    let conversation = state
+        .store
+        .create_conversation(
+            group.member_ids[0],
+            CreateConversationRequest { title: None },
+        )
+        .await
+        .unwrap();
+    let prepared = chat::prepare_chat(
+        &state,
+        conversation.id,
+        "test",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    let mut context = Vec::new();
+    agent_executor::persist_parallel_results(
+        &state,
+        &prepared,
+        &mut context,
+        stream::iter([completed_call(1), completed_call(0)]),
+        &None,
+        false,
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        context
+            .iter()
+            .map(|message| message.tool_call_id.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["call-0", "call-1"]
+    );
+    let saved = state
+        .store
+        .read_conversation_messages(conversation.id)
+        .await
+        .unwrap();
+    assert_eq!(saved[0].tool_call_id.as_deref(), Some("call-1"));
+}
+
+#[tokio::test]
+async fn covered_missing_images_do_not_block_the_next_turn_or_disappear_from_storage() {
+    let (state, group, _) = group_test_state().await;
+    let conversation = state
+        .store
+        .create_conversation(
+            group.member_ids[0],
+            CreateConversationRequest { title: None },
+        )
+        .await
+        .unwrap();
+    let mut old: ChatMessage = serde_json::from_value(json!({
+        "id":Uuid::new_v4(), "agent_id":group.member_ids[0], "conversation_id":conversation.id,
+        "role":"user", "content":"old image", "created_at":chrono::Utc::now(),
+    }))
+    .unwrap();
+    old.attachments.push(crate::domain::ImageAttachment {
+        id: "old".into(),
+        name: "old.png".into(),
+        media_type: "image/png".into(),
+        is_mask: false,
+        source: crate::domain::ImageSource::Local {
+            path: state
+                .store
+                .data_dir
+                .join("missing.png")
+                .to_string_lossy()
+                .into_owned(),
+        },
+    });
+    state
+        .store
+        .append_conversation_messages(conversation.id, std::slice::from_ref(&old))
+        .await
+        .unwrap();
+    state
+        .store
+        .write_context_checkpoint(
+            conversation.id,
+            crate::domain::ContextCheckpoint {
+                summary: "The old image has already been summarized".into(),
+                covers_until_message_id: old.id,
+                created_at: chrono::Utc::now(),
+                generation: 1,
+                source_tokens_estimate: 100,
+            },
+        )
+        .await
+        .unwrap();
+    let prepared = chat::prepare_chat(
+        &state,
+        conversation.id,
+        "continue",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        prepared.messages_for_llm[0]
+            .content
+            .contains("already been summarized")
+    );
+    assert!(
+        prepared
+            .messages_for_llm
+            .iter()
+            .all(|message| message.attachments.is_empty())
+    );
+    assert_eq!(
+        state
+            .store
+            .read_conversation_messages(conversation.id)
+            .await
+            .unwrap()[0]
+            .attachments
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn accepted_guidance_is_saved_even_if_the_run_is_cancelled_before_consuming_it() {
+    let client = Arc::new(GatedChatClient {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        calls: AtomicUsize::new(0),
+        received: Mutex::new(Vec::new()),
+    });
+    let (app, _, _, conversation) = test_app_with_client(client.clone(), false).await;
+    let run = started_run_id(
+        post_message_run(
+            &app,
+            conversation,
+            json!({"content":"start", "stream":false}),
+        )
+        .await,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), client.started.notified())
+        .await
+        .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/runs/{run}/steer"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"content":"keep this guidance"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/runs/{run}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(wait_run_terminal(&app, &run).await, "cancelled");
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/conversations/{conversation}/messages/page?limit=50"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["content"] == "keep this guidance")
+            .count(),
+        1
     );
 }
 

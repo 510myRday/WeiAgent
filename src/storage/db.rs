@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc as std_mpsc},
     thread,
     time::Duration,
 };
@@ -8,8 +8,8 @@ use std::{
 const DATABASE_QUEUE_CAPACITY: usize = 256;
 const DATABASE_READ_POOL_SIZE: usize = 4;
 
-use rusqlite::{Connection, params};
-use tokio::sync::Semaphore;
+use rusqlite::{Connection, OpenFlags, params};
+use tokio::sync::{Semaphore, mpsc};
 
 use super::sql_util::{column_exists, now_rfc3339};
 
@@ -35,17 +35,19 @@ enum DatabaseCommand {
 
 struct DatabaseInner {
     path: PathBuf,
-    sender: mpsc::SyncSender<DatabaseCommand>,
-    worker: Mutex<Option<thread::JoinHandle<()>>>,
+    sender: Option<mpsc::Sender<DatabaseCommand>>,
+    worker: tokio::sync::Mutex<Option<thread::JoinHandle<()>>>,
     read_connections: Arc<Mutex<Vec<Connection>>>,
     read_slots: Arc<Semaphore>,
 }
 
 impl Drop for DatabaseInner {
     fn drop(&mut self) {
-        let _ = self.sender.send(DatabaseCommand::Shutdown);
-        if let Ok(worker) = self.worker.get_mut()
-            && let Some(worker) = worker.take()
+        // Closing the channel lets the worker drain every accepted job, even
+        // when the bounded queue is full. No blocking send is needed here.
+        self.sender.take();
+        if let Some(worker) = self.worker.get_mut().take()
+            && worker.thread().id() != thread::current().id()
         {
             let _ = worker.join();
         }
@@ -64,8 +66,8 @@ impl Database {
             std::fs::create_dir_all(parent)?;
         }
 
-        let (sender, receiver) = mpsc::sync_channel::<DatabaseCommand>(DATABASE_QUEUE_CAPACITY);
-        let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
+        let (sender, mut receiver) = mpsc::channel::<DatabaseCommand>(DATABASE_QUEUE_CAPACITY);
+        let (ready_sender, ready_receiver) = std_mpsc::sync_channel(1);
         let worker_path = path.clone();
         let worker = thread::Builder::new()
             .name("weiagent-database".to_string())
@@ -81,7 +83,7 @@ impl Database {
                     }
                 };
 
-                while let Ok(command) = receiver.recv() {
+                while let Some(command) = receiver.blocking_recv() {
                     match command {
                         DatabaseCommand::Run(job) => job(&mut connection),
                         DatabaseCommand::Shutdown => break,
@@ -97,14 +99,15 @@ impl Database {
         Ok(Self {
             inner: Arc::new(DatabaseInner {
                 path,
-                sender,
-                worker: Mutex::new(Some(worker)),
+                sender: Some(sender),
+                worker: tokio::sync::Mutex::new(Some(worker)),
                 read_connections: Arc::new(Mutex::new(Vec::with_capacity(DATABASE_READ_POOL_SIZE))),
                 read_slots: Arc::new(Semaphore::new(DATABASE_READ_POOL_SIZE)),
             }),
         })
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.inner.path
     }
@@ -115,32 +118,33 @@ impl Database {
         F: FnOnce(&mut Connection) -> AppResult<T> + Send + 'static,
     {
         let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
-        let sender = self.inner.sender.clone();
-        tokio::task::spawn_blocking(move || {
-            sender.send(DatabaseCommand::Run(Box::new(move |connection| {
+        self.inner
+            .sender
+            .as_ref()
+            .expect("database sender exists until drop")
+            .send(DatabaseCommand::Run(Box::new(move |connection| {
                 let _ = result_sender.send(operation(connection));
             })))
-        })
-        .await
-        .map_err(|error| AppError::Database(error.to_string()))?
-        .map_err(|_| AppError::Database("database worker is not running".to_string()))?;
+            .await
+            .map_err(|_| AppError::Database("database worker is not running".to_string()))?;
         result_receiver.await.map_err(|_| {
             AppError::Database("database worker dropped a pending operation".to_string())
         })?
     }
 
     pub async fn shutdown(&self) -> AppResult<()> {
+        let mut worker = self.inner.worker.lock().await;
+        if worker.is_none() {
+            return Ok(());
+        }
         self.inner
             .sender
+            .as_ref()
+            .expect("database sender exists until drop")
             .send(DatabaseCommand::Shutdown)
+            .await
             .map_err(|_| AppError::Database("database worker is not running".to_string()))?;
-        let worker = self
-            .inner
-            .worker
-            .lock()
-            .map_err(|_| AppError::Database("database worker lock is poisoned".to_string()))?
-            .take();
-        if let Some(worker) = worker {
+        if let Some(worker) = worker.take() {
             tokio::task::spawn_blocking(move || worker.join())
                 .await
                 .map_err(|error| AppError::Database(error.to_string()))?
@@ -172,7 +176,14 @@ impl Database {
                 .unwrap_or_else(|| open_read_connection(&path));
             let result = match connection {
                 Ok(connection) => {
-                    let result = operation(&connection);
+                    // All SELECTs in one operation must observe the same WAL
+                    // snapshot, including composed reads on the read pool.
+                    let result = (|| {
+                        let transaction = connection.unchecked_transaction()?;
+                        let result = operation(&transaction)?;
+                        transaction.commit()?;
+                        Ok(result)
+                    })();
                     if let Ok(mut pool) = connections.lock() {
                         pool.push(connection);
                     }
@@ -484,7 +495,7 @@ pub(super) fn migrate_base_schema(conn: &mut Connection) -> AppResult<()> {
 }
 
 fn open_read_connection(db_path: &Path) -> AppResult<Connection> {
-    let connection = Connection::open(db_path)?;
+    let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(DATABASE_BUSY_TIMEOUT)?;
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.pragma_update(None, "query_only", true)?;
@@ -499,4 +510,98 @@ pub fn open_connection(db_path: &Path) -> AppResult<Connection> {
 #[cfg(test)]
 pub fn open_data_dir(data_dir: &Path) -> AppResult<Connection> {
     open_connection(&db_path(data_dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_operation_keeps_one_snapshot_across_concurrent_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::open(directory.path()).unwrap();
+        database.call(|conn| {
+            conn.execute_batch("CREATE TABLE snapshot_test(value INTEGER); INSERT INTO snapshot_test VALUES(1);")?;
+            Ok(())
+        }).await.unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std_mpsc::channel();
+        let reader = database.clone();
+        let read = tokio::spawn(async move {
+            reader
+                .read(move |conn| {
+                    let first: i64 =
+                        conn.query_row("SELECT COUNT(*) FROM snapshot_test", [], |row| row.get(0))?;
+                    started.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    let second: i64 =
+                        conn.query_row("SELECT COUNT(*) FROM snapshot_test", [], |row| row.get(0))?;
+                    Ok((first, second))
+                })
+                .await
+                .unwrap()
+        });
+        ready.await.unwrap();
+        database
+            .call(|conn| {
+                conn.execute("INSERT INTO snapshot_test VALUES(2)", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(read.await.unwrap(), (1, 1));
+        assert_eq!(
+            database
+                .read(|conn| Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM snapshot_test",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )?))
+                .await
+                .unwrap(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn full_queue_shutdown_yields_and_drains_accepted_jobs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::open(directory.path()).unwrap();
+        let sender = database.inner.sender.as_ref().unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std_mpsc::channel();
+        sender
+            .send(DatabaseCommand::Run(Box::new(move |_| {
+                started.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+            })))
+            .await
+            .unwrap_or_else(|_| panic!("database queue closed"));
+        ready.await.unwrap();
+        let completed = Arc::new(AtomicUsize::new(0));
+        for _ in 0..DATABASE_QUEUE_CAPACITY {
+            let completed = completed.clone();
+            sender
+                .send(DatabaseCommand::Run(Box::new(move |_| {
+                    completed.fetch_add(1, Ordering::Relaxed);
+                })))
+                .await
+                .unwrap_or_else(|_| panic!("database queue closed"));
+        }
+        let shutdown = database.shutdown();
+        tokio::pin!(shutdown);
+        let started = std::time::Instant::now();
+        tokio::select! {
+            result = &mut shutdown => panic!("shutdown finished before the queue drained: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
+        resume.send(()).unwrap();
+        shutdown.await.unwrap();
+        assert_eq!(completed.load(Ordering::Relaxed), DATABASE_QUEUE_CAPACITY);
+        database.shutdown().await.unwrap();
+        assert!(database.call(|_| Ok(())).await.is_err());
+    }
 }

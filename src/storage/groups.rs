@@ -282,28 +282,43 @@ impl Store {
         conversation_id: Uuid,
         agent_id: Uuid,
     ) -> AppResult<Uuid> {
-        let existing = self.database.read(move |conn| {
-            Ok(conn.query_row("SELECT child_conversation_id FROM group_direct_sessions WHERE conversation_id=?1 AND agent_id=?2",params![conversation_id.to_string(),agent_id.to_string()],|r|r.get::<_,String>(0)).optional()?)
-        }).await?;
-        if let Some(id) = existing {
-            return Uuid::parse_str(&id).map_err(|e| AppError::Database(e.to_string()));
-        }
-        let group = self
-            .group_for_conversation(conversation_id)
-            .await?
-            .ok_or(AppError::NotFound)?;
-        let child = self
-            .create_conversation(
-                agent_id,
-                CreateConversationRequest {
-                    title: Some(format!("[{}] @", group.name)),
-                },
-            )
-            .await?;
         self.database.call(move |conn| {
-            conn.execute("INSERT OR IGNORE INTO group_direct_sessions VALUES(?1,?2,?3)",params![conversation_id.to_string(),agent_id.to_string(),child.id.to_string()])?;
-            let id:String=conn.query_row("SELECT child_conversation_id FROM group_direct_sessions WHERE conversation_id=?1 AND agent_id=?2",params![conversation_id.to_string(),agent_id.to_string()],|r|r.get(0))?;
-            Uuid::parse_str(&id).map_err(|e|AppError::Database(e.to_string()))
+            // Lookup and creation share a transaction: concurrent requests
+            // must return one child without leaving unused conversations.
+            let tx = conn.transaction()?;
+            let existing: Option<String> = tx.query_row(
+                "SELECT child_conversation_id FROM group_direct_sessions WHERE conversation_id=?1 AND agent_id=?2",
+                params![conversation_id.to_string(), agent_id.to_string()],
+                |row| row.get(0),
+            ).optional()?;
+            if let Some(id) = existing {
+                return super::sql_util::parse_uuid(&id, "child_conversation_id");
+            }
+            let group_id: String = tx.query_row(
+                "SELECT group_id FROM group_conversations WHERE conversation_id=?1",
+                [conversation_id.to_string()],
+                |row| row.get(0),
+            ).optional()?.ok_or(AppError::NotFound)?;
+            let group = read_group(&tx, super::sql_util::parse_uuid(&group_id, "group_id")?)?;
+            super::agents::get_agent_conn(&tx, agent_id)?;
+            let now = Utc::now();
+            let child = Conversation {
+                id: Uuid::new_v4(),
+                agent_id,
+                title: format!("[{}] @", group.name),
+                message_count: 0,
+                is_pinned: false,
+                context_checkpoint: None,
+                created_at: now,
+                updated_at: now,
+            };
+            conversation_db::create_conversation_conn(&tx, &child)?;
+            tx.execute(
+                "INSERT INTO group_direct_sessions(conversation_id,agent_id,child_conversation_id) VALUES(?1,?2,?3)",
+                params![conversation_id.to_string(), agent_id.to_string(), child.id.to_string()],
+            )?;
+            tx.commit()?;
+            Ok(child.id)
         }).await
     }
 
@@ -340,5 +355,67 @@ impl Store {
                 Ok(())
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_direct_session_creation_leaves_one_child() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path()).await.unwrap();
+        let provider = store
+            .create_model_provider(crate::test_support::provider_request("test", "test-model"))
+            .await
+            .unwrap();
+        let agent = store
+            .create_agent(crate::domain::CreateAgentRequest {
+                name: "Member".into(),
+                description: "Handles group tasks".into(),
+                model_provider_id: provider.id,
+                model_id: "test-model".into(),
+                avatar_icon: Some("sparkles".into()),
+                avatar_color: Some("#3b82f6".into()),
+            })
+            .await
+            .unwrap();
+        let group = store
+            .save_group(
+                None,
+                SaveGroupRequest {
+                    name: "Team".into(),
+                    member_ids: vec![agent.id],
+                },
+            )
+            .await
+            .unwrap();
+        let conversation = store
+            .create_group_conversation(group.id, CreateConversationRequest { title: None })
+            .await
+            .unwrap();
+        let results = futures_util::future::join_all(
+            (0..16).map(|_| store.direct_group_session(conversation.id, agent.id)),
+        )
+        .await;
+        let child = results[0].as_ref().unwrap();
+        assert!(
+            results
+                .iter()
+                .all(|result| result.as_ref().unwrap() == child)
+        );
+        let children = store.list_conversations(agent.id).await.unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].id, *child);
+        store
+            .database
+            .read(|conn| {
+                let mut statement = conn.prepare("PRAGMA foreign_key_check")?;
+                assert!(statement.query([])?.next()?.is_none());
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 }

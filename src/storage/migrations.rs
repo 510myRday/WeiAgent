@@ -12,7 +12,7 @@ const QUERY_INDEXES_SCHEMA_VERSION: i64 = 12;
 const TASK_PLANNING_DEFAULT_SCHEMA_VERSION: i64 = 11;
 const LLM_STREAM_LOG_CLEANUP_SCHEMA_VERSION: i64 = 26;
 #[cfg(test)]
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 30;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 31;
 
 pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     super::db::migrate_base_schema(conn)?;
@@ -36,6 +36,46 @@ pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     super::scheduling::migrate(conn)?;
     super::groups::migrate(conn)?;
     super::channels::migrate(conn)?;
+    ensure_storage_indexes(conn)?;
+    Ok(())
+}
+
+fn ensure_storage_indexes(conn: &mut Connection) -> AppResult<()> {
+    let applied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = 31)",
+        [],
+        |row| row.get(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_conversation_messages_user_seq
+             ON conversation_messages(conversation_id, seq) WHERE role = 'user';
+         CREATE INDEX IF NOT EXISTS idx_conversation_messages_snapshot_seq
+             ON conversation_messages(conversation_id, seq DESC)
+             WHERE usage_json IS NOT NULL OR system_event_json IS NOT NULL;
+         DROP INDEX IF EXISTS idx_conversation_messages_usage_seq;
+         DROP INDEX IF EXISTS idx_llm_requests_created_at_ms;
+         CREATE INDEX idx_llm_requests_created_at_ms ON llm_requests(created_at_ms DESC, id DESC);
+         CREATE INDEX IF NOT EXISTS idx_conversations_agent_list
+             ON conversations(agent_id, is_pinned DESC, updated_at DESC, created_at, id);
+         CREATE INDEX IF NOT EXISTS idx_group_dispatch_child
+             ON group_dispatches(child_conversation_id);
+         CREATE INDEX IF NOT EXISTS idx_group_direct_child
+             ON group_direct_sessions(child_conversation_id);
+         CREATE INDEX IF NOT EXISTS idx_channel_subscriptions_conversation
+             ON channel_subscriptions(conversation_id);
+         CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_agent
+             ON scheduled_tasks(agent_id);
+         CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_source
+             ON scheduled_tasks(source_conversation_id);
+         CREATE INDEX IF NOT EXISTS idx_scheduled_executions_conversation
+             ON scheduled_task_executions(conversation_id);",
+    )?;
+    ensure_schema_marker(&tx, 31, "storage_query_indexes_v31")?;
+    tx.commit()?;
     Ok(())
 }
 

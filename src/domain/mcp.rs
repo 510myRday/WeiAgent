@@ -332,15 +332,15 @@ impl McpTransport {
                         *value = mask_secret(value);
                     }
                 }
-                if let Some(identity) = identity_header.as_mut() {
-                    if !identity.value.is_empty() {
-                        identity.value = mask_secret(&identity.value);
-                    }
+                if let Some(identity) = identity_header.as_mut()
+                    && !identity.value.is_empty()
+                {
+                    identity.value = mask_secret(&identity.value);
                 }
-                if let Some(oauth) = oauth.as_mut() {
-                    if let Some(secret) = oauth.client_secret.as_mut() {
-                        *secret = mask_secret(secret);
-                    }
+                if let Some(oauth) = oauth.as_mut()
+                    && let Some(secret) = oauth.client_secret.as_mut()
+                {
+                    *secret = mask_secret(secret);
                 }
             }
         }
@@ -352,10 +352,10 @@ impl McpTransport {
         match (&mut merged, previous) {
             (Self::Stdio { env: current, .. }, Self::Stdio { env: old, .. }) => {
                 for (key, value) in current.iter_mut() {
-                    if value == "__preserve__" {
-                        if let Some(previous_value) = old.get(key) {
-                            *value = previous_value.clone();
-                        }
+                    if value == "__preserve__"
+                        && let Some(previous_value) = old.get(key)
+                    {
+                        *value = previous_value.clone();
                     }
                 }
             }
@@ -395,10 +395,10 @@ impl McpTransport {
                     *current_token = old_token.clone();
                 }
                 for (key, value) in current.iter_mut() {
-                    if value == "__preserve__" {
-                        if let Some(previous_value) = old.get(key) {
-                            *value = previous_value.clone();
-                        }
+                    if value == "__preserve__"
+                        && let Some(previous_value) = old.get(key)
+                    {
+                        *value = previous_value.clone();
                     }
                 }
                 if let Some(identity) = current_identity

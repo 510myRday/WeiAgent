@@ -625,22 +625,22 @@ impl WebSearchToolConfig {
                     } else {
                         previous_keys.get(index)
                     };
-                    if let Some(previous) = previous {
-                        if !previous.trim().is_empty() {
-                            next_keys.push(previous.clone());
-                            next_labels.push(if has_aligned_labels {
-                                incoming_labels[index].trim().to_string()
-                            } else {
-                                let previous_index = previous_keys
-                                    .iter()
-                                    .position(|candidate| candidate == previous)
-                                    .unwrap_or(index);
-                                previous_labels
-                                    .get(previous_index)
-                                    .map(|label| label.trim().to_string())
-                                    .unwrap_or_default()
-                            });
-                        }
+                    if let Some(previous) = previous
+                        && !previous.trim().is_empty()
+                    {
+                        next_keys.push(previous.clone());
+                        next_labels.push(if has_aligned_labels {
+                            incoming_labels[index].trim().to_string()
+                        } else {
+                            let previous_index = previous_keys
+                                .iter()
+                                .position(|candidate| candidate == previous)
+                                .unwrap_or(index);
+                            previous_labels
+                                .get(previous_index)
+                                .map(|label| label.trim().to_string())
+                                .unwrap_or_default()
+                        });
                     }
                     continue;
                 }

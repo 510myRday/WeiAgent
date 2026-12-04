@@ -7,6 +7,18 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
+/// Fields needed for delivery without decoding attachments or model payloads.
+struct ChannelReply {
+    seq: i64,
+    id: String,
+    agent_id: String,
+    role: String,
+    status: String,
+    content: String,
+    tools_json: Option<String>,
+    event_json: Option<String>,
+}
+
 pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS channels (
         id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL);
@@ -158,29 +170,64 @@ impl Store {
     }
     /// Capture all finalized public replies, including later coordinator runs and webpage turns.
     pub async fn capture_channel_replies(&self, id: Uuid) -> AppResult<()> {
-        self.database.call(move |conn| {
-            let tx=conn.transaction()?;let channel=read(&tx,id)?;
-            if channel.context_token.is_empty() {return Ok(())}
-            let subscriptions:Vec<(String,i64)>={let mut stmt=tx.prepare("SELECT conversation_id,cursor FROM channel_subscriptions WHERE channel_id=?1")?;
-                stmt.query_map([id.to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?};
-            for (conversation,cursor) in subscriptions {
-                let title:String=tx.query_row("SELECT title FROM conversations WHERE id=?1",[&conversation],|r|r.get(0))?;
-                let messages:Vec<(i64,String,String,String,String,String,Option<String>,Option<String>)>={
-                    let mut stmt=tx.prepare("SELECT m.seq,m.id,m.agent_id,m.role,m.status,m.content,m.tool_calls_json,m.system_event_json FROM conversation_messages m WHERE m.conversation_id=?1 AND m.seq>?2 ORDER BY m.seq LIMIT 100")?;
-                    stmt.query_map(params![conversation,cursor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?.collect::<Result<_,_>>()?};
-                for (seq,message,agent,role,status,content,tools,event) in messages {
-                    if status=="streaming" {break;}
-                    let has_tools=tools.as_deref().is_some_and(|v|v!="[]" && v!="null");
-                    if role=="assistant" && status=="done" && !content.trim().is_empty() && !has_tools && event.is_none() {
-                        let name:String=tx.query_row("SELECT name FROM agents WHERE id=?1",[agent],|r|r.get(0)).optional()?.unwrap_or_else(||"智能体".into());
-                        queue_text(&tx,id,&format!("reply:{message}"),&format!("【{title} · {name}】\n{content}"),&channel.context_token)?;
-                    }
-                    tx.execute("UPDATE channel_subscriptions SET cursor=?3 WHERE channel_id=?1 AND conversation_id=?2",params![id.to_string(),conversation,seq])?;
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let channel = read(&tx, id)?;
+                if channel.context_token.is_empty() {
+                    return Ok(());
                 }
-            }
-            tx.commit()?;Ok(())
-        }).await
+                let subscriptions: Vec<(String, i64)> = {
+                    let mut statement = tx.prepare(
+                        "SELECT conversation_id,cursor FROM channel_subscriptions WHERE channel_id=?1",
+                    )?;
+                    statement.query_map([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<_, _>>()?
+                };
+                for (conversation, cursor) in subscriptions {
+                    let title: String = tx.query_row(
+                        "SELECT title FROM conversations WHERE id=?1",
+                        [&conversation], |row| row.get(0),
+                    )?;
+                    let messages: Vec<ChannelReply> = {
+                        let mut statement = tx.prepare(
+                            "SELECT seq,id,agent_id,role,status,content,tool_calls_json,system_event_json
+                             FROM conversation_messages
+                             WHERE conversation_id=?1 AND seq>?2 ORDER BY seq LIMIT 100",
+                        )?;
+                        statement.query_map(params![conversation, cursor], |row| Ok(ChannelReply {
+                            seq: row.get(0)?, id: row.get(1)?, agent_id: row.get(2)?,
+                            role: row.get(3)?, status: row.get(4)?, content: row.get(5)?,
+                            tools_json: row.get(6)?, event_json: row.get(7)?,
+                        }))?.collect::<Result<_, _>>()?
+                    };
+                    for message in messages {
+                        if message.status == "streaming" {
+                            break;
+                        }
+                        let has_tools = message.tools_json.as_deref()
+                            .is_some_and(|value| value != "[]" && value != "null");
+                        if message.role == "assistant" && message.status == "done"
+                            && !message.content.trim().is_empty() && !has_tools && message.event_json.is_none()
+                        {
+                            let name: String = tx.query_row(
+                                "SELECT name FROM agents WHERE id=?1", [&message.agent_id], |row| row.get(0),
+                            ).optional()?.unwrap_or_else(|| "智能体".into());
+                            queue_text(&tx, id, &format!("reply:{}", message.id),
+                                &format!("【{title} · {name}】\n{}", message.content), &channel.context_token)?;
+                        }
+                        tx.execute(
+                            "UPDATE channel_subscriptions SET cursor=?3 WHERE channel_id=?1 AND conversation_id=?2",
+                            params![id.to_string(), conversation, message.seq],
+                        )?;
+                    }
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
+
     pub async fn next_channel_delivery(&self, id: Uuid) -> AppResult<Option<ChannelDelivery>> {
         self.database.read(move |conn| Ok(conn.query_row("SELECT id,text,context_token FROM channel_outbox WHERE channel_id=?1 AND status='pending' AND retry_at<=unixepoch() AND rowid=(SELECT MIN(rowid) FROM channel_outbox WHERE channel_id=?1 AND status='pending') ORDER BY rowid LIMIT 1",[id.to_string()],|r|Ok(ChannelDelivery{id:r.get(0)?,text:r.get(1)?,context_token:r.get(2)?})).optional()?)).await
     }
@@ -329,19 +376,6 @@ fn text_chunks(text: &str) -> Vec<&str> {
     chunks
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn splits_long_chinese_and_emoji_without_truncation() {
-        let text = "长消息🦞👨‍👩‍👧‍👦".repeat(1000);
-        let chunks = text_chunks(&text);
-        assert!(chunks.len() > 1);
-        assert!(chunks.iter().all(|chunk| chunk.len() <= 3000));
-        assert_eq!(chunks.join(""), text);
-    }
-}
-
 impl Store {
     pub async fn channel_subscription_ids(&self, id: Uuid) -> AppResult<Vec<Uuid>> {
         self.database
@@ -376,5 +410,18 @@ impl Store {
                 AND NOT EXISTS(SELECT 1 FROM channel_inbox i WHERE i.channel_id=?1 AND i.status IN ('pending','processing','running') AND json_extract(i.payload,'$.conversation_id')=s.conversation_id)", params![id.to_string(),channel.conversation_id.to_string(),active])?;
             Ok(())
         }).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn splits_long_chinese_and_emoji_without_truncation() {
+        let text = "长消息🦞👨‍👩‍👧‍👦".repeat(1000);
+        let chunks = text_chunks(&text);
+        assert!(chunks.len() > 1);
+        assert!(chunks.iter().all(|chunk| chunk.len() <= 3000));
+        assert_eq!(chunks.join(""), text);
     }
 }

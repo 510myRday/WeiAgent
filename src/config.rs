@@ -70,6 +70,7 @@ pub async fn acquire_service_instance(
     let token_path = api_token_path(data_dir);
     let lock_file = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&lock_path)?;

@@ -469,7 +469,7 @@ pub(super) fn write_agents_tx(tx: &Transaction<'_>, agents: &[Agent]) -> AppResu
         )?;
     }
     for agent in agents {
-        upsert_agent_tx(&tx, agent)?;
+        upsert_agent_tx(tx, agent)?;
     }
     Ok(())
 }

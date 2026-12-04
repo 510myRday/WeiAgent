@@ -308,7 +308,7 @@ pub(crate) fn is_retryable_status(status: reqwest::StatusCode) -> bool {
 /// With several keys configured, explicit key rejections are worth retrying
 /// on another key. Transient statuses are included for key failover too.
 pub(crate) fn is_rotatable_status(status: reqwest::StatusCode) -> bool {
-    is_retryable_status(status) || matches!(status.as_u16(), 401 | 402 | 403)
+    is_retryable_status(status) || matches!(status.as_u16(), 401..=403)
 }
 
 pub(crate) fn parse_retry_after(value: &reqwest::header::HeaderValue) -> Option<Duration> {

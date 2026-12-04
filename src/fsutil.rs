@@ -66,7 +66,11 @@ pub async fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> AppResult<(
     };
 
     let write_result = async {
-        let mut temp_file = fs::File::create(&temp_path).await?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut temp_file = options.open(&temp_path).await?;
         temp_file.write_all(content).await?;
         temp_file.flush().await?;
         temp_file.sync_all().await?;
@@ -210,6 +214,21 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).await.unwrap(), "{\"a\":1}");
         write_atomic(&path, b"{\"a\":2}").await.unwrap();
         assert_eq!(fs::read_to_string(&path).await.unwrap(), "{\"a\":2}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn atomic_files_are_private_on_creation_and_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("credentials.json");
+        for content in ["first", "second"] {
+            write_atomic(&path, content).await.unwrap();
+            assert_eq!(
+                fs::metadata(&path).await.unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 
     #[test]

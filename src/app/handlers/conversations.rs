@@ -417,35 +417,57 @@ pub async fn steer_run(
     } else {
         run_id
     };
-    if !request.attachments.is_empty() {
-        let run = state.run_manager.get(target_run_id)?;
-        let conversation = state.store.get_conversation(run.conversation_id).await?;
-        let agent = state.store.get_agent(conversation.agent_id).await?;
+    let run = state.run_manager.get(target_run_id)?;
+    let conversation = state.store.get_conversation(run.conversation_id).await?;
+    let agent = state.store.get_agent(conversation.agent_id).await?;
+    let mut llm_attachments = request.attachments.clone();
+    if !llm_attachments.is_empty() {
         let provider = state
             .store
             .get_model_provider(agent.model_provider_id)
             .await?;
-        let supports_multimodal = provider
+        if !provider
             .model_configs
             .iter()
-            .any(|config| config.model_id == agent.model_id && config.multimodal);
-        if !supports_multimodal {
+            .any(|config| config.model_id == agent.model_id && config.multimodal)
+        {
             return Err(AppError::BadRequest(
                 "the selected model is not configured for multimodal image input".to_string(),
             ));
         }
-        // Decode once before accepting the guidance so a corrupt payload cannot
-        // abort the run that is already in progress when it is applied.
-        let mut probe = request.attachments.clone();
-        normalize_attachments_for_llm(&mut probe).await?;
+        normalize_attachments_for_llm(&mut llm_attachments).await?;
     }
-    state.run_manager.steer(
-        target_run_id,
-        SteerMessage {
-            content: content.to_string(),
-            attachments: request.attachments.clone(),
-        },
-    )?;
+    let message = ChatMessage {
+        id: Uuid::new_v4(),
+        agent_id: agent.id,
+        conversation_id: run.conversation_id,
+        role: ChatRole::User,
+        content: content.to_string(),
+        reasoning_content: None,
+        openai_response_items: Vec::new(),
+        status: ChatMessageStatus::Done,
+        created_at: Utc::now(),
+        tool_calls: None,
+        tool_call_id: None,
+        attachments: request.attachments.clone(),
+        usage: None,
+        shortcut_actions: Vec::new(),
+        system_event: None,
+    };
+    state
+        .run_manager
+        .steer(
+            target_run_id,
+            SteerMessage {
+                message: message.clone(),
+                llm_attachments,
+            },
+            state.store.append_conversation_messages(
+                message.conversation_id,
+                std::slice::from_ref(&message),
+            ),
+        )
+        .await?;
     if let Some(task) = direct {
         let agent = state.store.get_agent(task.agent_id).await?;
         let mut message = crate::app::groups::message(

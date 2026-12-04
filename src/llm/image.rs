@@ -107,6 +107,10 @@ impl From<&ImageModelConfig> for ImageRequestOptions {
 }
 
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait generates must_use on boxed futures"
+)]
 pub trait ImageClient: Send + Sync {
     async fn generate(&self, request: ImageGenerationRequest) -> AppResult<GeneratedImages>;
 

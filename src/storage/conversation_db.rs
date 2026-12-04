@@ -83,29 +83,6 @@ pub(super) fn title_from_first_user_message(messages: &[ChatMessage]) -> Option<
         .and_then(|message| title_from_content(&message.content))
 }
 
-pub(super) fn conversation_usage(messages: &[ChatMessage]) -> ConversationUsage {
-    for message in messages.iter().rev() {
-        if let Some(usage) = message.usage.as_ref() {
-            return latest_usage_snapshot(usage);
-        }
-        if let Some(usage) = compaction_usage_snapshot(message) {
-            return usage;
-        }
-    }
-    ConversationUsage::default()
-}
-
-/// A compaction marker is the newest snapshot of the context window when no
-/// model call has happened since. Without this, the composer's context ring
-/// keeps showing the pre-compaction token count until the next model turn.
-fn compaction_usage_snapshot(message: &ChatMessage) -> Option<ConversationUsage> {
-    let ChatSystemEvent::ContextCompacted(event) = message.system_event.as_ref()?;
-    Some(ConversationUsage {
-        total_tokens: event.after_tokens,
-        ..ConversationUsage::default()
-    })
-}
-
 /// Latest model call is a snapshot of current context-window occupancy.
 /// Summing every historical turn overcounts (turn1 50 + turn2 50 is still
 /// ~50 tokens of context, not 100).
@@ -760,10 +737,10 @@ pub(super) fn delete_agent_conversations_conn(
     tx: &Transaction<'_>,
     agent_id: Uuid,
 ) -> AppResult<Vec<(Uuid, Vec<ChatMessage>)>> {
-    let conversations = list_conversations_conn(&tx, agent_id)?;
+    let conversations = list_conversations_conn(tx, agent_id)?;
     let mut removed = Vec::with_capacity(conversations.len());
     for conversation in &conversations {
-        removed.push((conversation.id, load_messages(&tx, conversation.id)?));
+        removed.push((conversation.id, load_messages(tx, conversation.id)?));
     }
     tx.execute(
         "DELETE FROM conversation_messages WHERE conversation_id IN (
@@ -786,6 +763,62 @@ pub(super) fn read_messages_conn(
     load_messages(conn, conversation_id)
 }
 
+/// Read just the active context and its checkpoint in the same snapshot.
+/// A metadata-only boundary stands in for the covered messages; the app
+/// replaces it with the checkpoint summary before preparing model input.
+pub(super) fn read_context_conn(
+    conn: &Connection,
+    conversation_id: Uuid,
+) -> AppResult<(Vec<ChatMessage>, Option<ContextCheckpoint>)> {
+    let conversation = load_conversation(conn, conversation_id)?;
+    let checkpoint = conversation.context_checkpoint;
+    if let Some(checkpoint) = checkpoint
+        .as_ref()
+        .filter(|checkpoint| !checkpoint.summary.trim().is_empty())
+    {
+        let boundary: Option<i64> = conn
+            .query_row(
+                "SELECT seq FROM conversation_messages WHERE conversation_id = ?1 AND id = ?2",
+                params![
+                    conversation_id.to_string(),
+                    checkpoint.covers_until_message_id.to_string()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(boundary) = boundary {
+            let mut messages = vec![ChatMessage {
+                id: checkpoint.covers_until_message_id,
+                agent_id: conversation.agent_id,
+                conversation_id,
+                role: ChatRole::User,
+                content: String::new(),
+                reasoning_content: None,
+                openai_response_items: Vec::new(),
+                status: ChatMessageStatus::Done,
+                created_at: checkpoint.created_at,
+                tool_calls: None,
+                tool_call_id: None,
+                attachments: Vec::new(),
+                usage: None,
+                shortcut_actions: Vec::new(),
+                system_event: None,
+            }];
+            let mut statement = conn.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM conversation_messages WHERE conversation_id = ?1 AND seq > ?2 ORDER BY seq"
+            ))?;
+            for row in statement.query_map(
+                params![conversation_id.to_string(), boundary],
+                map_message_row,
+            )? {
+                messages.push(row_to_message(row?)?);
+            }
+            return Ok((messages, Some(checkpoint.clone())));
+        }
+    }
+    Ok((load_messages(conn, conversation_id)?, checkpoint))
+}
+
 pub(super) fn read_message_page_conn(
     conn: &Connection,
     conversation_id: Uuid,
@@ -793,25 +826,79 @@ pub(super) fn read_message_page_conn(
     limit: usize,
 ) -> AppResult<ConversationMessagePage> {
     load_conversation(conn, conversation_id)?;
-    let messages = load_messages(conn, conversation_id)?;
-    let end = match before {
-        Some(cursor) => messages
-            .iter()
-            .position(|message| message.id == cursor)
-            .ok_or_else(|| AppError::BadRequest("message cursor was not found".to_string()))?,
-        None => messages.len(),
+    let conversation_key = conversation_id.to_string();
+    let end_seq = match before {
+        Some(cursor) => conn
+            .query_row(
+                "SELECT seq FROM conversation_messages WHERE conversation_id = ?1 AND id = ?2",
+                params![conversation_key, cursor.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::BadRequest("message cursor was not found".to_string()))?
+            .saturating_sub(1),
+        None => i64::MAX,
     };
-    let mut start = end.saturating_sub(limit);
-    while start > 0 && messages[start].role != ChatRole::User {
-        start -= 1;
+    let offset = i64::try_from(limit.max(1) - 1).unwrap_or(i64::MAX);
+    let boundary: Option<i64> = conn
+        .query_row(
+            "SELECT seq FROM conversation_messages
+             WHERE conversation_id = ?1 AND seq <= ?2
+             ORDER BY seq DESC LIMIT 1 OFFSET ?3",
+            params![conversation_key, end_seq, offset],
+            |row| row.get(0),
+        )
+        .optional()?;
+    // Extend the page back to the start of its first user turn. If fewer
+    // than `limit` messages remain, include the entire remaining history.
+    let start: Option<i64> = if let Some(boundary) = boundary {
+        conn.query_row(
+            "SELECT seq FROM conversation_messages
+             WHERE conversation_id = ?1 AND role = 'user' AND seq <= ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![conversation_key, boundary],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let start: Option<i64> = match start {
+        Some(start) => Some(start),
+        None => conn.query_row(
+            "SELECT MIN(seq) FROM conversation_messages WHERE conversation_id = ?1 AND seq <= ?2",
+            params![conversation_key, end_seq],
+            |row| row.get(0),
+        )?,
+    };
+    let mut messages = Vec::new();
+    let mut has_more = false;
+    if let Some(start) = start {
+        let mut statement = conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM conversation_messages
+             WHERE conversation_id = ?1 AND seq >= ?2 AND seq <= ?3 ORDER BY seq"
+        ))?;
+        for row in
+            statement.query_map(params![conversation_key, start, end_seq], map_message_row)?
+        {
+            messages.push(row_to_message(row?)?);
+        }
+        has_more = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE conversation_id = ?1 AND seq < ?2)",
+            params![conversation_key, start],
+            |row| row.get(0),
+        )?;
     }
-    let has_more = start > 0;
-    let usage = conversation_usage(&messages);
+    let next_cursor = if has_more {
+        messages.first().map(|message| message.id)
+    } else {
+        None
+    };
     Ok(ConversationMessagePage {
-        messages: messages[start..end].to_vec(),
-        next_cursor: has_more.then(|| messages[start].id),
+        messages,
+        next_cursor,
         has_more,
-        usage,
+        usage: read_usage_conn(conn, conversation_id)?,
     })
 }
 
@@ -948,12 +1035,12 @@ pub(super) fn truncate_from_message_conn(
         });
 
     let remaining = &existing[..index];
-    for removed in &existing[index..] {
-        tx.execute(
-            "DELETE FROM conversation_messages WHERE id = ?1",
-            [removed.id.to_string()],
-        )?;
-    }
+    tx.execute(
+        "DELETE FROM conversation_messages WHERE conversation_id = ?1 AND seq >= (
+            SELECT seq FROM conversation_messages WHERE id = ?2 AND conversation_id = ?1
+         )",
+        params![conversation_id.to_string(), message_id.to_string()],
+    )?;
     if !checkpoint_survives {
         clear_checkpoint(&tx, conversation_id)?;
     }
@@ -981,18 +1068,11 @@ pub(super) fn fail_streaming_messages_conn(
 ) -> AppResult<()> {
     let tx = conn.transaction()?;
     let conversation = load_conversation(&tx, conversation_id)?;
-    let messages = load_messages(&tx, conversation_id)?;
-    let mut changed = false;
-    for message in &messages {
-        if message.status == ChatMessageStatus::Streaming {
-            tx.execute(
-                "UPDATE conversation_messages SET status = 'failed' WHERE id = ?1",
-                [message.id.to_string()],
-            )?;
-            changed = true;
-        }
-    }
-    changed |= append_interrupted_tool_outputs(&tx, conversation_id, &messages)?;
+    let mut changed = tx.execute(
+        "UPDATE conversation_messages SET status = 'failed' WHERE conversation_id = ?1 AND status = 'streaming'",
+        [conversation_id.to_string()],
+    )? > 0;
+    changed |= append_interrupted_tool_outputs(&tx, conversation_id)?;
     if changed {
         refresh_conversation_after_write(&tx, &conversation)?;
     }
@@ -1006,46 +1086,49 @@ pub(super) fn repair_incomplete_tool_calls_conn(
 ) -> AppResult<()> {
     let tx = conn.transaction()?;
     let conversation = load_conversation(&tx, conversation_id)?;
-    let messages = load_messages(&tx, conversation_id)?;
-    if append_interrupted_tool_outputs(&tx, conversation_id, &messages)? {
+    if append_interrupted_tool_outputs(&tx, conversation_id)? {
         refresh_conversation_after_write(&tx, &conversation)?;
     }
     tx.commit()?;
     Ok(())
 }
 
-fn append_interrupted_tool_outputs(
-    tx: &Transaction<'_>,
-    conversation_id: Uuid,
-    messages: &[ChatMessage],
-) -> AppResult<bool> {
-    let completed_call_ids = messages
-        .iter()
-        .filter(|message| message.role == ChatRole::Tool)
-        .filter_map(|message| message.tool_call_id.as_deref())
-        .collect::<std::collections::HashSet<_>>();
+fn append_interrupted_tool_outputs(tx: &Transaction<'_>, conversation_id: Uuid) -> AppResult<bool> {
+    // Repair only needs protocol metadata. Loading full messages here would
+    // undo checkpoint-tail reads and reparse every historical image payload.
+    let completed_call_ids = {
+        let mut statement = tx.prepare(
+            "SELECT tool_call_id FROM conversation_messages
+             WHERE conversation_id = ?1 AND role = 'tool' AND tool_call_id IS NOT NULL",
+        )?;
+        statement
+            .query_map([conversation_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<std::collections::HashSet<_>, _>>()?
+    };
     let mut repaired_call_ids = std::collections::HashSet::new();
-    let incomplete_calls = messages
-        .iter()
-        .filter(|message| message.role == ChatRole::Assistant)
-        .flat_map(|message| {
-            message
-                .tool_calls
-                .as_ref()
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|call| {
-                    call.get("id")
-                        .and_then(serde_json::Value::as_str)
-                        .map(|id| (message.agent_id, id))
-                })
-        })
-        .filter(|(_, call_id)| {
-            !completed_call_ids.contains(call_id)
-                && repaired_call_ids.insert((*call_id).to_string())
-        })
-        .collect::<Vec<_>>();
+    let incomplete_calls = {
+        let mut statement = tx.prepare(
+            "SELECT agent_id, tool_calls_json FROM conversation_messages
+             WHERE conversation_id = ?1 AND role = 'assistant' AND tool_calls_json IS NOT NULL ORDER BY seq",
+        )?;
+        let mut rows = statement.query([conversation_id.to_string()])?;
+        let mut incomplete = Vec::new();
+        while let Some(row) = rows.next()? {
+            let agent: String = row.get(0)?;
+            let agent = parse_uuid(&agent, "agent_id")?;
+            let json: String = row.get(1)?;
+            let calls: serde_json::Value = serde_json::from_str(&json)?;
+            for call in calls.as_array().into_iter().flatten() {
+                if let Some(id) = call.get("id").and_then(serde_json::Value::as_str)
+                    && !completed_call_ids.contains(id)
+                    && repaired_call_ids.insert(id.to_string())
+                {
+                    incomplete.push((agent, id.to_string()));
+                }
+            }
+        }
+        incomplete
+    };
     let changed = !incomplete_calls.is_empty();
 
     for (agent_id, call_id) in incomplete_calls {
@@ -1094,8 +1177,123 @@ pub(super) fn write_checkpoint_conn(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_generated_conversation_title, migrate_conversations};
+    use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn context_reads_only_the_checkpoint_tail_and_falls_back_for_stale_boundaries() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let (conversation, messages) = message_fixture(&conn);
+        let mut checkpoint = ContextCheckpoint {
+            summary: "covered history".into(),
+            covers_until_message_id: messages[5].id,
+            created_at: Utc::now(),
+            generation: 1,
+            source_tokens_estimate: 100,
+        };
+        write_checkpoint_conn(&mut conn, conversation, &checkpoint).unwrap();
+        conn.execute(
+            "UPDATE conversation_messages SET attachments_json='invalid' WHERE id=?1",
+            [messages[0].id.to_string()],
+        )
+        .unwrap();
+        repair_incomplete_tool_calls_conn(&mut conn, conversation).unwrap();
+        let (context, saved) = read_context_conn(&conn, conversation).unwrap();
+        assert_eq!(saved.unwrap().covers_until_message_id, messages[5].id);
+        assert_eq!(context.len(), 7);
+        assert_eq!(context[0].id, messages[5].id);
+        assert!(context[0].attachments.is_empty());
+        assert_eq!(context[1].id, messages[6].id);
+        conn.execute(
+            "UPDATE conversation_messages SET attachments_json='[]' WHERE id=?1",
+            [messages[0].id.to_string()],
+        )
+        .unwrap();
+        checkpoint.covers_until_message_id = Uuid::new_v4();
+        write_checkpoint_conn(&mut conn, conversation, &checkpoint).unwrap();
+        let (context, _) = read_context_conn(&conn, conversation).unwrap();
+        assert_eq!(context.len(), 12);
+        assert_eq!(context[0].id, messages[0].id);
+    }
+
+    fn message_fixture(conn: &Connection) -> (Uuid, Vec<ChatMessage>) {
+        conn.execute_batch(CONVERSATIONS_SCHEMA_SQL).unwrap();
+        let conversation_id = Uuid::new_v4();
+        let agent_id = Uuid::new_v4();
+        let now = Utc::now();
+        insert_conversation(
+            conn,
+            &Conversation {
+                id: conversation_id,
+                agent_id,
+                title: "Page test".into(),
+                message_count: 0,
+                is_pinned: false,
+                context_checkpoint: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        let messages = (0..12)
+            .map(|index| {
+                let message: ChatMessage = serde_json::from_value(serde_json::json!({
+                    "id": Uuid::new_v4(), "agent_id": agent_id, "conversation_id": conversation_id,
+                    "role": if index % 2 == 0 { "user" } else { "assistant" },
+                    "content": index.to_string(), "created_at": now,
+                }))
+                .unwrap();
+                insert_message(conn, &conversation_id, &message).unwrap();
+                message
+            })
+            .collect();
+        (conversation_id, messages)
+    }
+
+    #[test]
+    fn pagination_handles_empty_pages_and_rejects_foreign_cursors() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (conversation, messages) = message_fixture(&conn);
+        let page = read_message_page_conn(&conn, conversation, Some(messages[0].id), 5).unwrap();
+        assert!(page.messages.is_empty());
+        assert!(!page.has_more);
+        assert!(page.next_cursor.is_none());
+        let all = read_message_page_conn(&conn, conversation, None, usize::MAX).unwrap();
+        assert_eq!(all.messages.len(), messages.len());
+        let zero = read_message_page_conn(&conn, conversation, None, 0).unwrap();
+        assert_eq!(zero.messages.len(), 2);
+        let (other, _) = message_fixture(&conn);
+        assert!(matches!(
+            read_message_page_conn(&conn, other, Some(messages[0].id), 5),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn pagination_does_not_decode_messages_outside_the_requested_page() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (conversation, messages) = message_fixture(&conn);
+        // An old row with invalid attachment metadata must not be read to
+        // serve the newest page. This detects accidental full-history reads.
+        conn.execute(
+            "UPDATE conversation_messages SET attachments_json = 'invalid' WHERE id = ?1",
+            [messages[0].id.to_string()],
+        )
+        .unwrap();
+        let page = read_message_page_conn(&conn, conversation, None, 3).unwrap();
+        assert_eq!(
+            page.messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            messages[8..]
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>()
+        );
+        assert!(page.has_more);
+        assert_eq!(page.next_cursor, Some(messages[8].id));
+    }
 
     #[test]
     fn localized_generated_titles_are_placeholders() {

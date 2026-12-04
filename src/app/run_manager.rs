@@ -39,21 +39,48 @@ struct RunRecord {
     state: Mutex<RunState>,
     events: broadcast::Sender<SequencedRunEvent>,
     cancel: watch::Sender<bool>,
-    steer: mpsc::Sender<SteerMessage>,
+    steer: Arc<AsyncMutex<mpsc::Sender<SteerMessage>>>,
     finished: Notify,
 }
 
 pub struct RunRegistration {
     pub info: AgentRun,
     pub cancel: watch::Receiver<bool>,
-    steer: Option<mpsc::Receiver<SteerMessage>>,
+    steer: Option<SteerReceiver>,
     _guard: OwnedMutexGuard<()>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SteerMessage {
-    pub content: String,
-    pub attachments: Vec<crate::domain::ImageAttachment>,
+    pub message: crate::domain::ChatMessage,
+    pub llm_attachments: Vec<crate::domain::ImageAttachment>,
+}
+
+/// Admission and the final empty-queue check share one gate. A guidance
+/// request commits its message before releasing this gate to the executor.
+pub struct SteerReceiver {
+    receiver: mpsc::Receiver<SteerMessage>,
+    sender: Arc<AsyncMutex<mpsc::Sender<SteerMessage>>>,
+}
+
+impl SteerReceiver {
+    pub fn try_recv(&mut self) -> Result<SteerMessage, mpsc::error::TryRecvError> {
+        self.receiver.try_recv()
+    }
+
+    pub async fn finish_if_empty(&mut self) -> bool {
+        let _gate = self.sender.lock().await;
+        if !self.receiver.is_empty() {
+            return false;
+        }
+        self.receiver.close();
+        true
+    }
+
+    pub async fn close(&mut self) {
+        let _gate = self.sender.lock().await;
+        self.receiver.close();
+    }
 }
 
 pub struct RunSubscription {
@@ -107,6 +134,7 @@ impl RunManager {
         let (event_sender, _) = broadcast::channel(RUN_EVENT_BUFFER);
         let (cancel_sender, cancel_receiver) = watch::channel(false);
         let (steer_sender, steer_receiver) = mpsc::channel(STEER_QUEUE_CAPACITY);
+        let steer_sender = Arc::new(AsyncMutex::new(steer_sender));
         self.runs.insert(
             id,
             Arc::new(RunRecord {
@@ -117,7 +145,7 @@ impl RunManager {
                 }),
                 events: event_sender,
                 cancel: cancel_sender,
-                steer: steer_sender,
+                steer: steer_sender.clone(),
                 finished: Notify::new(),
             }),
         );
@@ -125,41 +153,50 @@ impl RunManager {
         Ok(RunRegistration {
             info,
             cancel: cancel_receiver,
-            steer: Some(steer_receiver),
+            steer: Some(SteerReceiver {
+                receiver: steer_receiver,
+                sender: steer_sender,
+            }),
             _guard: guard,
         })
     }
 
-    pub fn take_steer_receiver(
-        &self,
-        registration: &mut RunRegistration,
-    ) -> mpsc::Receiver<SteerMessage> {
+    pub fn take_steer_receiver(&self, registration: &mut RunRegistration) -> SteerReceiver {
         registration
             .steer
             .take()
             .expect("run steer receiver can only be taken once")
     }
 
-    pub fn steer(&self, run_id: Uuid, message: SteerMessage) -> AppResult<()> {
+    pub async fn steer(
+        &self,
+        run_id: Uuid,
+        message: SteerMessage,
+        persist: impl std::future::Future<Output = AppResult<()>>,
+    ) -> AppResult<()> {
         let record = self
             .runs
             .get(&run_id)
             .map(|entry| entry.clone())
             .ok_or(AppError::NotFound)?;
+        let sender = record.steer.lock().await;
         let info = record.state.lock().unwrap().info.clone();
         if info.status.is_terminal() {
             return Err(AppError::Conflict(
                 "the run has already finished".to_string(),
             ));
         }
-        record.steer.try_send(message).map_err(|error| match error {
+        let permit = sender.try_reserve().map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => {
                 AppError::Conflict("the run guidance queue is full".to_string())
             }
             mpsc::error::TrySendError::Closed(_) => {
                 AppError::Conflict("the run is no longer accepting guidance".to_string())
             }
-        })
+        })?;
+        persist.await?;
+        permit.send(message);
+        Ok(())
     }
 
     pub fn set_responder(&self, run_id: Uuid, agent_id: Uuid) {
@@ -485,6 +522,79 @@ fn phase_name(phase: AgentRunPhase) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn guidance() -> SteerMessage {
+        SteerMessage {
+            message: serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "agent_id": Uuid::new_v4(),
+                "conversation_id": Uuid::new_v4(), "role": "user", "content": "guidance",
+                "created_at": Utc::now(),
+            }))
+            .unwrap(),
+            llm_attachments: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn final_queue_check_waits_for_admitted_guidance_to_commit() {
+        let manager = Arc::new(RunManager::new());
+        let mut registration = manager.create(Uuid::new_v4()).unwrap();
+        let run_id = registration.info.id;
+        let mut receiver = manager.take_steer_receiver(&mut registration);
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let writer = manager.clone();
+        let admission = tokio::spawn(async move {
+            writer
+                .steer(run_id, guidance(), async {
+                    started.send(()).unwrap();
+                    wait.await.unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        let finishing = tokio::spawn(async move {
+            let finished = receiver.finish_if_empty().await;
+            (finished, receiver)
+        });
+        tokio::task::yield_now().await;
+        assert!(!finishing.is_finished());
+        release.send(()).unwrap();
+        admission.await.unwrap().unwrap();
+        let (finished, mut receiver) = finishing.await.unwrap();
+        assert!(
+            !finished,
+            "a committed message must be consumed before finishing"
+        );
+        assert_eq!(receiver.try_recv().unwrap().message.content, "guidance");
+        assert!(receiver.finish_if_empty().await);
+        assert!(
+            manager
+                .steer(run_id, guidance(), async {
+                    panic!("closed admission must not persist")
+                })
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_guidance_persistence_does_not_publish_or_reserve_capacity() {
+        let manager = RunManager::new();
+        let mut registration = manager.create(Uuid::new_v4()).unwrap();
+        let mut receiver = manager.take_steer_receiver(&mut registration);
+        assert!(
+            manager
+                .steer(registration.info.id, guidance(), async {
+                    Err(AppError::Database("test failure".into()))
+                })
+                .await
+                .is_err()
+        );
+        assert!(receiver.try_recv().is_err());
+        assert!(receiver.finish_if_empty().await);
+    }
 
     #[test]
     fn rejects_concurrent_runs_for_the_same_conversation() {

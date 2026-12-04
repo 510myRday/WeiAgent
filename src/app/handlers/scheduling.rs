@@ -214,17 +214,16 @@ pub async fn set_heartbeat(
         ));
     }
     crate::storage::validate_heartbeat_interval(request.interval_seconds)?;
-    if target_conversation_id != conversation_id {
-        if state
+    if target_conversation_id != conversation_id
+        && state
             .store
             .get_conversation_heartbeat(target_conversation_id)
             .await
             .is_ok()
-        {
-            return Err(AppError::Conflict(
-                "target conversation already has a heartbeat".to_string(),
-            ));
-        }
+    {
+        return Err(AppError::Conflict(
+            "target conversation already has a heartbeat".to_string(),
+        ));
     }
     let heartbeat = ConversationHeartbeat {
         conversation_id: target_conversation_id,
