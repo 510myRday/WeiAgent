@@ -435,12 +435,45 @@ test('renders queued messages with edit, move, guide, and remove actions', async
   expect(onEditQueuedMessage).toHaveBeenCalledWith(queuedMessages[0]);
 
   fireEvent.click(screen.getAllByRole('button', { name: '下移排队消息' })[0]);
-  expect(onMoveQueuedMessage).toHaveBeenCalledWith('queued-1', 'down');
+  expect(onMoveQueuedMessage).toHaveBeenCalledWith(queuedMessages[0], 'down');
   fireEvent.click(screen.getAllByRole('button', { name: '立即引导' })[0]);
   fireEvent.click(screen.getAllByRole('button', { name: '移除排队消息' })[0]);
 
-  expect(onSteerQueuedMessage).toHaveBeenCalledWith('queued-1');
-  expect(onRemoveQueuedMessage).toHaveBeenCalledWith('queued-1');
+  expect(onSteerQueuedMessage).toHaveBeenCalledWith(queuedMessages[0]);
+  expect(onRemoveQueuedMessage).toHaveBeenCalledWith(queuedMessages[0]);
+});
+
+test('renders WeChat queue entries in the same row UI with guide and remove actions', () => {
+  const onRemoveQueuedMessage = vi.fn();
+  const onSteerQueuedMessage = vi.fn();
+  const queuedMessages: QueuedChatMessage[] = [{
+    id: 'weixin:channel:1',
+    content: '稍后再处理这条',
+    attachmentCount: 2,
+    source: 'weixin',
+    channelId: 'channel',
+    channelKey: '1',
+  }];
+  render(
+    <I18nProvider>
+      <QueuedMessages
+        queuedMessages={queuedMessages}
+        onEditQueuedMessage={vi.fn()}
+        onMoveQueuedMessage={vi.fn()}
+        onRemoveQueuedMessage={onRemoveQueuedMessage}
+        onSteerQueuedMessage={onSteerQueuedMessage}
+      />
+    </I18nProvider>,
+  );
+
+  expect(screen.getByText('稍后再处理这条')).toBeInTheDocument();
+  expect(screen.getByLabelText('附件 2 个')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '修改排队消息' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '上移排队消息' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '立即引导' }));
+  fireEvent.click(screen.getByRole('button', { name: '移除排队消息' }));
+  expect(onSteerQueuedMessage).toHaveBeenCalledWith(queuedMessages[0]);
+  expect(onRemoveQueuedMessage).toHaveBeenCalledWith(queuedMessages[0]);
 });
 
 test('selects multiple group members and sends one direct mention batch', () => {

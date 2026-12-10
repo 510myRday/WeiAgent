@@ -6,6 +6,4 @@ pub mod keenable;
 pub mod support;
 pub mod tavily;
 
-pub use dispatch::{
-    classify_key_status, dispatch_extract, dispatch_probe, dispatch_search,
-};
+pub use dispatch::{classify_key_status, dispatch_extract, dispatch_probe, dispatch_search};

@@ -1,5 +1,5 @@
-mod channels;
 mod agents;
+mod channels;
 mod conversation_db;
 mod conversations;
 mod db;

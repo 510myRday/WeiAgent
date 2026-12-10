@@ -50,6 +50,9 @@ export function MarkdownImage({ alt = '', src = '', title }: MarkdownImageProps)
 }
 
 export const markdownUrlTransform: UrlTransform = (url, key, node) => {
+  if (key === 'href' && url.startsWith('weiagent-file:')) {
+    return url;
+  }
   if (
     key === 'src'
     && node.tagName === 'img'

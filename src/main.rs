@@ -149,6 +149,7 @@ async fn main() -> AppResult<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    app::channels::notify_shutdown(&state).await;
     scheduler.abort();
     group_worker.abort();
     channel_worker.abort();
@@ -192,16 +193,12 @@ async fn shutdown_signal() {
 
 async fn start_vite_dev_server(api_token: &str) -> AppResult<Child> {
     tracing::info!("starting Vite dev server...");
-    Ok(Command::new(npm_command())
-        .args(["run", "dev"])
+    Ok(Command::new("node")
+        .args(["node_modules/vite/bin/vite.js"])
         .current_dir("frontend")
         .env("VITE_WEIAGENT_API_TOKEN", api_token)
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()?)
-}
-
-fn npm_command() -> &'static str {
-    if cfg!(windows) { "npm.cmd" } else { "npm" }
 }

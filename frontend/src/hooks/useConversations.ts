@@ -735,7 +735,20 @@ export function useConversations({
           if (optimisticIndex >= 0) {
             return current.map((item, index) => index === optimisticIndex ? { ...msg, clientId: item.clientId } : item);
           }
-          return [...current, msg];
+          // Resuming a group run can create a streaming placeholder before the
+          // SSE replay supplies the persisted user turn. Once that user event
+          // arrives, drop the still-empty tail placeholder instead of leaving
+          // an orphan assistant bubble above it. The following assistant or
+          // tool event creates the real bubble after the user message.
+          const last = current[current.length - 1];
+          const withoutEmptyPlaceholder = last
+            && isAssistantMessage(last)
+            && !last.id
+            && last.status === 'streaming'
+            && !assistantHasVisibleBody(last)
+            ? current.slice(0, -1)
+            : current;
+          return [...withoutEmptyPlaceholder, msg];
         });
         return;
       }

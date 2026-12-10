@@ -473,9 +473,10 @@ fn migrate_keenable_provider_constraint(conn: &Connection) -> AppResult<()> {
             |row| row.get(0),
         )
         .optional()?;
-    if sql.as_deref().is_some_and(|value| {
-        value.contains("'keenable'") && !value.contains("'grok'")
-    }) {
+    if sql
+        .as_deref()
+        .is_some_and(|value| value.contains("'keenable'") && !value.contains("'grok'"))
+    {
         return Ok(());
     }
     conn.execute_batch(

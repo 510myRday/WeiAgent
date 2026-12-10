@@ -12,7 +12,10 @@ const QUERY_INDEXES_SCHEMA_VERSION: i64 = 12;
 const TASK_PLANNING_DEFAULT_SCHEMA_VERSION: i64 = 11;
 const LLM_STREAM_LOG_CLEANUP_SCHEMA_VERSION: i64 = 26;
 #[cfg(test)]
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 31;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 35;
+
+const STORAGE_INDEXES_SCHEMA_VERSION: i64 = 31;
+const STORAGE_INDEXES_MARKER: &str = "storage_query_indexes_v31";
 
 pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     super::db::migrate_base_schema(conn)?;
@@ -42,8 +45,8 @@ pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
 
 fn ensure_storage_indexes(conn: &mut Connection) -> AppResult<()> {
     let applied: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = 31)",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1 AND name = ?2)",
+        rusqlite::params![STORAGE_INDEXES_SCHEMA_VERSION, STORAGE_INDEXES_MARKER],
         |row| row.get(0),
     )?;
     if applied {
@@ -74,7 +77,17 @@ fn ensure_storage_indexes(conn: &mut Connection) -> AppResult<()> {
          CREATE INDEX IF NOT EXISTS idx_scheduled_executions_conversation
              ON scheduled_task_executions(conversation_id);",
     )?;
-    ensure_schema_marker(&tx, 31, "storage_query_indexes_v31")?;
+    // Repair databases created briefly with a conflicting v31 marker by replacing
+    // the marker name only after every idempotent index statement has run.
+    tx.execute(
+        "INSERT INTO app_schema_migrations(version,name,applied_at) VALUES(?1,?2,?3)
+         ON CONFLICT(version) DO UPDATE SET name=excluded.name,applied_at=excluded.applied_at",
+        rusqlite::params![
+            STORAGE_INDEXES_SCHEMA_VERSION,
+            STORAGE_INDEXES_MARKER,
+            super::sql_util::now_rfc3339()
+        ],
+    )?;
     tx.commit()?;
     Ok(())
 }

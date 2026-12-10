@@ -20,6 +20,7 @@ const fixtures = vi.hoisted(() => ({
 vi.mock('../../api', async (original) => ({
   ...await original<typeof import('../../api')>(),
   listGroups: vi.fn(async () => [fixtures.group]),
+  listChannels: vi.fn(async () => []),
   listConversations: vi.fn(async (scope: string) => scope === 'group:team' ? fixtures.conversations : []),
   listActiveAgentRuns: vi.fn(async () => []),
   createConversation: vi.fn(async () => ({ ...fixtures.conversations[0], id: 'new-topic', title: 'New conversation', message_count: 0 })),
@@ -122,6 +123,25 @@ test('keeps the original chat list limited to agents without a create-group butt
   expect(screen.getByRole('button', { name: /Specialist/ })).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Create group' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Product team/ })).not.toBeInTheDocument();
+});
+
+test('shows the active WeChat queue in the shared queued-message UI', async () => {
+  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
+  vi.mocked(api.listChannels).mockResolvedValue([{
+    id: 'channel-1', kind: 'weixin', name: 'WeChat', group_id: 'team', conversation_id: 'topic-a',
+    enabled: true, status: 'connected', last_error: null, connected: true, binding_valid: true,
+    group_name: 'Product team', conversation_title: 'First topic', pending_messages: 0, failed_messages: 0,
+    inbound_queue: { total: 1, items: [{ key: 'queued-1', conversation_id: 'topic-a', preview: '处理这条微信消息', attachment_count: 2 }] },
+    qr_content: null, login_status: 'connected', login_expires_at: null, binding_mode: 'self', auth_url: null,
+    auth_status: null, verify_pin: false, last_received_at: null, last_sent_at: null,
+  }]);
+  render(panel({ mode: 'groups' }));
+
+  fireEvent.click(await screen.findByRole('button', { name: /Product team/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /First topic/ }));
+  expect(await screen.findByLabelText('Queued messages')).toBeVisible();
+  expect(screen.getByText('处理这条微信消息')).toBeVisible();
+  expect(screen.getByLabelText('2 attachments')).toBeVisible();
 });
 
 test('uses the same muted avatar and hint layout when no group is selected', async () => {

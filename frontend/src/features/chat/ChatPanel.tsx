@@ -22,8 +22,9 @@ import type {
   UiMessageItem,
   UpdateAgentPayload,
   ChatShortcutAction,
+  ChatChannel,
 } from '../../types';
-import { listGroups, listConversations, deleteGroup, readActiveConversationRun, readGroupTasks, cancelGroupTask, stopGroupConversation, retryGroupCoordinator } from '../../api';
+import { listGroups, listConversations, listChannels, deleteGroup, readActiveConversationRun, readGroupTasks, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage } from '../../api';
 import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } from './GroupChat';
 import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, AGENT_TOOLS_CONFIG_CHANGED_EVENT, approveToolCall, compressConversationContext, readAgentMcpConfig, readAgentSkillsConfig, readAgentToolsConfig, readTaskPlans, updateAgentToolsConfig } from '../../api';
 import type { McpServer, SkillSettings, TaskPlan, AgentToolsSettings } from '../../toolTypes';
@@ -38,6 +39,7 @@ import {
   QueuedMessages,
   type ChatComposerHandle,
   type QueuedChatMessage,
+  type QueuedMessageMoveDirection,
   type ComposerShortcutItem,
 } from './ChatComposer';
 import { ConversationRow } from './ConversationRow';
@@ -279,6 +281,48 @@ export function ChatPanel({
   const [isSavingTerminalPermission, setIsSavingTerminalPermission] = useState(false);
   const [isCompressing, setIsCompressing] = useState(false);
   const isPageVisible = usePageVisibility();
+  const [channels, setChannels] = useState<ChatChannel[]>([]);
+  const refreshChannels = useCallback(async () => {
+    try {
+      setChannels(await listChannels());
+    } catch {
+      // Channel queue visibility is best-effort and must not disrupt chat.
+    }
+  }, []);
+  useEffect(() => {
+    if (!isGroupMode || !activeConversationId) {
+      setChannels([]);
+      return;
+    }
+    void refreshChannels();
+  }, [activeConversationId, isGroupMode, refreshChannels]);
+  usePolling(
+    refreshChannels,
+    2000,
+    isVisible && isPageVisible && isGroupMode && Boolean(activeConversationId),
+    false,
+  );
+  const wechatQueuedMessages = useMemo<QueuedChatMessage[]>(() => channels.flatMap((channel) => {
+    const items = channel.inbound_queue?.items ?? [];
+    return items
+      .filter((item) => item.conversation_id === activeConversationId
+        || (item.conversation_id == null && channel.conversation_id === activeConversationId))
+      .map((item) => ({
+        id: `weixin:${channel.id}:${item.key}`,
+        content: item.preview,
+        attachmentCount: item.attachment_count,
+        source: 'weixin' as const,
+        channelId: channel.id,
+        channelKey: item.key,
+      }));
+  }), [activeConversationId, channels]);
+  const allQueuedMessages = useMemo<QueuedChatMessage[]>(
+    () => [
+      ...pendingMessages.map((message) => ({ ...message, source: 'web' as const })),
+      ...wechatQueuedMessages,
+    ],
+    [pendingMessages, wechatQueuedMessages],
+  );
 
   const conversationSearchRef = useRef<HTMLInputElement>(null);
   const messageListRef = useRef<MessageListHandle>(null);
@@ -1369,6 +1413,45 @@ export function ChatPanel({
     removePendingMessage(message.id);
   }, [removePendingMessage]);
 
+  const applyChannelQueueResponse = useCallback((channel: ChatChannel) => {
+    setChannels((current) => current.map((item) => (item.id === channel.id ? channel : item)));
+  }, []);
+
+  const handleMoveQueuedMessage = useCallback((
+    message: QueuedChatMessage,
+    direction: QueuedMessageMoveDirection,
+  ) => {
+    if (message.source === 'weixin') return;
+    movePendingMessage(message.id, direction);
+  }, [movePendingMessage]);
+
+  const handleRemoveQueuedMessage = useCallback((message: QueuedChatMessage) => {
+    if (message.source !== 'weixin' || !message.channelId || !message.channelKey) {
+      removePendingMessage(message.id);
+      return;
+    }
+    void removeChannelQueuedMessage(message.channelId, message.channelKey)
+      .then(applyChannelQueueResponse)
+      .catch((cause) => {
+        void refreshChannels();
+        toast.error(conversationActionError(cause));
+      });
+  }, [applyChannelQueueResponse, conversationActionError, refreshChannels, removePendingMessage, toast]);
+
+  const handleSteerQueuedMessage = useCallback((message: QueuedChatMessage) => {
+    if (message.source !== 'weixin' || !message.channelId || !message.channelKey) {
+      void steerPendingMessage(message.id);
+      return;
+    }
+    if (!hasActiveRun()) return;
+    void steerChannelQueuedMessage(message.channelId, message.channelKey)
+      .then(applyChannelQueueResponse)
+      .catch((cause) => {
+        void refreshChannels();
+        toast.error(conversationActionError(cause));
+      });
+  }, [applyChannelQueueResponse, conversationActionError, hasActiveRun, refreshChannels, steerPendingMessage, toast]);
+
   const handleUnsupportedImage = useCallback(() => {
     toast.warning(t('chat.imageUnsupportedModel'));
   }, [t, toast]);
@@ -1663,11 +1746,11 @@ export function ChatPanel({
             />
           ) : null}
           <QueuedMessages
-            queuedMessages={pendingMessages}
+            queuedMessages={allQueuedMessages}
             onEditQueuedMessage={handleEditQueuedMessage}
-            onMoveQueuedMessage={movePendingMessage}
-            onRemoveQueuedMessage={removePendingMessage}
-            onSteerQueuedMessage={(id) => void steerPendingMessage(id)}
+            onMoveQueuedMessage={handleMoveQueuedMessage}
+            onRemoveQueuedMessage={handleRemoveQueuedMessage}
+            onSteerQueuedMessage={handleSteerQueuedMessage}
           />
           <ChatComposer
             ref={composerRef}

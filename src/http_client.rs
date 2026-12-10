@@ -10,6 +10,7 @@ pub struct HttpClientConfig {
     pub user_agent: Option<String>,
     pub follow_redirects: bool,
     pub max_redirects: Option<usize>,
+    pub redirect_policy: Option<reqwest::redirect::Policy>,
     pub no_system_proxy: bool,
     pub identity: Option<reqwest::Identity>,
 }
@@ -60,6 +61,11 @@ impl HttpClientConfig {
         self
     }
 
+    pub fn redirect_policy(mut self, policy: reqwest::redirect::Policy) -> Self {
+        self.redirect_policy = Some(policy);
+        self
+    }
+
     pub fn identity(mut self, identity: reqwest::Identity) -> Self {
         self.identity = Some(identity);
         self
@@ -77,7 +83,9 @@ pub fn build_reqwest_client(config: HttpClientConfig) -> Result<reqwest::Client,
     if let Some(user_agent) = config.user_agent.as_deref() {
         builder = builder.user_agent(user_agent);
     }
-    if let Some(limit) = config.max_redirects {
+    if let Some(policy) = config.redirect_policy {
+        builder = builder.redirect(policy);
+    } else if let Some(limit) = config.max_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::limited(limit));
     } else if !config.follow_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::none());

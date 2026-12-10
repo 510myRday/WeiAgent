@@ -69,6 +69,11 @@ export type QueuedChatMessage = {
   shortcutActions?: ChatShortcutAction[];
   planMode?: boolean;
   mentionAgentIds?: string[];
+  /** Queue provenance. WeChat items are server-backed and use the same row UI. */
+  source?: 'web' | 'weixin';
+  channelId?: string;
+  channelKey?: string;
+  attachmentCount?: number;
 };
 
 export type ComposerShortcutItem = ChatShortcutAction & { label: string };
@@ -78,9 +83,9 @@ export type QueuedMessageMoveDirection = 'up' | 'down';
 interface QueuedMessagesProps {
   queuedMessages: readonly QueuedChatMessage[];
   onEditQueuedMessage: (message: QueuedChatMessage) => void;
-  onMoveQueuedMessage: (id: string, direction: QueuedMessageMoveDirection) => void;
-  onRemoveQueuedMessage: (id: string) => void;
-  onSteerQueuedMessage: (id: string) => void;
+  onMoveQueuedMessage: (message: QueuedChatMessage, direction: QueuedMessageMoveDirection) => void;
+  onRemoveQueuedMessage: (message: QueuedChatMessage) => void;
+  onSteerQueuedMessage: (message: QueuedChatMessage) => void;
 }
 
 interface ChatComposerProps {
@@ -867,84 +872,102 @@ export function QueuedMessages({
 
   return queuedMessages.length > 0 ? (
     <div className="composer-queue" aria-label={t('chat.queuedMessages')}>
-      {queuedMessages.map((message, index) => (
-        <div className="composer-queue-row" key={message.id}>
-          <span className="composer-queue-index">{index + 1}</span>
-          <span
-            className="composer-queue-content"
-            title={message.content || t('chat.queuedMessageImageOnly')}
-          >
-            {message.content || t('chat.queuedMessageImageOnly')}
-          </span>
-          {message.attachments && message.attachments.length > 0 ? (
+      {queuedMessages.map((message, index) => {
+        const inbound = message.source === 'weixin';
+        return (
+          <div className="composer-queue-row" key={message.id}>
+            <span className="composer-queue-index">{index + 1}</span>
             <span
-              className="composer-queue-attachments"
-              aria-label={t('chat.queuedMessageImages', { count: message.attachments.length })}
-              title={t('chat.queuedMessageImages', { count: message.attachments.length })}
+              className="composer-queue-content"
+              title={message.content || t('chat.queuedMessageImageOnly')}
             >
-              {message.attachments.slice(0, 3).map((attachment) => (
-                <span className="composer-queue-thumb" key={attachment.id}>
-                  <AttachmentImage attachment={attachment} alt={attachment.name} />
-                </span>
-              ))}
-              {message.attachments.length > 3 ? (
-                <span className="composer-queue-thumb-more">
-                  <ImageIcon size={12} aria-hidden="true" />
-                  {message.attachments.length - 3}
-                </span>
-              ) : null}
+              {message.content || t('chat.queuedMessageImageOnly')}
             </span>
-          ) : null}
-          <button
-            type="button"
-            className="composer-queue-action"
-            onClick={() => onEditQueuedMessage(message)}
-            aria-label={t('chat.editQueuedMessage')}
-            title={t('chat.editQueuedMessage')}
-          >
-            <Pencil size={14} />
-          </button>
-          <button
-            type="button"
-            className="composer-queue-action"
-            onClick={() => onMoveQueuedMessage(message.id, 'up')}
-            disabled={index === 0}
-            aria-label={t('chat.moveQueuedMessageUp')}
-            title={t('chat.moveQueuedMessageUp')}
-          >
-            <ChevronUp size={14} />
-          </button>
-          <button
-            type="button"
-            className="composer-queue-action"
-            onClick={() => onMoveQueuedMessage(message.id, 'down')}
-            disabled={index === queuedMessages.length - 1}
-            aria-label={t('chat.moveQueuedMessageDown')}
-            title={t('chat.moveQueuedMessageDown')}
-          >
-            <ChevronDown size={14} />
-          </button>
-          <button
-            type="button"
-            className="composer-queue-action"
-            onClick={() => onSteerQueuedMessage(message.id)}
-            disabled={Boolean(message.mentionAgentIds?.length)}
-            aria-label={t('chat.steerQueuedMessage')}
-            title={t('chat.steerQueuedMessage')}
-          >
-            <Send size={14} />
-          </button>
-          <button
-            type="button"
-            className="composer-queue-action"
-            onClick={() => onRemoveQueuedMessage(message.id)}
-            aria-label={t('chat.removeQueuedMessage')}
-            title={t('chat.removeQueuedMessage')}
-          >
-            <X size={14} />
-          </button>
+            {message.attachments && message.attachments.length > 0 ? (
+              <span
+                className="composer-queue-attachments"
+                aria-label={t('chat.queuedMessageImages', { count: message.attachments.length })}
+                title={t('chat.queuedMessageImages', { count: message.attachments.length })}
+              >
+                {message.attachments.slice(0, 3).map((attachment) => (
+                  <span className="composer-queue-thumb" key={attachment.id}>
+                    <AttachmentImage attachment={attachment} alt={attachment.name} />
+                  </span>
+                ))}
+                {message.attachments.length > 3 ? (
+                  <span className="composer-queue-thumb-more">
+                    <ImageIcon size={12} aria-hidden="true" />
+                    {message.attachments.length - 3}
+                  </span>
+                ) : null}
+              </span>
+            ) : message.attachmentCount ? (
+              <span
+                className="composer-queue-attachments"
+                aria-label={t('chat.queuedMessageAttachments', { count: message.attachmentCount })}
+                title={t('chat.queuedMessageAttachments', { count: message.attachmentCount })}
+              >
+                <ImageIcon size={12} aria-hidden="true" />
+                {message.attachmentCount}
+              </span>
+            ) : null}
+            {inbound ? null : (
+              <button
+                type="button"
+                className="composer-queue-action"
+                onClick={() => onEditQueuedMessage(message)}
+                aria-label={t('chat.editQueuedMessage')}
+                title={t('chat.editQueuedMessage')}
+              >
+                <Pencil size={14} />
+              </button>
+            )}
+            {inbound ? null : (
+              <button
+                type="button"
+                className="composer-queue-action"
+                onClick={() => onMoveQueuedMessage(message, 'up')}
+                disabled={index === 0}
+                aria-label={t('chat.moveQueuedMessageUp')}
+                title={t('chat.moveQueuedMessageUp')}
+              >
+                <ChevronUp size={14} />
+              </button>
+            )}
+            {inbound ? null : (
+              <button
+                type="button"
+                className="composer-queue-action"
+                onClick={() => onMoveQueuedMessage(message, 'down')}
+                disabled={index === queuedMessages.length - 1}
+                aria-label={t('chat.moveQueuedMessageDown')}
+                title={t('chat.moveQueuedMessageDown')}
+              >
+                <ChevronDown size={14} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="composer-queue-action"
+              onClick={() => onSteerQueuedMessage(message)}
+              disabled={Boolean(message.mentionAgentIds?.length)}
+              aria-label={t('chat.steerQueuedMessage')}
+              title={t('chat.steerQueuedMessage')}
+            >
+              <Send size={14} />
+            </button>
+            <button
+              type="button"
+              className="composer-queue-action"
+              onClick={() => onRemoveQueuedMessage(message)}
+              aria-label={t('chat.removeQueuedMessage')}
+              title={t('chat.removeQueuedMessage')}
+            >
+              <X size={14} />
+            </button>
           </div>
-      ))}
+        );
+      })}
     </div>
   ) : null;
 }

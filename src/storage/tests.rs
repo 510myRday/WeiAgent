@@ -8,8 +8,8 @@ use crate::domain::{
     ApiKeyStrategy, ChatMessage, ChatMessageStatus, ChatRole, ChatShortcutAction, ChatShortcutKind,
     ChatSystemEvent, ContextCheckpoint, ContextCompactionEvent, ContextCompactionSource,
     CreateAgentRequest, CreateConversationRequest, CreateModelProviderRequest, ImageAttachment,
-    ImageSource, ModelUsage, ProviderType, TokenUsage, UpdateAgentProfileRequest, UpdateAgentRequest,
-    UpdateConversationRequest, UpdateModelProviderRequest,
+    ImageSource, ModelUsage, ProviderType, TokenUsage, UpdateAgentProfileRequest,
+    UpdateAgentRequest, UpdateConversationRequest, UpdateModelProviderRequest,
 };
 
 use crate::test_support::provider_request;
@@ -1897,7 +1897,11 @@ async fn compaction_marker_updates_conversation_usage_until_next_model_turn() {
         .await
         .unwrap();
     assert_eq!(
-        store.read_conversation_usage(conversation.id).await.unwrap().total_tokens,
+        store
+            .read_conversation_usage(conversation.id)
+            .await
+            .unwrap()
+            .total_tokens,
         95_000
     );
 
@@ -1914,7 +1918,11 @@ async fn compaction_marker_updates_conversation_usage_until_next_model_turn() {
         .await
         .unwrap();
     assert_eq!(
-        store.read_conversation_usage(conversation.id).await.unwrap().total_tokens,
+        store
+            .read_conversation_usage(conversation.id)
+            .await
+            .unwrap()
+            .total_tokens,
         18_000
     );
     assert_eq!(
@@ -1946,7 +1954,112 @@ async fn compaction_marker_updates_conversation_usage_until_next_model_turn() {
         .await
         .unwrap();
     assert_eq!(
-        store.read_conversation_usage(conversation.id).await.unwrap().total_tokens,
+        store
+            .read_conversation_usage(conversation.id)
+            .await
+            .unwrap()
+            .total_tokens,
         26_000
     );
+}
+
+#[test]
+fn storage_indexes_and_channel_media_columns_survive_reopen() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let expected_indexes = [
+        "idx_conversation_messages_user_seq",
+        "idx_conversation_messages_snapshot_seq",
+        "idx_llm_requests_created_at_ms",
+        "idx_conversations_agent_list",
+        "idx_group_dispatch_child",
+        "idx_group_direct_child",
+        "idx_channel_subscriptions_conversation",
+        "idx_scheduled_tasks_agent",
+        "idx_scheduled_tasks_source",
+        "idx_scheduled_executions_conversation",
+    ];
+    let conn = db::open_data_dir(temp_dir.path()).unwrap();
+    let marker: String = conn
+        .query_row(
+            "SELECT name FROM app_schema_migrations WHERE version = 31",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marker, "storage_query_indexes_v31");
+    for index in expected_indexes {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                [index],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(exists, "missing storage index {index}");
+    }
+    for (table, columns) in [
+        (
+            "channel_outbox",
+            &["media_kind", "media_path", "quote_id"][..],
+        ),
+        (
+            "channel_subscriptions",
+            &[
+                "quote_message_key",
+                "quote_after_seq",
+                "reply_context_token",
+            ][..],
+        ),
+    ] {
+        let actual = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for column in columns {
+            assert!(
+                actual.iter().any(|name| name == column),
+                "missing {table}.{column}"
+            );
+        }
+    }
+
+    // Reproduce the short-lived v31 collision and verify startup repairs both the
+    // marker and any indexes that were skipped behind the bad marker.
+    conn.execute(
+        "UPDATE app_schema_migrations SET name='channels_media' WHERE version=31",
+        [],
+    )
+    .unwrap();
+    conn.execute("DROP INDEX idx_conversation_messages_user_seq", [])
+        .unwrap();
+    drop(conn);
+
+    let repaired = db::open_data_dir(temp_dir.path()).unwrap();
+    let marker: String = repaired
+        .query_row(
+            "SELECT name FROM app_schema_migrations WHERE version = 31",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marker, "storage_query_indexes_v31");
+    let reply_context_migration: String = repaired
+        .query_row(
+            "SELECT name FROM app_schema_migrations WHERE version = 34",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(reply_context_migration, "channels_reply_context");
+    let exists: bool = repaired
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_conversation_messages_user_seq')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(exists);
 }

@@ -480,13 +480,25 @@ async fn steering_an_active_run_persists_attachments_and_sends_them_to_the_model
 
     let text = run_events_text(&app, &run_id).await;
     let users = sse_event_payloads(&text, "user");
+    let mut unique_users: Vec<serde_json::Value> = Vec::new();
+    for user in users {
+        if !unique_users
+            .iter()
+            .any(|existing| existing["id"] == user["id"])
+        {
+            unique_users.push(user);
+        }
+    }
     assert_eq!(
-        users.len(),
+        unique_users.len(),
         2,
         "the run should replay the original and guided turns"
     );
-    assert_eq!(users[1]["content"], "");
-    assert_eq!(users[1]["attachments"].as_array().map(Vec::len), Some(1));
+    assert_eq!(unique_users[1]["content"], "");
+    assert_eq!(
+        unique_users[1]["attachments"].as_array().map(Vec::len),
+        Some(1)
+    );
 
     let calls = client.received.lock().unwrap();
     assert_eq!(calls.len(), 2);

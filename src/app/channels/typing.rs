@@ -155,6 +155,7 @@ pub(super) async fn run(state: AppState, id: Uuid, client: reqwest::Client) {
         let connected = channel.as_ref().filter(|c| {
             c.enabled
                 && c.status != "expired"
+                && c.status != "session_paused"
                 && !c.token.is_empty()
                 && !c.owner_id.is_empty()
                 && !c.context_token.is_empty()

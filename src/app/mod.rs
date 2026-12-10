@@ -1,6 +1,6 @@
+mod agent_executor;
 mod attachments;
 pub(crate) mod channels;
-mod agent_executor;
 mod chat;
 pub(crate) mod context_compress;
 pub(crate) mod groups;

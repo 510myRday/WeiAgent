@@ -35,8 +35,9 @@ pub fn build_environment_prefix(
 - OS: {os} ({arch})\n\
 - Shell: {shell}\n\
 - Data directory: {data_dir} (WeiAgent application data root)\n\
-- Default workspace: {default_workspace} (default cwd for terminal and file tools)
-- Image attachments: {attachments_dir} (save generated PNG/JPEG/WebP/GIF files here before embedding them)"
+- Default workspace: {default_workspace} (default cwd for terminal and file tools)\n\
+- Attachments directory: {attachments_dir} (the only directory allowed for files returned to chat; save generated documents, images, videos, and voice clips here before referring to them)\n\
+- To return a local image, use ![short description](path). Use [[video:path]] for a video, [[voice:path]] for a voice clip, and [[file:path]] for any other file. Paths must point inside the attachments directory, and one reply may include at most 3 attachments."
     )
 }
 
@@ -94,6 +95,9 @@ mod tests {
         assert!(first.contains("Default workspace:"));
         assert!(first.contains("Shell:"));
         assert!(first.contains("Data directory:"));
+        assert!(first.contains("[[file:path]]"));
+        assert!(first.contains("only directory allowed for files returned to chat"));
+        assert!(first.contains("at most 3 attachments"));
         assert!(!first.contains("Allowed workspace roots:"));
         assert!(!first.contains("Terminal tool:"));
         assert!(!first.contains("Terminal permission mode:"));
@@ -130,7 +134,7 @@ mod tests {
             "prefix missing default workspace line: {prefix}"
         );
         assert!(prefix.contains("Shell:"));
-        assert!(prefix.contains(&format!("Image attachments: {expected_attachments}")));
+        assert!(prefix.contains(&format!("Attachments directory: {expected_attachments}")));
         assert!(!prefix.contains("Allowed workspace roots:"));
     }
 }

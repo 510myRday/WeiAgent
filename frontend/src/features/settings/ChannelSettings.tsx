@@ -12,9 +12,13 @@ import { userErrorMessage } from '../../utils/userError';
 
 const EMPTY_FORM: ChatChannelPayload = { name: '', group_id: '', conversation_id: '', enabled: true };
 const COMMANDS = [
-  ['@成员名 内容', 'mention'], ['/new [名称]', 'new'], ['/sessions', 'sessions'], ['/switch 名称或ID', 'switch'],
-  ['/status', 'status'], ['/members', 'members'], ['/stop', 'stop'], ['/compress', 'compress'],
-  ['/plan 内容', 'plan'], ['/skill 名称 内容', 'skill'], ['/mcp 名称 内容', 'mcp'], ['/tool web_search 内容', 'tool'], ['/shortcuts', 'shortcuts'], ['/approvals', 'approvals'], ['/approve ID', 'approve'], ['/reject ID', 'reject'], ['/help', 'help'],
+  ['@成员名 内容', 'mention'], ['/help · /帮助', 'help'],
+  ['/new · /新建 [名称]', 'new'], ['/sessions · /会话列表', 'sessions'], ['/switch · /切换 ID/名称', 'switch'],
+  ['/status · /状态', 'status'], ['/members · /成员', 'members'], ['/stop · /停止', 'stop'],
+  ['/queue · /排队', 'queue'], ['/guide · /引导 [内容|#N]', 'guide'], ['/remove · /删除 #N', 'remove'],
+  ['/compress · /压缩', 'compress'], ['/plan · /规划 内容', 'plan'], ['/shortcuts · /快捷指令', 'shortcuts'],
+  ['/skill #编号|名称 内容', 'skill'], ['/mcp #编号|名称 内容', 'mcp'], ['/tool #编号|名称 内容', 'tool'],
+  ['/approvals · /待审批', 'approvals'], ['/approve · /批准 ID', 'approve'], ['/reject · /拒绝 ID', 'reject'],
 ] as const;
 
 export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void }) {
@@ -38,11 +42,20 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
   const [qrError, setQrError] = useState(false);
   const [pin, setPin] = useState('');
   const [pinSubmitted, setPinSubmitted] = useState(false);
+  const [loginMode, setLoginMode] = useState<'self' | 'other'>('self');
+  const [verifyPin, setVerifyPin] = useState(false);
+  const [freshLogin, setFreshLogin] = useState(false);
   const alive = useRef(true);
   const refreshFlight = useRef(false);
   const loginChannel = channels.find((c) => c.id === loginId);
+  const loginStatus = loginChannel?.login_status ?? null;
   const expired = Boolean(loginChannel?.login_expires_at && Date.parse(loginChannel.login_expires_at) <= Date.now());
-  const pinRequired = Boolean(loginChannel?.login_status?.includes('need_verifycode'));
+  const pinRequired = Boolean(loginStatus?.includes('need_verifycode'));
+  const awaitingRealname = loginStatus === 'realname_pending' || loginStatus === 'authorizing';
+  const loginPayload = loginChannel?.auth_url || loginChannel?.qr_content;
+  const loginSetup = !loginStatus || freshLogin;
+  const loginRejected = loginStatus === 'auth_rejected' || loginStatus === 'auth_invalid';
+  const alreadyBound = loginStatus === 'binded_redirect';
 
   const refresh = useCallback(async (initial = false) => {
     if (refreshFlight.current) return;
@@ -79,12 +92,12 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
   useEffect(() => {
     let cancelled = false;
     setQrImage(''); setQrError(false);
-    if (!loginChannel?.qr_content) return;
-    QRCode.toDataURL(loginChannel.qr_content, { width: 256, margin: 2, errorCorrectionLevel: 'M' })
+    if (!loginPayload) return;
+    QRCode.toDataURL(loginPayload, { width: 256, margin: 2, errorCorrectionLevel: 'M' })
       .then((data) => { if (!cancelled) setQrImage(data); })
       .catch(() => { if (!cancelled) setQrError(true); });
     return () => { cancelled = true; };
-  }, [loginChannel?.qr_content]);
+  }, [loginPayload]);
 
   useEffect(() => { setPin(''); setPinSubmitted(false); }, [loginId, loginChannel?.login_status]);
 
@@ -120,10 +133,20 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
     finally { if (alive.current) setBusy(''); }
   }
 
-  async function connect(channel: ChatChannel) {
+  function openLogin(channel: ChatChannel) {
+    setLoginMode(channel.binding_mode ?? 'self');
+    setVerifyPin(channel.verify_pin);
+    // Always start at the setup step. After "start" the backend either
+    // resumes an equivalent live QR or replaces a terminal/previous login.
+    setFreshLogin(true);
+    setLoginId(channel.id);
+  }
+
+  async function connect(channel: ChatChannel, mode = loginMode, pinFlag = verifyPin) {
     await action(channel.id, async () => {
-      const next = await connectChannel(channel.id);
+      const next = await connectChannel(channel.id, { bind_owner_mode: mode, verify_pin: pinFlag });
       setChannels((current) => current.map((c) => c.id === next.id ? next : c));
+      setFreshLogin(false);
       setLoginId(channel.id);
     });
   }
@@ -161,7 +184,18 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
                   <Users size={16} /><span>{channel.group_name ?? t('channels.deletedGroup')}</span><ArrowRight size={14} /><strong>{channel.conversation_title ?? t('channels.deletedSession')}</strong>
                 </div>
                 {channel.last_error ? <p className="channel-inline-error" role="status"><CircleAlert size={15} />{channel.last_error}</p> : null}
-                <dl className="channel-activity"><div><dt>{t('channels.lastReceived')}</dt><dd>{timestamp(channel.last_received_at)}</dd></div><div><dt>{t('channels.lastSent')}</dt><dd>{timestamp(channel.last_sent_at)}</dd></div><div><dt>{t('channels.pending')}</dt><dd>{channel.pending_messages}</dd></div></dl>
+                <dl className="channel-activity"><div><dt>{t('channels.lastReceived')}</dt><dd>{timestamp(channel.last_received_at)}</dd></div><div><dt>{t('channels.lastSent')}</dt><dd>{timestamp(channel.last_sent_at)}</dd></div><div><dt>{t('channels.pending')}</dt><dd>{channel.pending_messages}</dd></div><div><dt>{t('channels.queuedInputs')}</dt><dd>{channel.inbound_queue.total}</dd></div></dl>
+                {channel.inbound_queue.total > 0 ? <section className="channel-queue" aria-label={t('channels.queueTitle')}>
+                  <div className="channel-queue-heading"><strong>{t('channels.queueTitle')}</strong><span>{t('channels.queueTotal', { count: channel.inbound_queue.total })}</span></div>
+                  <ol className="channel-queue-list">
+                    {channel.inbound_queue.items.map((item, index) => <li className="channel-queue-item" key={item.key}>
+                      <span className="channel-queue-index" aria-hidden="true">{index + 1}</span>
+                      <span className="channel-queue-preview" title={item.preview || t('channels.queueAttachmentOnly')}>{item.preview || t('channels.queueAttachmentOnly')}</span>
+                      {item.attachment_count > 0 ? <span className="channel-queue-attachments">{t('channels.queueAttachments', { count: item.attachment_count })}</span> : null}
+                    </li>)}
+                  </ol>
+                  {channel.inbound_queue.total > channel.inbound_queue.items.length ? <p className="channel-queue-more">{t('channels.queueMore', { count: channel.inbound_queue.total - channel.inbound_queue.items.length })}</p> : null}
+                </section> : null}
                 <div className="channel-card-footer">
                   <div className="channel-actions">
                     <Button icon={<Pencil size={15} />} onClick={() => openEditor(channel)} disabled={Boolean(busy)}>{t('channels.editBinding')}</Button>
@@ -170,7 +204,7 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
                   </div>
                   <div className="channel-actions">
                     {channel.connected ? <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.disconnectTitle'), message: t('channels.disconnectDescription'), confirmLabel: t('channels.disconnect'), tone: 'danger' })) await action(channel.id, () => disconnectChannel(channel.id)); })()}>{t('channels.disconnect')}</Button> : null}
-                    <Button variant={channel.connected && channel.status !== 'expired' ? 'secondary' : 'primary'} icon={busy === channel.id ? <LoaderCircle size={15} className="is-spinning" /> : <QrCode size={15} />} disabled={Boolean(busy) || !channel.binding_valid} onClick={() => void connect(channel)}>{t(channel.connected ? 'channels.reconnect' : 'channels.connect')}</Button>
+                    <Button variant={channel.connected && channel.status !== 'expired' ? 'secondary' : 'primary'} icon={busy === channel.id ? <LoaderCircle size={15} className="is-spinning" /> : <QrCode size={15} />} disabled={Boolean(busy) || !channel.binding_valid} onClick={() => openLogin(channel)}>{t(channel.connected ? 'channels.reconnect' : 'channels.connect')}</Button>
                     <IconButton label={t('channels.delete')} variant="danger" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.deleteTitle'), message: t('channels.deleteDescription'), confirmLabel: t('common.delete'), tone: 'danger' })) await action(channel.id, () => deleteChannel(channel.id)); })()}><Trash2 size={16} /></IconButton>
                   </div>
                 </div>
@@ -194,16 +228,33 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
         </form>
       </Dialog>
       <Dialog open={Boolean(loginId && loginChannel)} title={t('channels.loginTitle')} description={t('channels.loginDescription')} icon={<QrCode size={20} />} closeLabel={t('common.close')} onClose={() => setLoginId('')} size="sm">
-        {loginChannel?.connected && loginChannel.login_status === 'connected' ? <div className="channel-login-result" role="status"><span className="channel-success-icon"><Check size={26} /></span><h3>{t('channels.loginSuccess')}</h3><p>{t('channels.loginSuccessHint')}</p><Button variant="primary" onClick={() => setLoginId('')}>{t('common.close')}</Button></div>
+        {loginChannel?.connected && loginStatus === 'connected' && !freshLogin ? <div className="channel-login-result" role="status"><span className="channel-success-icon"><Check size={26} /></span><h3>{t('channels.loginSuccess')}</h3><p>{t('channels.loginSuccessHint')}</p><Button variant="primary" onClick={() => setLoginId('')}>{t('common.close')}</Button></div>
+          : loginSetup || loginRejected || alreadyBound ? <div className="channel-login">
+            {alreadyBound ? <div className="channel-login-result" role="status"><span className="channel-success-icon"><Check size={26} /></span><h3>{t('channels.alreadyBoundTitle')}</h3><p>{t('channels.alreadyBoundHint')}</p></div> : null}
+            {loginRejected ? <p className="channel-inline-error" role="alert">{t(loginStatus === 'auth_invalid' ? 'channels.authInvalid' : 'channels.authRejected')}</p> : null}
+            <div className="form-grid">
+              <FormField label={t('channels.bindMode')} htmlFor="channel-bind-mode" hint={t(loginMode === 'other' ? 'channels.bindOtherHint' : 'channels.bindSelfHint')}>
+                <select id="channel-bind-mode" value={loginMode} disabled={Boolean(busy)} onChange={(event) => setLoginMode(event.target.value as 'self' | 'other')}>
+                  <option value="self">{t('channels.bindSelf')}</option>
+                  <option value="other">{t('channels.bindOther')}</option>
+                </select>
+              </FormField>
+              <label className="channel-verify-pin"><input type="checkbox" checked={verifyPin} disabled={Boolean(busy)} onChange={(event) => setVerifyPin(event.target.checked)} /><span>{t('channels.verifyPin')}</span><small>{t('channels.verifyPinHint')}</small></label>
+            </div>
+            {loginChannel?.last_error ? <p className="channel-inline-error" role="alert">{loginChannel.last_error}</p> : null}
+            <Button variant="primary" icon={busy === loginChannel?.id ? <LoaderCircle size={15} className="is-spinning" /> : <QrCode size={15} />} disabled={Boolean(busy) || !loginChannel} onClick={() => { if (loginChannel) void connect(loginChannel, loginMode, verifyPin); }}>{t(loginMode === 'other' ? 'channels.startRealname' : 'channels.startQr')}</Button>
+          </div>
           : <div className="channel-login">
             <div className={`channel-qr${expired ? ' is-expired' : ''}`}>
-              {qrImage && !expired ? <img src={qrImage} width={256} height={256} alt={t('channels.qrAlt')} /> : <div className="channel-qr-placeholder">{expired || qrError ? <QrCode size={36} /> : <LoaderCircle size={26} className="is-spinning" />}</div>}
+              {qrImage && !expired ? <img src={qrImage} width={256} height={256} alt={t(awaitingRealname ? 'channels.realnameQrAlt' : 'channels.qrAlt')} /> : <div className="channel-qr-placeholder">{expired || qrError ? <QrCode size={36} /> : <LoaderCircle size={26} className="is-spinning" />}</div>}
             </div>
-            <p role="status">{t(expired || loginChannel?.login_status === 'expired' ? 'channels.qrExpired' : qrError ? 'channels.qrFailed' : loginChannel?.login_status === 'scaned' ? 'channels.confirmOnPhone' : 'channels.scanHint')}</p>
+            <p role="status">{t(expired || loginStatus === 'expired' ? 'channels.qrExpired' : qrError ? 'channels.qrFailed' : awaitingRealname ? 'channels.realnameHint' : loginStatus === 'scaned' ? 'channels.confirmOnPhone' : 'channels.scanHint')}</p>
             {pinRequired && !expired ? <form className="channel-pin" onSubmit={(event) => { event.preventDefault(); if (loginChannel) void action('pin', async () => { await submitChannelPin(loginChannel.id, pin); setPin(''); setPinSubmitted(true); }); }}><FormField label={t('channels.pin')} htmlFor="channel-pin"><input id="channel-pin" value={pin} inputMode="numeric" pattern="[0-9]{4,12}" maxLength={12} autoComplete="one-time-code" required onChange={(event) => { setPin(event.target.value.replace(/\D/g, '')); setPinSubmitted(false); }} /></FormField><Button variant="primary" type="submit" disabled={Boolean(busy) || pin.length < 4 || pinSubmitted}>{t(pinSubmitted ? 'channels.pinSubmitted' : 'channels.submitPin')}</Button></form> : null}
-            {loginChannel?.login_status === 'need_verifycode_retry' ? <p className="channel-inline-error" role="alert">{t('channels.pinRejected')}</p> : null}
+            {loginStatus === 'need_verifycode_retry' ? <p className="channel-inline-error" role="alert">{t('channels.pinRejected')}</p> : null}
             {loginChannel?.last_error ? <p className="channel-inline-error" role="alert">{loginChannel.last_error}</p> : null}
-            {expired || loginChannel?.login_status === 'expired' || qrError ? <Button icon={<RefreshCw size={16} />} disabled={Boolean(busy)} onClick={() => { if (loginChannel) void connect(loginChannel); }}>{t('channels.refreshQr')}</Button> : null}
+            <div className="channel-actions">
+              {expired || loginStatus === 'expired' || qrError ? <Button icon={<RefreshCw size={16} />} disabled={Boolean(busy)} onClick={() => { if (loginChannel) void connect(loginChannel, loginChannel.binding_mode ?? loginMode, loginChannel.verify_pin); }}>{t('channels.refreshQr')}</Button> : null}
+            </div>
           </div>}
       </Dialog>
     </div>

@@ -7,12 +7,20 @@ use crate::{
 };
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, State},
 };
 use chrono::{Duration, Utc};
 use serde::Deserialize;
-use serde_json::json;
+use std::collections::HashSet;
 use uuid::Uuid;
+
+fn login_terminal(status: &str) -> bool {
+    matches!(
+        status,
+        "connected" | "expired" | "auth_rejected" | "auth_invalid" | "binded_redirect"
+    )
+}
 
 pub async fn response(state: &AppState, c: Channel) -> AppResult<ChannelResponse> {
     let group = state.store.get_group(c.group_id).await.ok();
@@ -23,6 +31,7 @@ pub async fn response(state: &AppState, c: Channel) -> AppResult<ChannelResponse
         .await?
         .is_some_and(|g| g.id == c.group_id);
     let (pending, failed) = state.store.channel_queue_counts(c.id).await?;
+    let inbound_queue = state.store.channel_input_queue(c.id, 10).await?;
     Ok(ChannelResponse {
         id: c.id,
         kind: "weixin",
@@ -44,15 +53,23 @@ pub async fn response(state: &AppState, c: Channel) -> AppResult<ChannelResponse
         conversation_title: conversation.map(|v| v.title),
         pending_messages: pending,
         failed_messages: failed,
+        inbound_queue,
         qr_content: c
             .login
             .as_ref()
-            .filter(|l| {
-                l.expires_at > Utc::now() && !matches!(l.status.as_str(), "expired" | "connected")
-            })
-            .map(|l| l.qr_content.clone()),
+            .filter(|l| l.expires_at > Utc::now() && !login_terminal(&l.status))
+            .map(|l| l.qr_content.clone())
+            .filter(|value| !value.is_empty()),
         login_status: c.login.as_ref().map(|l| l.status.clone()),
         login_expires_at: c.login.as_ref().map(|l| l.expires_at),
+        binding_mode: c.login.as_ref().map(|l| l.bind_owner_mode.clone()),
+        auth_url: c
+            .login
+            .as_ref()
+            .filter(|l| l.expires_at > Utc::now() && !login_terminal(&l.status))
+            .and_then(|l| l.auth_url.clone()),
+        auth_status: c.login.as_ref().and_then(|l| l.auth_status),
+        verify_pin: c.login.as_ref().is_some_and(|l| l.verify_pin),
         last_received_at: c.last_received_at,
         last_sent_at: c.last_sent_at,
     })
@@ -106,6 +123,7 @@ pub async fn create(
         login: None,
         last_received_at: None,
         last_sent_at: None,
+        session_paused_until: None,
     };
     Ok(Json(
         response(&state, state.store.insert_channel(channel).await?).await?,
@@ -133,48 +151,133 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<Uuid>) -> AppR
     state.store.delete_channel(id).await
 }
 
+#[derive(Deserialize, Default)]
+pub struct LoginRequest {
+    #[serde(default)]
+    pub bind_owner_mode: Option<String>,
+    #[serde(default)]
+    pub verify_pin: Option<bool>,
+}
+
+fn verify_pin_default() -> bool {
+    std::env::var("WEIAGENT_WEIXIN_VERIFY_PIN")
+        .ok()
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn local_tokens(channels: &[Channel]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    channels
+        .iter()
+        .rev()
+        .filter_map(|channel| {
+            let token = channel.token.trim();
+            (!token.is_empty() && seen.insert(token.to_string())).then(|| token.to_string())
+        })
+        .take(10)
+        .collect()
+}
+
 pub async fn login(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    body: Bytes,
 ) -> AppResult<Json<ChannelResponse>> {
+    let request = if body.is_empty() {
+        LoginRequest::default()
+    } else {
+        serde_json::from_slice::<LoginRequest>(&body)
+            .map_err(|_| AppError::BadRequest("连接参数格式无效".into()))?
+    };
     let current = state.store.get_channel(id).await?;
-    if current.login.as_ref().is_some_and(|l| {
-        l.expires_at > Utc::now() && !matches!(l.status.as_str(), "expired" | "connected")
-    }) {
+    let bind_owner_mode = request
+        .bind_owner_mode
+        .as_deref()
+        .unwrap_or("self")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(bind_owner_mode.as_str(), "self" | "other") {
+        return Err(AppError::BadRequest(
+            "绑定方式必须是本人绑定或他人绑定".into(),
+        ));
+    }
+    // Resume a live login only when the caller did not ask for different
+    // binding options. Terminal states (connected, rejected, invalid, bound)
+    // must always be able to start a new flow.
+    let resume = current.login.as_ref().is_some_and(|login| {
+        login.expires_at > Utc::now()
+            && !login_terminal(&login.status)
+            && request
+                .bind_owner_mode
+                .as_deref()
+                .is_none_or(|mode| mode.trim().eq_ignore_ascii_case(&login.bind_owner_mode))
+            && request
+                .verify_pin
+                .is_none_or(|verify_pin| verify_pin == login.verify_pin)
+    });
+    if resume {
         return Ok(Json(response(&state, current).await?));
     }
-    let value = weixin::post(
-        &weixin::client()?,
-        &default_base_url(),
-        "",
-        "get_bot_qrcode?bot_type=3",
-        json!({"local_token_list":[]}),
-    )
-    .await?;
-    let qrcode = value["qrcode"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AppError::Process("微信未返回绑定二维码，请重试".into()))?
-        .to_string();
-    let qr_content = value["qrcode_img_content"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AppError::Process("微信未返回二维码内容，请重试".into()))?
-        .to_string();
+    let verify_pin = request.verify_pin.unwrap_or_else(verify_pin_default);
+    let client = weixin::client()?;
+    let channels = state.store.list_channels().await?;
+    let tokens = local_tokens(&channels);
+    let now = Utc::now();
+    let login = if bind_owner_mode == "other" {
+        let ticket = weixin::fetch_bot_spam_ticket(&client).await?;
+        let expires_at = (now + Duration::minutes(8)).min(ticket.expires_at);
+        ChannelLogin {
+            id: Uuid::new_v4(),
+            qrcode: String::new(),
+            qr_content: String::new(),
+            base_url: default_base_url(),
+            status: "realname_pending".into(),
+            pin: None,
+            expires_at,
+            bind_owner_mode: bind_owner_mode.clone(),
+            bot_spam_ticket: Some(ticket.ticket),
+            ticket_expires_at: Some(ticket.expires_at),
+            auth_url: Some(ticket.auth_url),
+            auth_status: Some(0),
+            verify_pin,
+            qr_refresh_count: 0,
+            auth_refresh_count: 0,
+        }
+    } else {
+        let (qrcode, qr_content) =
+            weixin::qrcode(&client, &default_base_url(), &tokens, None, verify_pin).await?;
+        ChannelLogin {
+            id: Uuid::new_v4(),
+            qrcode,
+            qr_content,
+            base_url: default_base_url(),
+            status: "wait".into(),
+            pin: None,
+            expires_at: now + Duration::minutes(5),
+            bind_owner_mode,
+            bot_spam_ticket: None,
+            ticket_expires_at: None,
+            auth_url: None,
+            auth_status: None,
+            verify_pin,
+            qr_refresh_count: 0,
+            auth_refresh_count: 0,
+        }
+    };
     let channel = state
         .store
         .update_channel(id, move |c| {
             c.enabled = true;
             c.status = "connecting".into();
-            c.login = Some(ChannelLogin {
-                id: Uuid::new_v4(),
-                qrcode,
-                qr_content,
-                base_url: default_base_url(),
-                status: "waiting".into(),
-                pin: None,
-                expires_at: Utc::now() + Duration::minutes(5),
-            });
+            c.last_error = None;
+            c.session_paused_until = None;
+            c.login = Some(login);
             Ok(())
         })
         .await?;
@@ -215,4 +318,32 @@ pub async fn disconnect(State(state): State<AppState>, Path(id): Path<Uuid>) -> 
 }
 pub async fn retry(State(state): State<AppState>, Path(id): Path<Uuid>) -> AppResult<()> {
     state.store.retry_channel_deliveries(id).await
+}
+
+/// Web queue "guide" action for a message that arrived through WeChat. It uses
+/// exactly the same guidance path as `/引导 #N` and the running-task steer API.
+pub async fn steer_inbound(
+    State(state): State<AppState>,
+    Path((id, key)): Path<(Uuid, String)>,
+) -> AppResult<Json<ChannelResponse>> {
+    let channel = state.store.get_channel(id).await?;
+    crate::app::channels::claim_and_guide_queued_input(&state, &channel, key)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(
+        response(&state, state.store.get_channel(id).await?).await?,
+    ))
+}
+
+/// Web queue "remove" action for a WeChat message.
+pub async fn remove_inbound(
+    State(state): State<AppState>,
+    Path((id, key)): Path<(Uuid, String)>,
+) -> AppResult<Json<ChannelResponse>> {
+    if !state.store.cancel_channel_input(id, key).await? {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(
+        response(&state, state.store.get_channel(id).await?).await?,
+    ))
 }

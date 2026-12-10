@@ -29,6 +29,75 @@ export function normalizeLooseStrongMarkdown(content: string): string {
   return parts.join('');
 }
 
+/** Turn channel file markers into download links without touching code examples. */
+export function normalizeChannelFileMarkers(content: string): string {
+  const parts = content.split(/(\r\n|\r|\n)/);
+  let fence: { marker: string; length: number } | null = null;
+
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = parts[index];
+    const fenceMatch = line.match(/^(?: {0,3}>[ \t]?)* {0,3}(`{3,}|~{3,})/);
+
+    if (fence) {
+      if (
+        fenceMatch
+        && fenceMatch[1][0] === fence.marker
+        && fenceMatch[1].length >= fence.length
+        && line.slice(fenceMatch[0].length).trim() === ''
+      ) {
+        fence = null;
+      }
+      continue;
+    }
+
+    if (fenceMatch) {
+      fence = { marker: fenceMatch[1][0], length: fenceMatch[1].length };
+      continue;
+    }
+
+    parts[index] = normalizeFileMarkersOutsideInlineCode(line);
+  }
+
+  return parts.join('');
+}
+
+function normalizeFileMarkersOutsideInlineCode(line: string): string {
+  let result = '';
+  let plainStart = 0;
+  let cursor = 0;
+
+  while (cursor < line.length) {
+    if (line[cursor] !== '`' || isEscapedMarkdownCharacter(line, cursor)) {
+      cursor += 1;
+      continue;
+    }
+
+    const openingStart = cursor;
+    while (line[cursor] === '`') cursor += 1;
+    const markerLength = cursor - openingStart;
+    const closingEnd = findClosingBacktickRun(line, cursor, markerLength);
+
+    if (closingEnd === -1) continue;
+
+    result += replaceFileMarkers(line.slice(plainStart, openingStart));
+    result += line.slice(openingStart, closingEnd);
+    plainStart = closingEnd;
+    cursor = closingEnd;
+  }
+
+  return result + replaceFileMarkers(line.slice(plainStart));
+}
+
+function replaceFileMarkers(value: string): string {
+  return value.replace(/\[\[file:([^\]\r\n]+)\]\]/gi, (match, rawPath: string, offset: number) => {
+    if (isEscapedMarkdownCharacter(value, offset)) return match;
+    const path = rawPath.trim();
+    if (!path) return match;
+    const name = path.split(/[\\/]/).pop()?.trim().replace(/[[\]\r\n]/g, ' ') || '附件';
+    return `[📎 ${name}](weiagent-file:${encodeURIComponent(path)})`;
+  });
+}
+
 function normalizeInlineStrongSpacing(line: string): string {
   let result = '';
   let plainStart = 0;

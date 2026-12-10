@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { normalizeLooseStrongMarkdown } from './markdownFormatting';
+import { normalizeChannelFileMarkers, normalizeLooseStrongMarkdown } from './markdownFormatting';
 
 describe('normalizeLooseStrongMarkdown', () => {
   test('moves spaces inside loose strong markers to the outside', () => {
@@ -54,5 +54,24 @@ describe('normalizeLooseStrongMarkdown', () => {
     expect(normalizeLooseStrongMarkdown('***最高温 *** *** 33°C***')).toBe(
       '***最高温 *** *** 33°C***',
     );
+  });
+});
+
+describe('normalizeChannelFileMarkers', () => {
+  it('turns workspace file markers into download links', () => {
+    expect(normalizeChannelFileMarkers('报告：[[file:attachments/报告.pdf]]')).toBe(
+      '报告：[📎 报告.pdf](weiagent-file:attachments%2F%E6%8A%A5%E5%91%8A.pdf)',
+    );
+  });
+
+  it('leaves fenced, inline, and escaped examples untouched', () => {
+    const content = [
+      '```text',
+      '[[file:a.pdf]]',
+      '```',
+      '`[[file:b.pdf]]`',
+      '\\[[file:c.pdf]]',
+    ].join('\n');
+    expect(normalizeChannelFileMarkers(content)).toBe(content);
   });
 });

@@ -3,7 +3,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue},
     middleware,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -11,8 +11,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::app::{
     AppState,
     handlers::{
-        agents, assets, channels, conversations, groups, ip_proxies, llm_logs, providers, scheduling,
-        settings, skills, tools,
+        agents, assets, channels, conversations, groups, ip_proxies, llm_logs, providers,
+        scheduling, settings, skills, tools,
     },
     security::enforce_api_security,
     static_assets::serve_frontend,
@@ -48,11 +48,22 @@ fn no_store() -> SetResponseHeaderLayer<HeaderValue> {
 fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppState> {
     Router::new()
         .route("/api/channels", get(channels::list).post(channels::create))
-        .route("/api/channels/{id}", put(channels::update).delete(channels::delete))
+        .route(
+            "/api/channels/{id}",
+            put(channels::update).delete(channels::delete),
+        )
         .route("/api/channels/{id}/login", post(channels::login))
         .route("/api/channels/{id}/pin", post(channels::pin))
         .route("/api/channels/{id}/disconnect", post(channels::disconnect))
         .route("/api/channels/{id}/retry", post(channels::retry))
+        .route(
+            "/api/channels/{id}/inbound/{key}/steer",
+            post(channels::steer_inbound),
+        )
+        .route(
+            "/api/channels/{id}/inbound/{key}",
+            delete(channels::remove_inbound),
+        )
         .route("/api/groups", get(groups::list).post(groups::create))
         .route(
             "/api/groups/{group_id}",
@@ -71,7 +82,10 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             "/api/conversations/{conversation_id}/group-tasks/{dispatch_id}",
             axum::routing::delete(groups::cancel_task),
         )
-        .route("/api/conversations/{conversation_id}/group-tasks/{dispatch_id}/retry-coordinator", post(groups::retry_coordinator))
+        .route(
+            "/api/conversations/{conversation_id}/group-tasks/{dispatch_id}/retry-coordinator",
+            post(groups::retry_coordinator),
+        )
         .route(
             "/api/conversations/{conversation_id}/group-stop",
             post(groups::stop),
@@ -180,6 +194,7 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
         )
         .route("/api/assets/local", get(assets::read_local_asset))
         .route("/api/assets/image", get(assets::read_local_asset))
+        .route("/api/assets/file", get(assets::download_local_file))
         .route("/api/assets/remote", get(assets::read_remote_asset))
         .route(
             "/api/conversations/{conversation_id}/runs",

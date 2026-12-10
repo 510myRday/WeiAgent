@@ -26,6 +26,8 @@ pub enum AppError {
     AddressInUse(SocketAddr),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("channel paused: {0}")]
+    ChannelPaused(String),
     #[error("process error: {0}")]
     Process(String),
     #[error("database error: {0}")]
@@ -49,6 +51,7 @@ impl IntoResponse for AppError {
             AppError::NotFound => StatusCode::NOT_FOUND,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::Conflict(_) => StatusCode::CONFLICT,
+            AppError::ChannelPaused(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Storage(_)
             | AppError::Json(_)
             | AppError::Llm(_)
@@ -59,9 +62,10 @@ impl IntoResponse for AppError {
         };
 
         let public_message = match status {
-            StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::CONFLICT => {
-                self.to_string()
-            }
+            StatusCode::BAD_REQUEST
+            | StatusCode::NOT_FOUND
+            | StatusCode::CONFLICT
+            | StatusCode::SERVICE_UNAVAILABLE => self.to_string(),
             _ => {
                 let error_id = Uuid::new_v4();
                 tracing::error!(%error_id, error = %self, "request failed");

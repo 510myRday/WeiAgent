@@ -13,6 +13,7 @@ use axum::{
 use serde::Deserialize;
 
 const MAX_INLINE_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_LOCAL_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 50_000_000;
 const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -81,6 +82,71 @@ pub async fn read_local_asset(
         .header(header::CONTENT_DISPOSITION, "inline")
         .header("x-content-type-options", "nosniff")
         .header("referrer-policy", "no-referrer")
+        .body(Body::from(bytes))
+        .map_err(|error| AppError::Process(error.to_string()))
+}
+
+/// Download a non-image workspace/skill file referenced by a reply marker.
+pub async fn download_local_file(
+    State(state): State<AppState>,
+    Query(query): Query<LocalAssetQuery>,
+) -> AppResult<Response> {
+    let skill_roots = state
+        .skill_manager
+        .settings(None)
+        .await?
+        .defaults
+        .into_iter()
+        .map(|skill| PathBuf::from(skill.root_dir))
+        .collect::<Vec<_>>();
+    let path = resolve_local_download_path(
+        &query.path,
+        &state.store.terminal_workspace_dir,
+        &skill_roots,
+    )
+    .await?;
+    let metadata = tokio::fs::metadata(&path).await?;
+    if !metadata.is_file() {
+        return Err(AppError::NotFound);
+    }
+    if metadata.len() > MAX_LOCAL_DOWNLOAD_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "local file exceeds the {} MB download limit",
+            MAX_LOCAL_DOWNLOAD_BYTES / 1024 / 1024
+        )));
+    }
+
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(&path).await?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCAL_DOWNLOAD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > MAX_LOCAL_DOWNLOAD_BYTES {
+        return Err(AppError::BadRequest(
+            "local file exceeds the download limit".into(),
+        ));
+    }
+
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("download");
+    let content_type = mime_guess::from_path(&path)
+        .first_raw()
+        .unwrap_or("application/octet-stream");
+    let disposition = format!(
+        "attachment; filename=\"download\"; filename*=UTF-8''{}",
+        urlencoding::encode(name)
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff")
         .body(Body::from(bytes))
         .map_err(|error| AppError::Process(error.to_string()))
 }
@@ -225,6 +291,38 @@ async fn resolve_local_asset_path(
         }
     }
 
+    Err(AppError::NotFound)
+}
+
+async fn resolve_local_download_path(
+    raw_path: &str,
+    relative_root: &std::path::Path,
+    skill_roots: &[PathBuf],
+) -> AppResult<PathBuf> {
+    let requested = path_from_local_source(raw_path)?;
+    let mut roots = vec![relative_root.to_path_buf()];
+    roots.extend(skill_roots.iter().cloned());
+    let candidates = if requested.is_absolute() {
+        vec![requested]
+    } else {
+        roots
+            .iter()
+            .map(|root| root.join(&requested))
+            .collect::<Vec<_>>()
+    };
+    for candidate in candidates {
+        let Ok(path) = tokio::fs::canonicalize(&candidate).await else {
+            continue;
+        };
+        for root in &roots {
+            let Ok(root) = tokio::fs::canonicalize(root).await else {
+                continue;
+            };
+            if path.starts_with(root) {
+                return Ok(path);
+            }
+        }
+    }
     Err(AppError::NotFound)
 }
 

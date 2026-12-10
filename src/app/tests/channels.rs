@@ -44,15 +44,692 @@ async fn channel_test_state() -> (
     (state, group, channel)
 }
 
+fn write_valid_png(path: &std::path::Path) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let bytes = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
 fn channel_input(key: &str, text: &str) -> crate::domain::channels::ChannelInput {
     crate::domain::channels::ChannelInput {
         key: key.into(),
+        reply_to_id: key.into(),
         text: text.into(),
         context_token: "private-context".into(),
         conversation_id: None,
         unsupported: false,
+        attachments: Vec::new(),
+        quote: None,
         run_id: None,
+        queued_notice_sent: false,
     }
+}
+
+#[tokio::test]
+async fn channel_input_queue_only_exposes_ordered_pending_messages() {
+    let (state, _, channel) = channel_test_state().await;
+    let running = channel_input("running", "already running");
+    let mut pending = channel_input("pending", "  first\n queued  ");
+    pending.conversation_id = Some(channel.conversation_id);
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![running.clone(), pending],
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .resolve_channel_input(channel.id, running, "running")
+        .await
+        .unwrap();
+
+    let queue = state
+        .store
+        .channel_input_queue(channel.id, 10)
+        .await
+        .unwrap();
+    assert_eq!(queue.total, 1);
+    assert_eq!(queue.items.len(), 1);
+    assert_eq!(queue.items[0].key, "pending");
+    assert_eq!(
+        queue.items[0].conversation_id,
+        Some(channel.conversation_id)
+    );
+    assert_eq!(queue.items[0].preview, "first queued");
+    assert_eq!(queue.items[0].attachment_count, 0);
+}
+
+#[tokio::test]
+async fn running_channel_keeps_follow_up_queued_and_acknowledges_it_once() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![channel_input("follow-up", "check the second case")],
+        )
+        .await
+        .unwrap();
+
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+    let rows = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "follow-up");
+    assert_eq!(rows[0].conversation_id, Some(channel.conversation_id));
+    assert!(rows[0].queued_notice_sent);
+    assert!(rows[0].run_id.is_none());
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (1, 0)
+    );
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.id, "queued:follow-up:0");
+    assert!(delivery.text.contains("消息已排队"));
+    assert!(delivery.text.contains("/引导"));
+    assert!(delivery.text.contains("/guide"));
+
+    // The same pending row must not send another acknowledgement while the
+    // original task is still running. The second poll still has to release its
+    // atomic claim so `/引导` and the web queue can select the row.
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (1, 0)
+    );
+    let rows = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "follow-up");
+
+    // Once the active task ends, the next inbox poll starts the queued message
+    // without requiring another WeChat message or a restarted channel worker.
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+    drop(registration);
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+    let rows = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let queued_run = rows[0].run_id.expect("queued message starts a new run");
+    state
+        .run_manager
+        .wait_for_terminal(queued_run)
+        .await
+        .unwrap();
+    assert!(
+        state
+            .store
+            .read_conversation_messages(channel.conversation_id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|message| message.content == "check the second case")
+    );
+}
+
+#[tokio::test]
+async fn queued_message_stays_guideable_after_repeated_inbox_polls() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "queued-cursor".into(),
+            vec![channel_input("thanks", "谢谢")],
+        )
+        .await
+        .unwrap();
+
+    // The first poll sends the queue acknowledgement. Subsequent polls used to
+    // claim the row and return early, making it invisible to `/引导` and the
+    // normal worker after the active task completed.
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "guide-cursor".into(),
+            vec![channel_input("guide", "/引导 ＃1")],
+        )
+        .await
+        .unwrap();
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+
+    assert!(
+        state
+            .store
+            .pending_channel_inputs(channel.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the guided queue item must not remain pending"
+    );
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    assert!(history.iter().any(|message| message.content == "谢谢"));
+    let subscription = state
+        .run_manager
+        .subscribe(registration.info.id, 0)
+        .unwrap();
+    assert!(subscription.replay.iter().any(|event| {
+        matches!(
+            &event.event,
+            crate::app::agent_executor::AgentRunEvent::User(message)
+                if message.content == "谢谢"
+        )
+    }));
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn guidance_without_a_running_task_becomes_an_ordinary_message() {
+    let (state, _, channel) = channel_test_state().await;
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![channel_input("guide", "/引导 继续检查这个场景")],
+        )
+        .await
+        .unwrap();
+
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+    let rows = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "继续检查这个场景");
+    let run_id = rows[0].run_id.expect("ordinary message starts a run");
+    state.run_manager.wait_for_terminal(run_id).await.unwrap();
+
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|message| message.content == "继续检查这个场景")
+    );
+}
+
+#[tokio::test]
+async fn guidance_while_running_reaches_the_active_task_instead_of_the_queue() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![channel_input("guide", "/guide focus on the failing test")],
+        )
+        .await
+        .unwrap();
+
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+    assert!(
+        state
+            .store
+            .pending_channel_inputs(channel.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|message| message.content == "focus on the failing test")
+    );
+    let subscription = state
+        .run_manager
+        .subscribe(registration.info.id, 0)
+        .unwrap();
+    assert!(subscription.replay.iter().any(|event| {
+        matches!(
+            &event.event,
+            crate::app::agent_executor::AgentRunEvent::User(message)
+                if message.content == "focus on the failing test"
+        )
+    }));
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.id, "guide:guide:0");
+    assert!(delivery.text.contains("已引导当前任务"));
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn bare_guidance_promotes_the_oldest_queued_message_into_the_active_run() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![
+                channel_input("queued", "also check the second case"),
+                channel_input("guide", "/引导"),
+            ],
+        )
+        .await
+        .unwrap();
+
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+
+    assert!(
+        state
+            .store
+            .pending_channel_inputs(channel.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the promoted queue item must not also remain queued"
+    );
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|message| message.content == "also check the second case")
+    );
+    let subscription = state
+        .run_manager
+        .subscribe(registration.info.id, 0)
+        .unwrap();
+    assert!(subscription.replay.iter().any(|event| {
+        matches!(
+            &event.event,
+            crate::app::agent_executor::AgentRunEvent::User(message)
+                if message.content == "also check the second case"
+        )
+    }));
+    let mut deliveries = Vec::new();
+    while let Some(delivery) = state.store.next_channel_delivery(channel.id).await.unwrap() {
+        state
+            .store
+            .finish_channel_delivery(channel.id, delivery.id.clone(), true)
+            .await
+            .unwrap();
+        deliveries.push(delivery);
+    }
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|delivery| delivery.id.starts_with("queued:"))
+            .count(),
+        1
+    );
+    assert!(deliveries.iter().any(|delivery| {
+        delivery.id.starts_with("guide-queue:")
+            && delivery.text.contains("已引导排队消息")
+            && delivery.text.contains("also check the second case")
+    }));
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn queue_listing_and_numbered_guidance_select_the_requested_message() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![
+                channel_input("first", "first queued"),
+                channel_input("second", "second queued"),
+                channel_input("queue", "/queue"),
+                channel_input("guide", "/引导 ＃2"),
+            ],
+        )
+        .await
+        .unwrap();
+
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+
+    let remaining = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, "first");
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|message| message.content == "second queued")
+    );
+    assert!(
+        !history
+            .iter()
+            .any(|message| message.content == "first queued")
+    );
+
+    let mut deliveries = Vec::new();
+    while let Some(delivery) = state.store.next_channel_delivery(channel.id).await.unwrap() {
+        state
+            .store
+            .finish_channel_delivery(channel.id, delivery.id.clone(), true)
+            .await
+            .unwrap();
+        deliveries.push(delivery);
+        if deliveries.len() >= 10 {
+            break;
+        }
+    }
+    assert!(deliveries.iter().any(|delivery| {
+        delivery.text.contains("排队消息 · 2 条")
+            && delivery.text.contains("first queued")
+            && delivery.text.contains("second queued")
+    }));
+    assert!(
+        deliveries
+            .iter()
+            .any(|delivery| { delivery.text.contains("已引导排队消息：second queued") })
+    );
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn web_queue_steer_action_reuses_running_guidance_and_removes_the_item() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![channel_input("queued", "also check the deployment")],
+        )
+        .await
+        .unwrap();
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+
+    let response = crate::app::handlers::channels::steer_inbound(
+        axum::extract::State(state.clone()),
+        axum::extract::Path((channel.id, "queued".to_string())),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert!(response.inbound_queue.items.is_empty());
+    assert!(
+        state
+            .store
+            .pending_channel_inputs(channel.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|message| message.content == "also check the deployment")
+    );
+    let subscription = state
+        .run_manager
+        .subscribe(registration.info.id, 0)
+        .unwrap();
+    assert!(subscription.replay.iter().any(|event| {
+        matches!(
+            &event.event,
+            crate::app::agent_executor::AgentRunEvent::User(message)
+                if message.content == "also check the deployment"
+        )
+    }));
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn web_queue_remove_action_cancels_the_pending_item() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![channel_input("queued", "do not run this")],
+        )
+        .await
+        .unwrap();
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+
+    let response = crate::app::handlers::channels::remove_inbound(
+        axum::extract::State(state.clone()),
+        axum::extract::Path((channel.id, "queued".to_string())),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert!(response.inbound_queue.items.is_empty());
+    assert!(
+        state
+            .store
+            .pending_channel_inputs(channel.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    assert!(
+        !history
+            .iter()
+            .any(|message| message.content == "do not run this")
+    );
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn slash_remove_cancels_the_selected_queued_message() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![
+                channel_input("first", "keep this queued"),
+                channel_input("second", "remove this queued"),
+                channel_input("remove", "/删除 ＃2"),
+            ],
+        )
+        .await
+        .unwrap();
+
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+
+    let remaining = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, "first");
+    let mut reply = None;
+    while let Some(delivery) = state.store.next_channel_delivery(channel.id).await.unwrap() {
+        state
+            .store
+            .finish_channel_delivery(channel.id, delivery.id.clone(), true)
+            .await
+            .unwrap();
+        if delivery.text.contains("已移除排队消息 #2") {
+            reply = Some(delivery);
+            break;
+        }
+    }
+    assert!(reply.is_some());
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn bare_guidance_without_queued_messages_reports_the_empty_queue() {
+    let (state, _, channel) = channel_test_state().await;
+    let registration = state.run_manager.create(channel.conversation_id).unwrap();
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "cursor".into(),
+            vec![channel_input("guide", "/guide")],
+        )
+        .await
+        .unwrap();
+
+    crate::app::channels::process_inbox(&state, channel.id)
+        .await
+        .unwrap();
+
+    assert!(
+        state
+            .store
+            .pending_channel_inputs(channel.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(delivery.text.contains("当前没有排队消息可引导"));
+    state.run_manager.finish(
+        registration.info.id,
+        crate::domain::AgentRunStatus::Completed,
+        None,
+    );
 }
 
 #[tokio::test]
@@ -488,7 +1165,7 @@ async fn channel_captures_late_replies_once_and_does_not_expose_reasoning_or_too
 
 #[tokio::test]
 async fn channel_recovery_does_not_repeat_started_work_and_filters_stale_credentials() {
-    let (state, _, channel) = channel_test_state().await;
+    let (state, group, channel) = channel_test_state().await;
     state
         .store
         .receive_channel_inputs(
@@ -507,7 +1184,8 @@ async fn channel_recovery_does_not_repeat_started_work_and_filters_stale_credent
             .unwrap()
             .is_empty()
     );
-    let input = channel_input("interrupted", "do something");
+    let mut input = channel_input("interrupted", "do something");
+    input.conversation_id = Some(channel.conversation_id);
     state
         .store
         .receive_channel_inputs(
@@ -523,6 +1201,16 @@ async fn channel_recovery_does_not_repeat_started_work_and_filters_stale_credent
         .resolve_channel_input(channel.id, input.clone(), "processing")
         .await
         .unwrap();
+    state
+        .store
+        .arm_channel_reply_quote(
+            channel.id,
+            channel.conversation_id,
+            "7536082586269357573".into(),
+            "private-context".into(),
+        )
+        .await
+        .unwrap();
     state.store.recover_channel_inputs().await.unwrap();
     assert!(
         state
@@ -532,16 +1220,49 @@ async fn channel_recovery_does_not_repeat_started_work_and_filters_stale_credent
             .unwrap()
             .is_empty()
     );
-    assert!(
-        state
-            .store
-            .next_channel_delivery(channel.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .text
-            .contains("重启")
+    let interruption = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(interruption.text.contains("重启"));
+    state
+        .store
+        .finish_channel_delivery(channel.id, interruption.id, true)
+        .await
+        .unwrap();
+
+    let mut reply = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "reply after restart".into(),
     );
+    reply.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[reply])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+    let after_restart = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after_restart.text.contains("reply after restart"));
+    assert!(after_restart.quote.is_empty());
+    state
+        .store
+        .finish_channel_delivery(channel.id, after_restart.id, true)
+        .await
+        .unwrap();
     state
         .store
         .receive_channel_inputs(
@@ -573,6 +1294,153 @@ async fn channel_recovery_does_not_repeat_started_work_and_filters_stale_credent
     ] {
         assert!(!public.contains(secret), "{secret}");
     }
+}
+
+#[tokio::test]
+async fn channel_recovery_restores_claimed_queue_messages_to_pending() {
+    let (state, _, channel) = channel_test_state().await;
+    let input = channel_input("claimed", "still waiting");
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "accepted".into(),
+            vec![input],
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        state
+            .store
+            .claim_pending_channel_input(channel.id, "claimed".into())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let queued = state.store.queued_channel_inputs(channel.id).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].key, "claimed");
+
+    state.store.recover_channel_inputs().await.unwrap();
+
+    let pending = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].key, "claimed");
+    assert_eq!(pending[0].text, "still waiting");
+    assert!(
+        state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn stale_channel_claims_return_to_the_queue_but_fresh_claims_are_leased() {
+    let (state, _, channel) = channel_test_state().await;
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            channel.token.clone(),
+            "accepted".into(),
+            vec![channel_input("leased", "still waiting")],
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        state
+            .store
+            .claim_pending_channel_input(channel.id, "leased".into())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        state
+            .store
+            .pending_channel_inputs(channel.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        state
+            .store
+            .reclaim_stale_channel_inputs(channel.id, 30)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        state
+            .store
+            .reclaim_stale_channel_inputs(channel.id, 0)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let pending = state
+        .store
+        .pending_channel_inputs(channel.id)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].key, "leased");
+    assert_eq!(pending[0].text, "still waiting");
+}
+
+#[tokio::test]
+async fn session_pauses_defer_delivery_without_spending_retry_attempts() {
+    let (state, _, channel) = channel_test_state().await;
+    state
+        .store
+        .queue_channel_text(
+            channel.id,
+            "paused-delivery".into(),
+            "retry after the session resumes".into(),
+            "private-context".into(),
+        )
+        .await
+        .unwrap();
+
+    for _ in 0..5 {
+        state
+            .store
+            .defer_channel_delivery(channel.id, "paused-delivery:0".into())
+            .await
+            .unwrap();
+    }
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.id, "paused-delivery:0");
+
+    // A later ordinary failure consumes only this one attempt, not the five
+    // temporary pauses above.
+    let failed = state
+        .store
+        .finish_channel_delivery(channel.id, delivery.id, false)
+        .await
+        .unwrap();
+    assert!(!failed);
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (1, 0)
+    );
 }
 
 #[tokio::test]
@@ -703,6 +1571,14 @@ async fn channel_login_races_cannot_restore_disconnected_credentials() {
                 status: "waiting".into(),
                 pin: None,
                 expires_at: Utc::now() + chrono::Duration::minutes(5),
+                bind_owner_mode: "self".into(),
+                bot_spam_ticket: None,
+                ticket_expires_at: None,
+                auth_url: None,
+                auth_status: None,
+                verify_pin: false,
+                qr_refresh_count: 0,
+                auth_refresh_count: 0,
             });
             Ok(())
         })
@@ -763,6 +1639,71 @@ async fn channel_login_races_cannot_restore_disconnected_credentials() {
 }
 
 #[tokio::test]
+async fn extension_commands_list_enabled_items_and_reject_chinese_aliases() {
+    let (state, _, channel) = channel_test_state().await;
+    let help = crate::app::channels::commands::control(&state, &channel, "/帮助")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(help.contains("WeiAgent 指令卡"));
+    assert!(help.contains("「/queue」「/排队」"));
+    assert!(help.contains("扩展（仅英文）"));
+
+    for command in ["/skill", "/mcp", "/tool"] {
+        let listing = crate::app::channels::commands::control(&state, &channel, command)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(listing.contains("已启用"), "{command}: {listing}");
+        assert!(listing.contains("此命令仅支持英文"), "{command}: {listing}");
+    }
+
+    let shortcuts = crate::app::channels::commands::control(&state, &channel, "/shortcuts")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(shortcuts.contains("快捷项") || shortcuts.contains("当前没有已启用"));
+    assert!(shortcuts.contains("仅支持英文"), "{shortcuts}");
+
+    for chinese in ["/技能", "/MCP服务", "/工具"] {
+        assert!(
+            crate::app::channels::commands::control(&state, &channel, chinese)
+                .await
+                .is_err(),
+            "{chinese}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn english_tool_shortcut_selection_produces_web_shortcut_metadata() {
+    let (state, _, channel) = channel_test_state().await;
+    let request = crate::app::channels::commands::request(
+        &state,
+        &channel,
+        "/tool #1 查一下最新资料",
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        request
+            .content
+            .starts_with("请优先帮我使用「网络搜索」工具。")
+    );
+    assert!(request.content.ends_with("查一下最新资料"));
+    assert_eq!(
+        request.shortcut_actions,
+        vec![crate::domain::ChatShortcutAction {
+            kind: crate::domain::ChatShortcutKind::BuiltinTool,
+            id: "web_search".into(),
+            name: "网络搜索".into(),
+        }]
+    );
+}
+
+#[tokio::test]
 async fn channel_approvals_are_limited_to_the_bound_conversation() {
     let (state, group, channel) = channel_test_state().await;
     let other = state
@@ -815,4 +1756,551 @@ async fn channel_approvals_are_limited_to_the_bound_conversation() {
     );
     state.approval_manager.cancel("unrelated");
     drop(unrelated);
+}
+
+#[tokio::test]
+async fn no_local_size_ceiling_so_a_60mb_file_is_queued_as_media() {
+    let (state, group, channel) = channel_test_state().await;
+    let mut inbound = channel_input("7536082586269357577", "把大文件发我");
+    inbound.conversation_id = Some(channel.conversation_id);
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            "private-token".into(),
+            "cursor".into(),
+            vec![inbound],
+        )
+        .await
+        .unwrap();
+    let attachments = state.store.terminal_workspace_dir.join("attachments");
+    std::fs::create_dir_all(&attachments).unwrap();
+    let huge = std::fs::File::create(attachments.join("huge.bin")).unwrap();
+    huge.set_len(60 * 1024 * 1024).unwrap();
+    drop(huge);
+
+    let mut message = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "[[file:attachments/huge.bin]]".into(),
+    );
+    message.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[message])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+
+    let huge = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let media = huge.media.as_ref().unwrap();
+    assert_eq!(media.kind, crate::domain::channels::MediaKind::File);
+    assert!(media.path.ends_with("attachments/huge.bin"));
+}
+
+#[tokio::test]
+async fn captures_media_reply_quotes_the_inbound_message_and_skips_outside_files() {
+    use crate::domain::channels::MediaKind;
+
+    let (state, group, channel) = channel_test_state().await;
+    let mut inbound = channel_input("7536082586269357576", "看图");
+    inbound.conversation_id = Some(channel.conversation_id);
+    state
+        .store
+        .receive_channel_inputs(
+            channel.id,
+            "private-token".into(),
+            "cursor".into(),
+            vec![inbound],
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .arm_channel_reply_quote(
+            channel.id,
+            channel.conversation_id,
+            "7536082586269357576".into(),
+            "private-context".into(),
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .update_channel(channel.id, |channel| {
+            channel.context_token = "newer-channel-context".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let attachments = state.store.terminal_workspace_dir.join("attachments");
+    std::fs::create_dir_all(&attachments).unwrap();
+    write_valid_png(&attachments.join("chart.png"));
+    std::fs::write(attachments.join("report.html"), b"<html></html>").unwrap();
+    let huge = std::fs::File::create(attachments.join("huge.bin")).unwrap();
+    huge.set_len(60 * 1024 * 1024).unwrap();
+    drop(huge);
+
+    let mut message = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "报告好了 ![走势](attachments/chart.png)\n\n[[file:attachments/report.html]]\n\n[[image:/etc/hosts]]\n\n[[file:attachments/huge.bin]]"
+            .into(),
+    );
+    message.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[message])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+
+    let text = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(text.text.contains("报告好了"));
+    assert!(!text.text.contains("chart.png"));
+    assert_eq!(text.quote, "7536082586269357576");
+    assert_eq!(text.context_token, "private-context");
+    assert!(text.media.is_none());
+    state
+        .store
+        .finish_channel_delivery(channel.id, text.id, true)
+        .await
+        .unwrap();
+
+    let image = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let image_media = image.media.as_ref().unwrap();
+    assert_eq!(image_media.kind, MediaKind::Image);
+    assert!(image_media.path.ends_with("attachments/chart.png"));
+    assert!(image.quote.is_empty());
+    state
+        .store
+        .finish_channel_delivery(channel.id, image.id, true)
+        .await
+        .unwrap();
+
+    let file = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let file_media = file.media.as_ref().unwrap();
+    assert_eq!(file_media.kind, MediaKind::File);
+    assert!(file_media.path.ends_with("attachments/report.html"));
+    state
+        .store
+        .finish_channel_delivery(channel.id, file.id, true)
+        .await
+        .unwrap();
+
+    let notice = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(notice.media.is_none());
+    assert!(notice.text.contains("没能发出"));
+    assert!(notice.text.contains("另有 1 个附件超过单条最多 3 个的上限"));
+    assert!(!notice.text.contains("huge.bin"));
+    state
+        .store
+        .finish_channel_delivery(channel.id, notice.id, true)
+        .await
+        .unwrap();
+    assert!(
+        state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn quote_uses_the_message_after_arming_and_is_consumed_once() {
+    let (state, group, channel) = channel_test_state().await;
+    let mut old = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "old reply".into(),
+    );
+    old.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[old])
+        .await
+        .unwrap();
+
+    state
+        .store
+        .arm_channel_reply_quote(
+            channel.id,
+            channel.conversation_id,
+            "7536082586269357575".into(),
+            "private-context".into(),
+        )
+        .await
+        .unwrap();
+    let mut fresh = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "fresh reply".into(),
+    );
+    fresh.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[fresh])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+
+    let old_delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(old_delivery.text.contains("old reply"));
+    assert!(old_delivery.quote.is_empty());
+    state
+        .store
+        .finish_channel_delivery(channel.id, old_delivery.id, true)
+        .await
+        .unwrap();
+
+    let fresh_delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fresh_delivery.text.contains("fresh reply"));
+    assert_eq!(fresh_delivery.quote, "7536082586269357575");
+    state
+        .store
+        .finish_channel_delivery(channel.id, fresh_delivery.id, true)
+        .await
+        .unwrap();
+
+    let mut later = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "later reply".into(),
+    );
+    later.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[later])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+    let later_delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(later_delivery.text.contains("later reply"));
+    assert!(later_delivery.quote.is_empty());
+}
+
+#[tokio::test]
+async fn finalizing_a_run_without_a_reply_clears_quote_and_context() {
+    let (state, group, channel) = channel_test_state().await;
+    state
+        .store
+        .arm_channel_reply_quote(
+            channel.id,
+            channel.conversation_id,
+            "7536082586269357572".into(),
+            "old-inbound-context".into(),
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .finalize_channel_reply_quote(channel.id, channel.conversation_id)
+        .await
+        .unwrap();
+    state
+        .store
+        .update_channel(channel.id, |channel| {
+            channel.context_token = "new-latest-context".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut reply = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "later unrelated reply".into(),
+    );
+    reply.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[reply])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(delivery.quote.is_empty());
+    assert_eq!(delivery.context_token, "new-latest-context");
+}
+
+#[tokio::test]
+async fn finalizing_a_completed_run_does_not_leak_its_context_to_later_replies() {
+    let (state, group, channel) = channel_test_state().await;
+    state
+        .store
+        .arm_channel_reply_quote(
+            channel.id,
+            channel.conversation_id,
+            String::new(),
+            "run-inbound-context".into(),
+        )
+        .await
+        .unwrap();
+    let mut first = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "reply from the completed run".into(),
+    );
+    first.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[first])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+    let first_delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_delivery.context_token, "run-inbound-context");
+    state
+        .store
+        .finish_channel_delivery(channel.id, first_delivery.id, true)
+        .await
+        .unwrap();
+
+    state
+        .store
+        .finalize_channel_reply_quote(channel.id, channel.conversation_id)
+        .await
+        .unwrap();
+    state
+        .store
+        .update_channel(channel.id, |channel| {
+            channel.context_token = "next-inbound-context".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut second = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "later reply".into(),
+    );
+    second.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[second])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+    let second_delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_delivery.context_token, "next-inbound-context");
+}
+
+#[tokio::test]
+async fn non_numeric_client_ids_are_not_sent_as_reply_quotes() {
+    let (state, group, channel) = channel_test_state().await;
+    state
+        .store
+        .arm_channel_reply_quote(
+            channel.id,
+            channel.conversation_id,
+            "client-fallback".into(),
+            "private-context".into(),
+        )
+        .await
+        .unwrap();
+    let mut reply = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "reply with fallback id".into(),
+    );
+    reply.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[reply])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(delivery.quote.is_empty());
+}
+
+#[tokio::test]
+async fn long_reply_only_quotes_its_first_chunk() {
+    let (state, group, channel) = channel_test_state().await;
+    state
+        .store
+        .arm_channel_reply_quote(
+            channel.id,
+            channel.conversation_id,
+            "7536082586269357574".into(),
+            "private-context".into(),
+        )
+        .await
+        .unwrap();
+    let mut reply = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "长消息".repeat(2_000),
+    );
+    reply.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[reply])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+
+    let first = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.quote, "7536082586269357574");
+    state
+        .store
+        .finish_channel_delivery(channel.id, first.id, true)
+        .await
+        .unwrap();
+    let second = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(second.text.starts_with("[2/"));
+    assert!(second.quote.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_image_content_is_reported_instead_of_sent() {
+    let (state, group, channel) = channel_test_state().await;
+    let attachments = state.store.terminal_workspace_dir.join("attachments");
+    std::fs::create_dir_all(&attachments).unwrap();
+    std::fs::write(attachments.join("fake.png"), b"not really a png").unwrap();
+    let mut reply = crate::app::groups::message(
+        channel.conversation_id,
+        group.coordinator_agent_id,
+        ChatRole::Assistant,
+        "[[image:attachments/fake.png]]".into(),
+    );
+    reply.status = crate::domain::ChatMessageStatus::Done;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[reply])
+        .await
+        .unwrap();
+    state
+        .store
+        .capture_channel_replies(channel.id)
+        .await
+        .unwrap();
+    let notice = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(notice.media.is_none());
+    assert!(notice.text.contains("fake.png"));
+    assert!(notice.text.contains("不是有效图片"));
 }

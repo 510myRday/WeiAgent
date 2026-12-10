@@ -366,8 +366,7 @@ fn compact_error(value: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        QUALITY_ANTHROPIC_URL, QUALITY_GOOGLE_URL, QUALITY_GROK_URL, QUALITY_OPENAI_URL,
-        QualityApi,
+        QUALITY_ANTHROPIC_URL, QUALITY_GOOGLE_URL, QUALITY_GROK_URL, QUALITY_OPENAI_URL, QualityApi,
     };
 
     #[test]

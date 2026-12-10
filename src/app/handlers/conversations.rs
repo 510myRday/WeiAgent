@@ -484,6 +484,14 @@ pub async fn steer_run(
         state
             .run_manager
             .record_event(run_id, AgentRunEvent::User(message));
+    } else {
+        // The executor also emits this message when it consumes guidance at the
+        // next safe model turn. Emitting it on admission makes the running web
+        // conversation show the guidance immediately; the durable message id
+        // lets the client deduplicate the later consumption event.
+        state
+            .run_manager
+            .record_event(run_id, AgentRunEvent::User(message));
     }
     Ok(())
 }

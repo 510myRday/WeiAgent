@@ -136,9 +136,10 @@ pub(crate) async fn execute_web_search_with_status_updates(
             )
             .await;
             let succeeded = batch.iter().any(|execution| {
-                execution.output.as_ref().is_some_and(|output| {
-                    !output.results.is_empty()
-                })
+                execution
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| !output.results.is_empty())
             });
             attempts.extend(batch);
             if succeeded {

@@ -1,6 +1,6 @@
-pub mod channels;
 pub mod agents;
 pub mod avatar;
+pub mod channels;
 pub mod chat;
 pub mod conversations;
 pub mod groups;

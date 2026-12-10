@@ -1132,8 +1132,11 @@ export function deleteChannel(id: string): Promise<void> {
   return request(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export function connectChannel(id: string): Promise<import('./types').ChatChannel> {
-  return request(`/api/channels/${encodeURIComponent(id)}/login`, { method: 'POST' }, undefined, 45000);
+export function connectChannel(
+  id: string,
+  options: import('./types').ChannelConnectOptions = {},
+): Promise<import('./types').ChatChannel> {
+  return request(`/api/channels/${encodeURIComponent(id)}/login`, { method: 'POST', body: JSON.stringify(options) }, undefined, 45000);
 }
 
 export function disconnectChannel(id: string): Promise<void> {
@@ -1146,4 +1149,18 @@ export function submitChannelPin(id: string, pin: string): Promise<void> {
 
 export function retryChannelMessages(id: string): Promise<void> {
   return request(`/api/channels/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+}
+
+export function steerChannelQueuedMessage(
+  channelId: string,
+  key: string,
+): Promise<import('./types').ChatChannel> {
+  return request(`/api/channels/${encodeURIComponent(channelId)}/inbound/${encodeURIComponent(key)}/steer`, { method: 'POST' });
+}
+
+export function removeChannelQueuedMessage(
+  channelId: string,
+  key: string,
+): Promise<import('./types').ChatChannel> {
+  return request(`/api/channels/${encodeURIComponent(channelId)}/inbound/${encodeURIComponent(key)}`, { method: 'DELETE' });
 }

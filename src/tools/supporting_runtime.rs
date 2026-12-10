@@ -1276,10 +1276,7 @@ fn extract_zip<R: Read + Seek>(reader: R, destination: &Path) -> AppResult<()> {
             #[cfg(unix)]
             if let Some(mode) = unix_mode {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(
-                    &output,
-                    std::fs::Permissions::from_mode(mode & 0o777),
-                )?;
+                std::fs::set_permissions(&output, std::fs::Permissions::from_mode(mode & 0o777))?;
             }
         }
     }

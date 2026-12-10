@@ -104,9 +104,7 @@ pub async fn search(
             })
         })
         .collect();
-    Ok(ProviderSearchOutput {
-        results,
-    })
+    Ok(ProviderSearchOutput { results })
 }
 
 pub async fn extract(

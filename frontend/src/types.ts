@@ -673,11 +673,29 @@ export type ChatChannel = {
   conversation_title: string | null;
   pending_messages: number;
   failed_messages: number;
+  inbound_queue: {
+    total: number;
+    items: Array<{
+      key: string;
+      conversation_id: string | null;
+      preview: string;
+      attachment_count: number;
+    }>;
+  };
   qr_content: string | null;
   login_status: string | null;
   login_expires_at: string | null;
+  binding_mode: 'self' | 'other' | null;
+  auth_url: string | null;
+  auth_status: number | null;
+  verify_pin: boolean;
   last_received_at: string | null;
   last_sent_at: string | null;
 };
 
 export type ChatChannelPayload = Pick<ChatChannel, 'name' | 'group_id' | 'conversation_id' | 'enabled'>;
+
+export type ChannelConnectOptions = {
+  bind_owner_mode?: 'self' | 'other';
+  verify_pin?: boolean;
+};

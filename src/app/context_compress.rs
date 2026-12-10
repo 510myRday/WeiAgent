@@ -192,11 +192,132 @@ pub fn build_llm_messages(
         history.drain(..=index);
         history.insert(0, summary);
     }
-    history
+    let history = history
         .into_iter()
         .filter(|message| message.system_event.is_none())
         .map(clear_message_usage)
+        .collect();
+    normalize_tool_protocol(history)
+}
+
+const PROTOCOL_INTERRUPTED_TOOL_REASON: &str = "Tool execution was interrupted before a result was received. Do not assume it completed; retry the tool if needed.";
+
+/// OpenAI-compatible providers require every assistant `tool_calls` message to
+/// be followed immediately by one `tool` message per call, in call order.
+///
+/// Guidance is persisted as soon as it is accepted so it cannot be lost, which
+/// means it can legitimately land between a persisted assistant tool call and
+/// the tool result that was still executing. Replaying that raw order makes the
+/// upstream reject the next request with "No tool output found for tool call".
+/// Normalize the LLM-facing projection without rewriting the user's transcript:
+/// lift matching tool results into place, synthesize an interrupted result for
+/// a missing call, and drop orphan results that have no preceding call.
+fn normalize_tool_protocol(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    if !messages.iter().any(|message| {
+        message.role == ChatRole::Tool
+            || (message.role == ChatRole::Assistant && message.tool_calls.is_some())
+    }) {
+        return messages;
+    }
+    let mut messages: Vec<Option<ChatMessage>> = messages.into_iter().map(Some).collect();
+
+    let mut results_by_call: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        let Some(message) = message else { continue };
+        if message.role == ChatRole::Tool
+            && let Some(call_id) = message
+                .tool_call_id
+                .as_deref()
+                .filter(|call_id| !call_id.is_empty())
+        {
+            results_by_call
+                .entry(call_id.to_string())
+                .or_default()
+                .push(index);
+        }
+    }
+
+    enum ProtocolEntry {
+        Existing(usize),
+        Synthetic(ChatMessage),
+    }
+
+    let mut consumed = vec![false; messages.len()];
+    let mut entries = Vec::with_capacity(messages.len());
+    for (index, message) in messages.iter().enumerate() {
+        let Some(message) = message else { continue };
+        if consumed[index] {
+            continue;
+        }
+        if message.role == ChatRole::Tool {
+            // A tool result without a preceding assistant tool call is not
+            // valid protocol history. It cannot be attached to anything later.
+            consumed[index] = true;
+            continue;
+        }
+        entries.push(ProtocolEntry::Existing(index));
+        if message.role == ChatRole::Assistant
+            && let Some(calls) = message
+                .tool_calls
+                .as_ref()
+                .and_then(|calls| calls.as_array())
+        {
+            for call in calls {
+                let Some(call_id) = call.get("id").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                let result_index = results_by_call.get(call_id).and_then(|candidates| {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|candidate| !consumed[*candidate])
+                });
+                if let Some(result_index) = result_index {
+                    consumed[result_index] = true;
+                    entries.push(ProtocolEntry::Existing(result_index));
+                } else {
+                    entries.push(ProtocolEntry::Synthetic(interrupted_tool_message(
+                        message, call_id,
+                    )));
+                }
+            }
+        }
+        consumed[index] = true;
+    }
+
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            ProtocolEntry::Existing(index) => messages[index]
+                .take()
+                .expect("protocol history entry is consumed exactly once"),
+            ProtocolEntry::Synthetic(message) => message,
+        })
         .collect()
+}
+
+fn interrupted_tool_message(assistant: &ChatMessage, call_id: &str) -> ChatMessage {
+    ChatMessage {
+        id: Uuid::new_v4(),
+        agent_id: assistant.agent_id,
+        conversation_id: assistant.conversation_id,
+        role: ChatRole::Tool,
+        content: serde_json::to_string(&crate::domain::ToolResult::Interrupted {
+            reason: PROTOCOL_INTERRUPTED_TOOL_REASON.to_string(),
+        })
+        .unwrap_or_else(|_| "{}".to_string()),
+        reasoning_content: None,
+        openai_response_items: Vec::new(),
+        status: ChatMessageStatus::Done,
+        created_at: Utc::now(),
+        tool_calls: None,
+        tool_call_id: Some(call_id.to_string()),
+        attachments: Vec::new(),
+        usage: None,
+        shortcut_actions: Vec::new(),
+        system_event: None,
+    }
 }
 
 /// Force a compaction pass for the manual `/compress` command.
@@ -1150,6 +1271,88 @@ mod tests {
             shortcut_actions: Vec::new(),
             system_event: None,
         }
+    }
+
+    fn tool_call_message(call_ids: &[&str]) -> ChatMessage {
+        let mut message = msg(ChatRole::Assistant, "");
+        message.tool_calls = Some(serde_json::Value::Array(
+            call_ids
+                .iter()
+                .map(|id| {
+                    serde_json::json!({
+                        "id": id,
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"}
+                    })
+                })
+                .collect(),
+        ));
+        message
+    }
+
+    fn tool_result_message(call_id: &str, content: &str) -> ChatMessage {
+        let mut message = msg(ChatRole::Tool, content);
+        message.tool_call_id = Some(call_id.to_string());
+        message
+    }
+
+    #[test]
+    fn reorders_tool_results_interrupted_by_guidance() {
+        let user = msg(ChatRole::User, "start");
+        let assistant = tool_call_message(&["call-1", "call-2"]);
+        let guidance = msg(ChatRole::User, "also check the second case");
+        let first = tool_result_message("call-1", "first result");
+        let second = tool_result_message("call-2", "second result");
+        let final_answer = msg(ChatRole::Assistant, "done");
+
+        let built = build_llm_messages(
+            vec![user, assistant, guidance, first, second, final_answer],
+            None,
+            None,
+        );
+
+        let roles: Vec<_> = built.iter().map(|message| message.role.clone()).collect();
+        assert_eq!(
+            roles,
+            vec![
+                ChatRole::User,
+                ChatRole::Assistant,
+                ChatRole::Tool,
+                ChatRole::Tool,
+                ChatRole::User,
+                ChatRole::Assistant,
+            ]
+        );
+        assert_eq!(built[2].tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(built[3].tool_call_id.as_deref(), Some("call-2"));
+        assert_eq!(built[4].content, "also check the second case");
+    }
+
+    #[test]
+    fn synthesizes_missing_tool_results_in_call_order() {
+        let assistant = tool_call_message(&["call-1", "call-2"]);
+        let missing_second = tool_result_message("call-1", "first result");
+
+        let built = build_llm_messages(vec![assistant, missing_second], None, None);
+
+        assert_eq!(built.len(), 3);
+        assert_eq!(built[0].role, ChatRole::Assistant);
+        assert_eq!(built[1].role, ChatRole::Tool);
+        assert_eq!(built[1].tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(built[2].role, ChatRole::Tool);
+        assert_eq!(built[2].tool_call_id.as_deref(), Some("call-2"));
+        assert!(built[2].content.contains("interrupted"));
+    }
+
+    #[test]
+    fn drops_orphan_tool_results_without_a_matching_call() {
+        let user = msg(ChatRole::User, "continue");
+        let orphan = tool_result_message("orphan", "stale result");
+
+        let built = build_llm_messages(vec![orphan, user], None, None);
+
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0].role, ChatRole::User);
     }
 
     #[test]
