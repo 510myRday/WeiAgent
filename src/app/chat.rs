@@ -144,10 +144,7 @@ async fn prepare_chat_inner(
         .read_settings()
         .await?
         .goal_loop_iterations
-        .clamp(
-            1,
-            crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS,
-        );
+        .clamp(1, crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS);
     let agent = state.store.get_agent(conversation.agent_id).await?;
     let provider = state
         .store
@@ -480,7 +477,9 @@ pub(crate) fn append_text_only_attachment_references(
     if !content.is_empty() {
         content.push('\n');
     }
-    content.push_str("Image references available to tools (the selected chat model cannot view them directly):");
+    content.push_str(
+        "Image references available to tools (the selected chat model cannot view them directly):",
+    );
     for attachment in attachments {
         content.push_str(&format!(
             "\n- id={} name={:?} type={}",

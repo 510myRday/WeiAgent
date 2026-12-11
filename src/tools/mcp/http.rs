@@ -20,6 +20,35 @@ use crate::{
     error::{AppError, AppResult},
 };
 
+const AUTH_REQUIRED_MESSAGE: &str = "MCP authorization is required; the browser login flow has been started. Retry after completing it.";
+
+/// `http_request` reports a 401 as an `AppError::Llm` whose display text is
+/// prefixed with "llm request error: ". Match the inner message so the OAuth
+/// challenge is still detected and the browser authorization flow can start.
+fn http_unauthorized_challenge(error: &AppError) -> Option<Option<&str>> {
+    let AppError::Llm(message) = error else {
+        return None;
+    };
+    let payload = message.strip_prefix("MCP_HTTP_UNAUTHORIZED|")?;
+    let challenge = payload.split('|').next().filter(|value| !value.is_empty());
+    Some(challenge)
+}
+
+async fn reauthorize_after_http_error(
+    auth: &Arc<McpAuthRuntime>,
+    server: &McpServer,
+    error: AppError,
+) -> AppError {
+    let Some(challenge) = http_unauthorized_challenge(&error) else {
+        return error;
+    };
+    match auth.handle_http_unauthorized(server, challenge).await {
+        Ok(true) => AppError::Llm(AUTH_REQUIRED_MESSAGE.to_string()),
+        Ok(false) => error,
+        Err(auth_error) => auth_error,
+    }
+}
+
 pub(super) async fn rpc_streamable_http(
     auth: &Arc<McpAuthRuntime>,
     server: &McpServer,
@@ -75,19 +104,7 @@ pub(super) async fn rpc_streamable_http(
         {
             Ok(value) => value,
             Err(error) => {
-                let message = error.to_string();
-                let challenge = message
-                    .strip_prefix("MCP_HTTP_UNAUTHORIZED|")
-                    .and_then(|value| value.split('|').next())
-                    .filter(|value| !value.is_empty());
-                if challenge.is_some() || message.starts_with("MCP_HTTP_UNAUTHORIZED|") {
-                    auth.handle_http_unauthorized(server, challenge).await?;
-                    return Err(AppError::Llm(
-                        "MCP authorization is required; the browser login flow has been started. Retry after completing it.".to_string(),
-                    ));
-                } else {
-                    return Err(error);
-                }
+                return Err(reauthorize_after_http_error(auth, server, error).await);
             }
         };
         session = init.1;
@@ -95,7 +112,7 @@ pub(super) async fn rpc_streamable_http(
         if let Some(version) = init.0.get("protocolVersion").and_then(Value::as_str) {
             protocol_version = version.to_string();
         }
-        let _ = http_request(
+        if let Err(error) = http_request(
             &client,
             url,
             http_auth,
@@ -104,9 +121,12 @@ pub(super) async fn rpc_streamable_http(
             &protocol_version,
             None,
         )
-        .await?;
+        .await
+        {
+            return Err(reauthorize_after_http_error(auth, server, error).await);
+        }
         if let Some((method, params)) = request {
-            let (value, _) = http_request(
+            let (value, _) = match http_request(
                 &client,
                 url,
                 http_auth,
@@ -115,7 +135,13 @@ pub(super) async fn rpc_streamable_http(
                 &protocol_version,
                 Some(2),
             )
-            .await?;
+            .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    return Err(reauthorize_after_http_error(auth, server, error).await);
+                }
+            };
             Ok(value)
         } else {
             Ok(json!({}))
@@ -174,10 +200,21 @@ pub(super) async fn rpc_sse(
         .send()
         .await
         .map_err(|error| AppError::Llm(error.to_string()))?;
-    if !stream_response.status().is_success() {
+    let stream_status = stream_response.status();
+    if stream_status == reqwest::StatusCode::UNAUTHORIZED {
+        let challenge = stream_response
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok());
+        match auth.handle_http_unauthorized(server, challenge).await {
+            Ok(true) => return Err(AppError::Llm(AUTH_REQUIRED_MESSAGE.to_string())),
+            Ok(false) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if !stream_status.is_success() {
         return Err(AppError::Llm(format!(
-            "MCP SSE endpoint returned {}",
-            stream_response.status()
+            "MCP SSE endpoint returned {stream_status}"
         )));
     }
     let endpoint_data = read_sse_event(&mut stream_response, timeout_duration).await?;
@@ -609,4 +646,35 @@ pub(super) fn parse_sse_json(text: &str) -> Result<Value, serde_json::Error> {
         }
     }
     serde_json::from_str(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_unauthorized_challenge_inside_llm_error() {
+        let error = AppError::Llm(
+            "MCP_HTTP_UNAUTHORIZED|Bearer resource_metadata=\"http://127.0.0.1:3773/.well-known/oauth-protected-resource/mcp\"|{\"error\":\"invalid_mcp_credential\"}"
+                .to_string(),
+        );
+        assert_eq!(
+            http_unauthorized_challenge(&error),
+            Some(Some(
+                "Bearer resource_metadata=\"http://127.0.0.1:3773/.well-known/oauth-protected-resource/mcp\""
+            ))
+        );
+    }
+
+    #[test]
+    fn detects_unauthorized_without_challenge() {
+        let error = AppError::Llm("MCP_HTTP_UNAUTHORIZED||{\"error\":\"invalid\"}".to_string());
+        assert_eq!(http_unauthorized_challenge(&error), Some(None));
+    }
+
+    #[test]
+    fn ignores_unrelated_llm_errors() {
+        let error = AppError::Llm("connection refused".to_string());
+        assert_eq!(http_unauthorized_challenge(&error), None);
+    }
 }

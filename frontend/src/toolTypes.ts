@@ -120,6 +120,149 @@ export type WebSearchKeyDeleteResponse = {
   source: WebSearchSourceConfig;
 };
 
+export type CodingAgentRuntimeMode = 'approval-required' | 'full-access';
+
+export type CodingAgentToolConfig = {
+  enabled: boolean;
+  mcp_server_id?: string | null;
+  project_id?: string | null;
+  provider_instance_id?: string | null;
+  model?: string | null;
+  runtime_mode: CodingAgentRuntimeMode;
+  allow_full_access: boolean;
+  timeout_seconds: number;
+};
+
+export type CodingAgentToolOverrides = {
+  enabled?: boolean;
+  mcp_server_id?: string | null;
+  project_id?: string | null;
+  provider_instance_id?: string | null;
+  model?: string | null;
+  runtime_mode?: CodingAgentRuntimeMode;
+  allow_full_access?: boolean;
+  timeout_seconds?: number;
+};
+
+export type CodingAgentProject = {
+  id: string;
+  title: string;
+  workspace_root?: string | null;
+};
+
+export type CodingAgentModel = {
+  id: string;
+  label?: string | null;
+};
+
+export type CodingAgentProvider = {
+  provider_instance_id: string;
+  driver_kind: string;
+  display_name?: string | null;
+  models: CodingAgentModel[];
+  runtime_modes: string[];
+  can_run_child_task: boolean;
+  can_run_cross_provider_child_task: boolean;
+};
+
+export type CodingAgentCapabilities = {
+  projects: CodingAgentProject[];
+  providers: CodingAgentProvider[];
+  inherited_provider_instance_id?: string | null;
+  inherited_model?: string | null;
+  runtime_mode?: string | null;
+};
+
+export type CodingAgentConnection = {
+  server: McpServer;
+  auth: McpAuthState;
+};
+
+export type T3CodeRuntimeStatus = {
+  installed: boolean;
+  executable?: string | null;
+  version?: string | null;
+  source?: string | null;
+  running: boolean;
+  managed: boolean;
+  pid?: number | null;
+  web_url: string;
+  mcp_url: string;
+  access_url: string;
+  providers_url: string;
+  log_path: string;
+  last_error?: string | null;
+  /** Latest release advertised by the upstream T3 Code release channel. */
+  latest_version?: string | null;
+  /** True when the installed version is older than the latest release. */
+  update_available?: boolean;
+  /** One-time browser pairing URL printed by T3 Code when it starts. */
+  pairing_url?: string | null;
+  /** One-time browser pairing token printed by T3 Code when it starts. */
+  pairing_token?: string | null;
+  install_supported: boolean;
+  install_hint: string;
+};
+
+export type CodingAgentVendorStatus = {
+  driver_kind: string;
+  display_name: string;
+  installed: boolean;
+  executable?: string | null;
+  version?: string | null;
+  source?: string | null;
+  login_state: 'signed_in' | 'signed_out' | 'unknown' | 'not_installed';
+  login_detail?: string | null;
+  /** WeiAgent can launch this client's browser sign-in flow. */
+  login_supported: boolean;
+  /** Human-readable sign-in command or hint. */
+  login_command?: string | null;
+  /** WeiAgent can clear this client's stored credentials. */
+  logout_supported: boolean;
+  install_supported: boolean;
+  install_hint: string;
+  docs_url: string;
+};
+
+export type CodingAgentRuntimeOperation = {
+  kind:
+    | 'install_t3'
+    | 'update_t3'
+    | 'install_provider'
+    | 'login_provider'
+    | 'logout_provider';
+  provider?: string | null;
+  message: string;
+  started_at: string;
+  in_progress: boolean;
+  error?: string | null;
+};
+
+export type CodingAgentRuntimeStatus = {
+  platform: string;
+  supported: boolean;
+  t3_code: T3CodeRuntimeStatus;
+  providers: CodingAgentVendorStatus[];
+  operation?: CodingAgentRuntimeOperation | null;
+};
+
+export type CodingAgentThread = {
+  id: string;
+  project_id: string;
+  title: string;
+  status: string;
+  provider_instance_id?: string | null;
+  model?: string | null;
+  runtime_mode?: string | null;
+  link?: string | null;
+  updated_at?: string | null;
+};
+
+export type CodingAgentLogTail = {
+  path: string;
+  lines: string[];
+};
+
 export type AgentToolsConfig = {
   max_llm_iterations: number;
   terminal: {
@@ -142,6 +285,7 @@ export type AgentToolsConfig = {
     progress_interval: number;
   };
   image_generation: ImageGenerationToolConfig;
+  coding_agent: CodingAgentToolConfig;
 };
 
 export type ImageGenerationToolConfig = {
@@ -174,6 +318,7 @@ export type AgentToolsOverrides = {
     provider_id?: string | null;
     model_id?: string | null;
   };
+  coding_agent: CodingAgentToolOverrides;
 };
 
 export type AgentToolsSettings = {
@@ -237,6 +382,7 @@ export type McpServer = {
   description: string;
   enabled: boolean;
   supports_parallel_tool_calls?: boolean;
+  expose_tools_to_model?: boolean;
   provider?: string | null;
   provider_url?: string | null;
   logo_url?: string | null;
@@ -267,6 +413,7 @@ export type McpServerDraft = {
   description: string;
   enabled: boolean;
   supports_parallel_tool_calls: boolean;
+  expose_tools_to_model: boolean;
   provider?: string | null;
   provider_url?: string | null;
   logo_url?: string | null;

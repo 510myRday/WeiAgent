@@ -102,6 +102,9 @@ async fn main() -> AppResult<()> {
         components = environment_status.components.len(),
         "Local environment status"
     );
+    let coding_agent_runtime = Arc::new(
+        tools::coding_agent_runtime::CodingAgentRuntimeManager::new(&config.data_dir)?,
+    );
     let terminal_manager = tools::terminal::TerminalManager::new(environment_runtime.clone());
     let terminal_cleanup = tokio::spawn(terminal_manager.clone().cleanup_loop());
     let tool_registry = Arc::new(tools::registry::ToolRegistry::with_builtin_tools());
@@ -121,6 +124,7 @@ async fn main() -> AppResult<()> {
         terminal_manager,
         approval_manager,
         environment_runtime,
+        coding_agent_runtime,
         tool_registry,
         mcp_manager,
         skill_manager,

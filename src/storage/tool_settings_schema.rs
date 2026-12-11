@@ -6,6 +6,7 @@ use crate::error::AppResult;
 
 const TOOL_SETTINGS_SCHEMA_VERSION: i64 = 14;
 const IMAGE_GENERATION_SCHEMA_VERSION: i64 = 37;
+const CODING_AGENT_SCHEMA_VERSION: i64 = 39;
 
 const TOOL_SETTINGS_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tool_settings (
@@ -348,6 +349,7 @@ pub(super) fn ensure_tool_settings_schema(conn: &Connection) -> AppResult<()> {
         )?;
     }
     migrate_image_generation_settings(conn)?;
+    migrate_coding_agent_settings(conn)?;
     if !applied {
         conn.execute(
             "UPDATE tool_settings
@@ -450,6 +452,45 @@ fn migrate_image_generation_settings(conn: &Connection) -> AppResult<()> {
             IMAGE_GENERATION_SCHEMA_VERSION,
             "tool_settings_image_generation_v37",
             now_rfc3339(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn migrate_coding_agent_settings(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS coding_agent_tool_settings (
+            scope_type TEXT NOT NULL CHECK (scope_type IN ('default', 'agent')),
+            scope_id TEXT NOT NULL,
+            config_json TEXT NOT NULL
+                CHECK (json_valid(config_json) AND json_type(config_json) = 'object'),
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (scope_type, scope_id)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS coding_agent_threads (
+            conversation_id TEXT NOT NULL CHECK (length(conversation_id) = 36),
+            mcp_server_id TEXT NOT NULL CHECK (length(mcp_server_id) = 36),
+            project_id TEXT NOT NULL CHECK (length(trim(project_id)) > 0),
+            thread_id TEXT NOT NULL CHECK (length(trim(thread_id)) > 0),
+            title TEXT NOT NULL,
+            last_run_id TEXT,
+            last_status TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (conversation_id, mcp_server_id, project_id)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS idx_coding_agent_threads_conversation
+            ON coding_agent_threads(conversation_id, updated_at DESC);",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO app_schema_migrations (version, name, applied_at)
+         VALUES (?1, ?2, ?3)",
+        params![
+            CODING_AGENT_SCHEMA_VERSION,
+            "coding_agent_v39",
+            now_rfc3339()
         ],
     )?;
     Ok(())

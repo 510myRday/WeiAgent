@@ -1,5 +1,6 @@
 import {
   BookMarked,
+  Bot,
   BookOpen,
   Cable,
   FileSearch,
@@ -39,6 +40,9 @@ function builtinToolIcon(name: string) {
       return <FileSearch size={TOOL_ICON_SIZE} aria-hidden="true" />;
     case 'task_planning':
       return <ListChecks size={TOOL_ICON_SIZE} aria-hidden="true" />;
+    case 't3_code_delegate':
+    case 't3_code_config':
+      return <Bot size={TOOL_ICON_SIZE} aria-hidden="true" />;
     case 'builtin_skills':
       return <BookOpen size={TOOL_ICON_SIZE} aria-hidden="true" />;
     default:

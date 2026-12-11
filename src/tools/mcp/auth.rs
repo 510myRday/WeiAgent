@@ -413,7 +413,10 @@ impl McpAuthRuntime {
             auth.last_error = None;
         })
         .await;
-        open_browser_url(authorize_url.as_str()).map_err(AppError::Process)?;
+        if let Err(error) = open_browser_url(authorize_url.as_str()) {
+            self.mark_error(server.id, error.clone()).await;
+            return Err(AppError::Process(error));
+        }
         let runtime = self.clone();
         let server_id = server.id;
         let task = tokio::spawn(async move {
@@ -571,9 +574,16 @@ impl McpAuthRuntime {
             McpAuthStatus::AuthPending
                 | McpAuthStatus::BrowserOpened
                 | McpAuthStatus::WaitingCallback
-                | McpAuthStatus::Authorized
         ) {
             return Ok(true);
+        }
+        if matches!(
+            current.status,
+            McpAuthStatus::Authorized | McpAuthStatus::Connected
+        ) {
+            // The server rejected a credential we previously considered valid.
+            // Drop the persisted token/state so authorization can start fresh.
+            self.clear(server.id).await;
         }
         let has_configured_oauth = matches!(
             &server.transport,
@@ -591,10 +601,6 @@ impl McpAuthRuntime {
         let params = parse_authenticate_params(challenge);
         let resource_metadata = params.get("resource_metadata").cloned();
         let authorization_uri = params.get("authorization_uri").cloned();
-        let scope = params
-            .get("scope")
-            .cloned()
-            .unwrap_or_else(|| "mcp:connect".to_string());
         let client = reqwest::Client::new();
         let resource = if let Some(url) = resource_metadata {
             client
@@ -612,6 +618,7 @@ impl McpAuthRuntime {
         } else {
             Value::Null
         };
+        let scope = resolve_oauth_scope(&params, &resource);
         let issuer = resource
             .get("authorization_servers")
             .and_then(Value::as_array)
@@ -693,6 +700,12 @@ impl McpAuthRuntime {
             .ok_or_else(|| {
                 AppError::Llm("MCP OAuth registration response has no client_id".to_string())
             })?;
+        let scopes = scope
+            .split_whitespace()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
         let config = McpOAuthConfig {
             authorize_url: authorize_url.to_string(),
             token_url: token_url.to_string(),
@@ -701,7 +714,11 @@ impl McpAuthRuntime {
                 .get("client_secret")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            scopes: vec!["mcp:connect".to_string()],
+            scopes: if scopes.is_empty() {
+                vec!["mcp:connect".to_string()]
+            } else {
+                scopes
+            },
             redirect_port: Some(redirect_port),
             redirect_uri: Some(redirect_uri),
         };
@@ -795,6 +812,26 @@ pub(super) fn extract_authorize_url(line: &str, lower: &str) -> Option<String> {
     })
 }
 
+fn resolve_oauth_scope(params: &HashMap<String, String>, resource: &Value) -> String {
+    params
+        .get("scope")
+        .cloned()
+        .or_else(|| {
+            resource
+                .get("scopes_supported")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "mcp:connect".to_string())
+}
+
 pub(super) fn parse_authenticate_params(value: &str) -> HashMap<String, String> {
     let mut result = HashMap::new();
     let Some(rest) = value.split_once(' ').map(|(_, rest)| rest) else {
@@ -857,5 +894,36 @@ pub(super) fn open_browser_url(url: &str) -> Result<(), String> {
     #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
     {
         Err("automatic browser opening is unsupported on this operating system".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_scope_prefers_challenge_scope() {
+        let params = parse_authenticate_params(r#"Bearer scope="mcp:connect""#);
+        let resource = serde_json::json!({"scopes_supported": ["orchestration:read"]});
+        assert_eq!(resolve_oauth_scope(&params, &resource), "mcp:connect");
+    }
+
+    #[test]
+    fn oauth_scope_falls_back_to_resource_metadata_scopes() {
+        let params =
+            parse_authenticate_params(r#"Bearer resource_metadata="https://example.test/mcp""#);
+        let resource = serde_json::json!({
+            "scopes_supported": ["orchestration:read", "orchestration:operate"]
+        });
+        assert_eq!(
+            resolve_oauth_scope(&params, &resource),
+            "orchestration:read orchestration:operate"
+        );
+    }
+
+    #[test]
+    fn oauth_scope_uses_default_when_metadata_is_missing() {
+        let params = parse_authenticate_params("Bearer");
+        assert_eq!(resolve_oauth_scope(&params, &Value::Null), "mcp:connect");
     }
 }

@@ -180,5 +180,4 @@ mod tests {
         assert!(normalize_goal_loop_iterations(0).is_err());
         assert!(normalize_goal_loop_iterations(MAX_GOAL_LOOP_ITERATIONS + 1).is_err());
     }
-
 }

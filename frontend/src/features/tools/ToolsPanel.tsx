@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Cable, CircleCheck, CircleOff, Globe, Image as ImageIcon, ListChecks, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Bot, Cable, CircleCheck, CircleOff, Globe, Image as ImageIcon, ListChecks, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
 
 import type { Agent, ModelProvider } from '../../types';
 import type { McpAuthState, McpServer, McpServerDraft, McpTransport } from '../../toolTypes';
@@ -16,6 +16,7 @@ import { McpServerDialog } from './McpServerDialog';
 import { McpServerIcon } from './McpServerIcon';
 import { McpServerSettings } from './McpServerSettings';
 import { ImageGenerationToolSettings } from '../settings/ImageGenerationToolSettings';
+import { CodingAgentToolSettings } from '../settings/CodingAgentToolSettings';
 
 interface ToolsPanelProps {
   agents: Agent[];
@@ -24,7 +25,7 @@ interface ToolsPanelProps {
   onBackToList: () => void;
   onOpenIpProxies: () => void;
 }
-type BuiltinToolKey = 'terminal' | 'web_search' | 'task_planning' | 'image_generation';
+type BuiltinToolKey = 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'coding_agent';
 type ActiveTool = { kind: 'builtin'; key: BuiltinToolKey } | { kind: 'mcp'; id: string };
 
 const toolDefs: {
@@ -37,6 +38,7 @@ const toolDefs: {
   { key: 'web_search', icon: Globe, getLabel: (t) => t('tools.webSearch.name'), getDesc: (t) => t('tools.webSearch.description') },
   { key: 'task_planning', icon: ListChecks, getLabel: (t) => t('tools.taskPlanning.name'), getDesc: (t) => t('tools.taskPlanning.description') },
   { key: 'image_generation', icon: ImageIcon, getLabel: (t) => t('tools.imageGeneration.name'), getDesc: (t) => t('tools.imageGeneration.description') },
+  { key: 'coding_agent', icon: Bot, getLabel: (t) => t('tools.codingAgent.name'), getDesc: (t) => t('tools.codingAgent.description') },
 ];
 
 export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpenIpProxies }: ToolsPanelProps) {
@@ -291,6 +293,7 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
                 {activeTool.kind === 'builtin' && activeTool.key === 'web_search' ? <WebSearchToolSettings scope="defaults" agents={agents} onOpenIpProxies={onOpenIpProxies} /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'task_planning' ? <TaskPlanningToolSettings scope="defaults" agents={agents} /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'image_generation' ? <ImageGenerationToolSettings scope="defaults" providers={providers} /> : null}
+                {activeTool.kind === 'builtin' && activeTool.key === 'coding_agent' ? <CodingAgentToolSettings scope="defaults" /> : null}
               </>
             )}
           </div>

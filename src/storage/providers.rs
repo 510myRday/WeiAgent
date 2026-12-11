@@ -94,7 +94,8 @@ impl Store {
                 .any(|agent| agent.model_provider_id == provider.id)
         {
             return Err(AppError::BadRequest(
-                "cannot convert a provider used by agent chat models into an image provider".to_string(),
+                "cannot convert a provider used by agent chat models into an image provider"
+                    .to_string(),
             ));
         }
         let previous_models = provider.models.clone();
@@ -223,9 +224,7 @@ impl Store {
             .database
             .call(move |connection| {
                 let tx = connection.transaction()?;
-                crate::storage::tool_settings::clear_image_generation_bindings_conn(
-                    &tx, id, None,
-                )?;
+                crate::storage::tool_settings::clear_image_generation_bindings_conn(&tx, id, None)?;
                 let deleted = delete_provider_conn(&tx, id)?;
                 if !deleted {
                     return Err(AppError::NotFound);

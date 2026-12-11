@@ -53,6 +53,16 @@ const toolDefaults = {
     provider_id: null,
     model_id: null,
   },
+  coding_agent: {
+    enabled: false,
+    mcp_server_id: null,
+    project_id: null,
+    provider_instance_id: null,
+    model: null,
+    runtime_mode: 'approval-required' as const,
+    allow_full_access: false,
+    timeout_seconds: 900,
+  },
 };
 
 const settings: AppSettings = {

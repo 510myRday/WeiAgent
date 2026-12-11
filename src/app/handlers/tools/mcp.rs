@@ -36,6 +36,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>) -> AppResult<Json<V
         .list_servers()
         .await?
         .into_iter()
+        .filter(|server| !server.is_t3_code_integration())
         .map(|server| server.redacted())
         .collect();
     Ok(Json(servers))
@@ -50,7 +51,7 @@ pub async fn read_mcp_server(
         .list_servers()
         .await?
         .into_iter()
-        .find(|server| server.id == server_id)
+        .find(|server| server.id == server_id && !server.is_t3_code_integration())
         .map(|server| Json(server.redacted()))
         .ok_or(AppError::NotFound)
 }
@@ -260,19 +261,7 @@ pub async fn read_agent_mcp_config(
 ) -> AppResult<Json<McpAgentSettings>> {
     state.store.get_agent(agent_id).await?;
     let settings = state.store.read_mcp_agent_settings(agent_id).await?;
-    Ok(Json(McpAgentSettings {
-        defaults: settings
-            .defaults
-            .into_iter()
-            .map(|server| server.redacted())
-            .collect(),
-        overrides: settings.overrides,
-        effective: settings
-            .effective
-            .into_iter()
-            .map(|server| server.redacted())
-            .collect(),
-    }))
+    Ok(Json(redact_agent_mcp_settings(settings)))
 }
 
 pub async fn update_agent_mcp_config(
@@ -285,7 +274,34 @@ pub async fn update_agent_mcp_config(
         .store
         .update_mcp_agent_overrides(agent_id, overrides)
         .await?;
-    Ok(Json(McpAgentSettings {
+    Ok(Json(redact_agent_mcp_settings(settings)))
+}
+
+/// Built-in integrations such as T3 Code are managed from their own tool
+/// settings. They must not appear in the agent's MCP selector, so remove both
+/// the server records and any stale per-agent overrides before returning them.
+fn redact_agent_mcp_settings(mut settings: McpAgentSettings) -> McpAgentSettings {
+    let internal_ids = settings
+        .defaults
+        .iter()
+        .filter(|server| server.is_t3_code_integration())
+        .map(|server| server.id)
+        .collect::<Vec<_>>();
+    settings
+        .defaults
+        .retain(|server| !server.is_t3_code_integration());
+    settings
+        .effective
+        .retain(|server| !server.is_t3_code_integration());
+    settings
+        .overrides
+        .servers
+        .retain(|item| !internal_ids.contains(&item.server_id));
+    settings
+        .overrides
+        .tools
+        .retain(|item| !internal_ids.contains(&item.server_id));
+    McpAgentSettings {
         defaults: settings
             .defaults
             .into_iter()
@@ -297,5 +313,91 @@ pub async fn update_agent_mcp_config(
             .into_iter()
             .map(|server| server.redacted())
             .collect(),
-    }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{McpAgentOverrides, McpServerOverride, McpToolOverride};
+
+    fn server(name: &str, provider: Option<&str>) -> McpServer {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "name": name,
+            "provider": provider
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn hides_t3_code_from_agent_mcp_selection() {
+        let t3 = server("T3 Code", Some("t3code"));
+        let other = server("Docs", Some("docs"));
+        let settings = McpAgentSettings {
+            defaults: vec![t3.clone(), other.clone()],
+            overrides: McpAgentOverrides {
+                servers: vec![
+                    McpServerOverride {
+                        server_id: t3.id,
+                        enabled: Some(false),
+                        customized: true,
+                    },
+                    McpServerOverride {
+                        server_id: other.id,
+                        enabled: Some(true),
+                        customized: false,
+                    },
+                ],
+                tools: vec![
+                    McpToolOverride {
+                        server_id: t3.id,
+                        tool_name: "orchestrator_capabilities".to_string(),
+                        enabled: Some(false),
+                    },
+                    McpToolOverride {
+                        server_id: other.id,
+                        tool_name: "search".to_string(),
+                        enabled: Some(true),
+                    },
+                ],
+            },
+            effective: vec![t3.clone(), other.clone()],
+        };
+
+        let result = redact_agent_mcp_settings(settings);
+
+        assert_eq!(result.defaults.len(), 1);
+        assert_eq!(result.defaults[0].id, other.id);
+        assert_eq!(result.effective.len(), 1);
+        assert_eq!(result.effective[0].id, other.id);
+        assert!(
+            result
+                .overrides
+                .servers
+                .iter()
+                .all(|item| item.server_id != t3.id)
+        );
+        assert!(
+            result
+                .overrides
+                .tools
+                .iter()
+                .all(|item| item.server_id != t3.id)
+        );
+        assert!(
+            result
+                .overrides
+                .servers
+                .iter()
+                .any(|item| item.server_id == other.id)
+        );
+        assert!(
+            result
+                .overrides
+                .tools
+                .iter()
+                .any(|item| item.server_id == other.id)
+        );
+    }
 }

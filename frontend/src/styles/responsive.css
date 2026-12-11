@@ -236,6 +236,19 @@
 }
 
 @media (max-width: 1100px) {
+  .terminal-tool-settings-v2 .setting-row.coding-agent-connect-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .terminal-tool-settings-v2 .coding-agent-connect-row .setting-info {
+    grid-column: 1;
+  }
+
+  .terminal-tool-settings-v2 .coding-agent-connect-row > button {
+    justify-self: start;
+  }
+
   .terminal-tool-settings-v2.is-agent-scope .setting-row {
     grid-template-columns: minmax(0, 1fr) auto;
   }

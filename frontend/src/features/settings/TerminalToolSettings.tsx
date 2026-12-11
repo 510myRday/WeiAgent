@@ -28,6 +28,7 @@ import { PermissionModeControl, type PermissionMode } from './PermissionModeCont
 import { WebSearchToolSettings } from './WebSearchToolSettings';
 import { TaskPlanningToolSettings } from './TaskPlanningToolSettings';
 import { ImageGenerationToolSettings } from './ImageGenerationToolSettings';
+import { CodingAgentToolSettings } from './CodingAgentToolSettings';
 import { McpAgentToolSettings, type McpServerSelection } from '../tools/McpAgentToolSettings';
 import { mergeToolsConfig } from './web-search/utils';
 import {
@@ -48,7 +49,7 @@ interface TerminalToolSettingsProps {
 }
 
 type OverrideField = 'permission_mode' | 'default_timeout_ms' | 'allowed_cwd_roots';
-type AgentToolView = 'list' | 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'mcp';
+type AgentToolView = 'list' | 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'coding_agent' | 'mcp';
 type PendingSave =
   | {
     contextKey: string;
@@ -552,6 +553,14 @@ export function TerminalToolSettings({
     updateOverrides({ ...overrides, image_generation: imageGeneration });
   }
 
+  function setCodingAgentEnabledInherited(inherited: boolean) {
+    if (!overrides || !config) return;
+    const codingAgent = { ...overrides.coding_agent };
+    if (inherited) delete codingAgent.enabled;
+    else codingAgent.enabled = config.coding_agent.enabled;
+    updateOverrides({ ...overrides, coding_agent: codingAgent });
+  }
+
   function setMaxIterationsInherited(inherited: boolean) {
     if (!overrides || !config) return;
     const next = { ...overrides };
@@ -646,6 +655,7 @@ export function TerminalToolSettings({
   const webSearchEnabledInherited = isAgentScope && overrides?.web_search?.enabled === undefined;
   const taskPlanningEnabledInherited = isAgentScope && overrides?.task_planning.enabled === undefined;
   const imageEnabledInherited = isAgentScope && overrides?.image_generation?.enabled === undefined;
+  const codingAgentEnabledInherited = isAgentScope && overrides?.coding_agent?.enabled === undefined;
   const imageProviderId = config?.image_generation.provider_id;
   const imageModelId = config?.image_generation.model_id;
   const selectedImageProvider = providers.find((provider) => provider.id === imageProviderId);
@@ -838,6 +848,50 @@ export function TerminalToolSettings({
               </IconButton>
             </div>
           </div>
+          <div className="agent-tool-row">
+            <div className="agent-tool-row__body">
+              <div className="agent-tool-row__title">
+                <strong>{t('tools.codingAgent.name')}</strong>
+                <span className="mini-status-badge">
+                  <ShieldCheck size={12} />
+                  {t('tools.builtinBadge')}
+                </span>
+              </div>
+              <small>{t('tools.codingAgent.description')}</small>
+              <span className="agent-tool-row__source">{codingAgentEnabledInherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
+            </div>
+            <div className="agent-tool-row__actions">
+              <InheritToggle inherited={Boolean(codingAgentEnabledInherited)} onChange={setCodingAgentEnabledInherited} label={t('tools.terminal.inheritDefault')} />
+              <label className={`toggle-switch${codingAgentEnabledInherited ? ' is-disabled' : ''}`} title={config.coding_agent.enabled ? t('tools.enabled') : t('tools.disabled')}>
+                <input
+                  type="checkbox"
+                  aria-label={t('tools.codingAgent.enabled')}
+                  checked={config.coding_agent.enabled}
+                  disabled={Boolean(codingAgentEnabledInherited) || !config.coding_agent.mcp_server_id}
+                  onChange={(event) => {
+                    if (!overrides) return;
+                    updateOverrides({
+                      ...overrides,
+                      coding_agent: {
+                        ...overrides.coding_agent,
+                        enabled: event.target.checked,
+                      },
+                    });
+                  }}
+                />
+                <span className="toggle-slider" />
+              </label>
+              <IconButton
+                type="button"
+                variant="ghost"
+                className="agent-tool-edit"
+                onClick={() => setAgentToolView('coding_agent')}
+                label={t('tools.editTool')}
+              >
+                <Pencil size={17} />
+              </IconButton>
+            </div>
+          </div>
           <McpAgentToolSettings
             agentId={agentId!}
             view="summary"
@@ -878,6 +932,16 @@ export function TerminalToolSettings({
         scope="agent"
         agentId={agentId}
         providers={providers}
+        onBack={() => setAgentToolView('list')}
+      />
+    );
+  }
+
+  if (isAgentScope && agentToolView === 'coding_agent') {
+    return (
+      <CodingAgentToolSettings
+        scope="agent"
+        agentId={agentId}
         onBack={() => setAgentToolView('list')}
       />
     );

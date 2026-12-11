@@ -181,6 +181,7 @@ export function McpServerDialog({
         ...parsed,
         id: draft.id,
         supports_parallel_tool_calls: parsed.supports_parallel_tool_calls ?? true,
+        expose_tools_to_model: parsed.expose_tools_to_model ?? true,
         provider: parsed.provider ?? null,
         provider_url: parsed.provider_url ?? null,
         logo_url: parsed.logo_url ?? null,
@@ -439,6 +440,9 @@ export function McpServerDialog({
               </div>
             </section>
           )}
+          <div className="mcp-long-running-setting">
+            <div className="mcp-setting-toggle"><div><strong>{t('tools.mcp.exposeToolsToModel')}</strong><small>{t('tools.mcp.exposeToolsToModelHint')}</small></div><label className="toggle-switch"><input id="mcp-expose-tools" aria-label={t('tools.mcp.exposeToolsToModel')} type="checkbox" checked={draft.expose_tools_to_model} onChange={(event) => updateDraft({ expose_tools_to_model: event.target.checked })} /><span className="toggle-slider" /></label></div>
+          </div>
           {!stdioTransport ? <div className="mcp-long-running-setting">
             <div className="mcp-setting-toggle"><div><strong>{t('tools.mcp.parallelToolCalls')}</strong><small>{t('tools.mcp.parallelToolCallsHint')}</small></div><label className="toggle-switch"><input id="mcp-parallel-tool-calls" aria-label={t('tools.mcp.parallelToolCalls')} type="checkbox" checked={draft.supports_parallel_tool_calls} onChange={(event) => updateDraft({ supports_parallel_tool_calls: event.target.checked })} /><span className="toggle-slider" /></label></div>
           </div> : null}

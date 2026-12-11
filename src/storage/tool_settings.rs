@@ -1,3 +1,7 @@
+use super::coding_agent::{
+    read_coding_agent_config_conn, read_coding_agent_overrides_conn, validate_coding_agent_config,
+    write_coding_agent_config_conn, write_coding_agent_overrides_conn,
+};
 use super::tool_settings_schema::ensure_tool_settings_schema;
 use std::collections::HashSet;
 
@@ -111,7 +115,11 @@ impl Store {
             }) else {
                 continue;
             };
-            if !source_provider.models.iter().any(|model| model == &agent.model_id) {
+            if !source_provider
+                .models
+                .iter()
+                .any(|model| model == &agent.model_id)
+            {
                 tracing::warn!(
                     agent_id = %agent.id,
                     provider_id = %source_provider.id,
@@ -120,11 +128,7 @@ impl Store {
                 );
                 continue;
             }
-            migrations.push((
-                agent.id,
-                source_provider.id,
-                agent.model_id.clone(),
-            ));
+            migrations.push((agent.id, source_provider.id, agent.model_id.clone()));
             agent.model_provider_id = chat_provider_id;
             agent.model_id = chat_model_id.clone();
             agent.updated_at = Utc::now();
@@ -137,7 +141,8 @@ impl Store {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 for (agent_id, provider_id, model_id) in migrations {
-                    let mut overrides = read_agent_overrides_conn(&tx, agent_id)?.unwrap_or_default();
+                    let mut overrides =
+                        read_agent_overrides_conn(&tx, agent_id)?.unwrap_or_default();
                     overrides.image_generation.enabled = Some(true);
                     overrides.image_generation.provider_id = Some(provider_id);
                     overrides.image_generation.model_id = Some(model_id);
@@ -478,6 +483,7 @@ fn compact_default_exists(conn: &Connection) -> AppResult<bool> {
 
 fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> AppResult<()> {
     validate_image_generation_binding_conn(conn, &config.image_generation)?;
+    validate_coding_agent_config(&config.coding_agent)?;
     let now = now_rfc3339();
     let roots_json = serde_json::to_string(&config.terminal.allowed_cwd_roots)?;
     conn.execute(
@@ -548,6 +554,8 @@ fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> 
             now,
         ],
     )?;
+
+    write_coding_agent_config_conn(conn, &config.coding_agent)?;
 
     conn.execute("DELETE FROM tool_web_search_sources", [])?;
     for (position, source) in config.web_search.sources.iter().enumerate() {
@@ -633,6 +641,10 @@ fn write_agent_overrides_conn(
             "DELETE FROM tool_settings WHERE scope_type = 'agent' AND scope_id = ?1",
             [&agent_id],
         )?;
+        conn.execute(
+            "DELETE FROM coding_agent_tool_settings WHERE scope_type = 'agent' AND scope_id = ?1",
+            [&agent_id],
+        )?;
         return Ok(());
     }
 
@@ -710,11 +722,16 @@ fn write_agent_overrides_conn(
                 .progress_interval
                 .map(|value| i64::from(value.clamp(1, MAX_TASK_PLAN_PROGRESS_INTERVAL))),
             overrides.image_generation.enabled.map(bool_to_i64),
-            overrides.image_generation.provider_id.map(|id| id.to_string()),
+            overrides
+                .image_generation
+                .provider_id
+                .map(|id| id.to_string()),
             overrides.image_generation.model_id,
             now,
         ],
     )?;
+
+    write_coding_agent_overrides_conn(conn, agent_id_uuid(&agent_id)?, &overrides.coding_agent)?;
 
     conn.execute(
         "DELETE FROM tool_terminal_approval_grants WHERE agent_id = ?1",
@@ -879,10 +896,7 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
             )?,
         },
         image_generation: crate::domain::ImageGenerationToolConfig {
-            enabled: i64_to_bool(
-                row.image_generation_enabled,
-                "image_generation_enabled",
-            )?,
+            enabled: i64_to_bool(row.image_generation_enabled, "image_generation_enabled")?,
             provider_id: row
                 .image_generation_provider_id
                 .as_deref()
@@ -893,6 +907,7 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
                 })?,
             model_id: row.image_generation_model_id,
         },
+        coding_agent: read_coding_agent_config_conn(conn)?,
     }))
 }
 
@@ -1012,6 +1027,7 @@ fn read_agent_overrides_conn(
                 })?,
             model_id: row.image_generation_model_id,
         },
+        coding_agent: read_coding_agent_overrides_conn(conn, agent_id_uuid(&agent_id)?)?,
     }))
 }
 
@@ -1250,6 +1266,7 @@ fn agent_overrides_are_empty(overrides: &AgentToolsOverrides) -> bool {
         && overrides.image_generation.enabled.is_none()
         && overrides.image_generation.provider_id.is_none()
         && overrides.image_generation.model_id.is_none()
+        && overrides.coding_agent.is_empty()
 }
 
 fn source_override_is_empty(source_override: &WebSearchSourceOverrides) -> bool {
@@ -1259,6 +1276,11 @@ fn source_override_is_empty(source_override: &WebSearchSourceOverrides) -> bool 
         && source_override.priority.is_none()
         && source_override.roles.is_none()
         && !source_override.proxy_url_override
+}
+
+fn agent_id_uuid(value: &str) -> AppResult<Uuid> {
+    Uuid::parse_str(value)
+        .map_err(|error| AppError::Database(format!("invalid agent id in tool settings: {error}")))
 }
 
 fn permission_mode_as_str(mode: &TerminalPermissionMode) -> &'static str {
@@ -1334,6 +1356,7 @@ fn validate_tools_config(config: &AgentToolsConfig) -> AppResult<()> {
         )));
     }
     validate_image_generation_config(&config.image_generation)?;
+    validate_coding_agent_config(&config.coding_agent)?;
     let home = crate::fsutil::home_dir().and_then(|path| std::fs::canonicalize(path).ok());
     let mut canonical_roots = HashSet::new();
     for root in &config.terminal.allowed_cwd_roots {

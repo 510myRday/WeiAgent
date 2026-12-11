@@ -584,21 +584,20 @@ mod tests {
     };
 
     fn context(store: Arc<Store>, conversation_id: Uuid) -> ToolExecutionContext {
-        let logger = Arc::new(
-            crate::storage::LlmLogger::new(&store.data_dir, false).unwrap(),
-        );
+        let logger = Arc::new(crate::storage::LlmLogger::new(&store.data_dir, false).unwrap());
         ToolExecutionContext {
             agent_id: Uuid::new_v4(),
             conversation_id,
             call_id: "task-planning-test".to_string(),
             tools_config: AgentToolsConfig::default(),
-            store,
+            store: store.clone(),
             terminal_manager: TerminalManager::new_for_tests(),
             approval_manager: Arc::new(ApprovalManager::new()),
             event_sender: None,
             web_search_provenance: Default::default(),
             supports_multimodal: false,
             llm_registry: Arc::new(crate::llm::registry::DefaultLlmRegistry::new(logger)),
+            mcp_manager: Arc::new(crate::tools::mcp::McpManager::new_for_tests(store.clone())),
         }
     }
 

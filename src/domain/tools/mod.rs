@@ -111,6 +111,8 @@ pub struct AgentToolsConfig {
     pub task_planning: TaskPlanningToolConfig,
     #[serde(default)]
     pub image_generation: ImageGenerationToolConfig,
+    #[serde(default)]
+    pub coding_agent: crate::domain::CodingAgentToolConfig,
 }
 
 impl Default for AgentToolsConfig {
@@ -122,6 +124,7 @@ impl Default for AgentToolsConfig {
             evidence_storage: EvidenceStorageConfig::default(),
             task_planning: TaskPlanningToolConfig::default(),
             image_generation: ImageGenerationToolConfig::default(),
+            coding_agent: crate::domain::CodingAgentToolConfig::default(),
         }
     }
 }
@@ -260,6 +263,8 @@ pub struct AgentToolsOverrides {
     pub task_planning: TaskPlanningToolOverrides,
     #[serde(default)]
     pub image_generation: ImageGenerationToolOverrides,
+    #[serde(default)]
+    pub coding_agent: crate::domain::CodingAgentToolOverrides,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -354,6 +359,7 @@ impl Default for AgentToolsOverrides {
             web_search: WebSearchToolOverrides::default(),
             task_planning: TaskPlanningToolOverrides::default(),
             image_generation: ImageGenerationToolOverrides::default(),
+            coding_agent: crate::domain::CodingAgentToolOverrides::default(),
         }
     }
 }
@@ -433,6 +439,44 @@ impl AgentToolsOverrides {
                     .clone()
                     .or_else(|| defaults.image_generation.model_id.clone()),
             },
+            coding_agent: crate::domain::CodingAgentToolConfig {
+                enabled: self
+                    .coding_agent
+                    .enabled
+                    .unwrap_or(defaults.coding_agent.enabled),
+                mcp_server_id: self
+                    .coding_agent
+                    .mcp_server_id
+                    .or(defaults.coding_agent.mcp_server_id),
+                project_id: self
+                    .coding_agent
+                    .project_id
+                    .clone()
+                    .or_else(|| defaults.coding_agent.project_id.clone()),
+                provider_instance_id: self
+                    .coding_agent
+                    .provider_instance_id
+                    .clone()
+                    .or_else(|| defaults.coding_agent.provider_instance_id.clone()),
+                model: self
+                    .coding_agent
+                    .model
+                    .clone()
+                    .or_else(|| defaults.coding_agent.model.clone()),
+                runtime_mode: self
+                    .coding_agent
+                    .runtime_mode
+                    .clone()
+                    .unwrap_or_else(|| defaults.coding_agent.runtime_mode.clone()),
+                allow_full_access: self
+                    .coding_agent
+                    .allow_full_access
+                    .unwrap_or(defaults.coding_agent.allow_full_access),
+                timeout_seconds: self
+                    .coding_agent
+                    .timeout_seconds
+                    .unwrap_or(defaults.coding_agent.timeout_seconds),
+            },
         }
     }
 
@@ -475,6 +519,16 @@ impl AgentToolsOverrides {
                 enabled: Some(config.image_generation.enabled),
                 provider_id: config.image_generation.provider_id,
                 model_id: config.image_generation.model_id.clone(),
+            },
+            coding_agent: crate::domain::CodingAgentToolOverrides {
+                enabled: Some(config.coding_agent.enabled),
+                mcp_server_id: config.coding_agent.mcp_server_id,
+                project_id: config.coding_agent.project_id.clone(),
+                provider_instance_id: config.coding_agent.provider_instance_id.clone(),
+                model: config.coding_agent.model.clone(),
+                runtime_mode: Some(config.coding_agent.runtime_mode.clone()),
+                allow_full_access: Some(config.coding_agent.allow_full_access),
+                timeout_seconds: Some(config.coding_agent.timeout_seconds),
             },
         }
     }
@@ -559,6 +613,55 @@ mod tests {
             DEFAULT_MAX_LLM_ITERATIONS
         );
         assert_eq!(DEFAULT_MAX_LLM_ITERATIONS, 99);
+    }
+
+    #[test]
+    fn coding_agent_settings_are_opt_in_and_merge_through_agent_overrides() {
+        let defaults = AgentToolsConfig::default();
+        assert!(!defaults.coding_agent.enabled);
+        assert_eq!(
+            defaults.coding_agent.runtime_mode,
+            crate::domain::CodingAgentRuntimeMode::ApprovalRequired
+        );
+        assert_eq!(
+            defaults.coding_agent.timeout_seconds,
+            crate::domain::coding_agent::DEFAULT_CODING_AGENT_TIMEOUT_SECONDS
+        );
+
+        let mcp_server_id = uuid::Uuid::new_v4();
+        let overrides = AgentToolsOverrides {
+            coding_agent: crate::domain::CodingAgentToolOverrides {
+                enabled: Some(true),
+                mcp_server_id: Some(mcp_server_id),
+                project_id: Some("project-a".to_string()),
+                provider_instance_id: Some("codex".to_string()),
+                model: Some("gpt-5".to_string()),
+                runtime_mode: Some(crate::domain::CodingAgentRuntimeMode::FullAccess),
+                allow_full_access: Some(true),
+                timeout_seconds: Some(180),
+            },
+            ..AgentToolsOverrides::default()
+        };
+        let effective = overrides.apply_to(&defaults);
+        assert!(effective.coding_agent.enabled);
+        assert_eq!(effective.coding_agent.mcp_server_id, Some(mcp_server_id));
+        assert_eq!(
+            effective.coding_agent.project_id.as_deref(),
+            Some("project-a")
+        );
+        assert_eq!(
+            effective.coding_agent.runtime_mode,
+            crate::domain::CodingAgentRuntimeMode::FullAccess
+        );
+        assert!(effective.coding_agent.allow_full_access);
+        assert_eq!(effective.coding_agent.timeout_seconds, 180);
+
+        let full = AgentToolsOverrides::full_override(&effective);
+        assert_eq!(full.coding_agent, overrides.coding_agent);
+        assert_eq!(
+            full.apply_to(&defaults).coding_agent,
+            effective.coding_agent
+        );
     }
 
     #[test]

@@ -31,13 +31,18 @@ use crate::{
     },
     storage::{LlmLogger, Store},
     tools::{
-        approval::ApprovalManager, mcp::McpManager, registry::ToolRegistry,
-        runtime::EnvironmentRuntimeManager, terminal::TerminalManager,
+        approval::ApprovalManager, coding_agent_runtime::CodingAgentRuntimeManager,
+        mcp::McpManager, registry::ToolRegistry, runtime::EnvironmentRuntimeManager,
+        terminal::TerminalManager,
     },
 };
 
 fn test_environment_runtime(root: &std::path::Path) -> Arc<EnvironmentRuntimeManager> {
     Arc::new(EnvironmentRuntimeManager::new(root).unwrap())
+}
+
+fn test_coding_agent_runtime(root: &std::path::Path) -> Arc<CodingAgentRuntimeManager> {
+    Arc::new(CodingAgentRuntimeManager::new(root).unwrap())
 }
 
 struct MockChatClient;
@@ -236,6 +241,7 @@ async fn test_app_with_client(
         terminal_manager: TerminalManager::new_for_tests(),
         approval_manager: Arc::new(ApprovalManager::new()),
         environment_runtime,
+        coding_agent_runtime: test_coding_agent_runtime(&temp_dir),
         tool_registry: Arc::new(ToolRegistry::with_builtin_tools()),
         mcp_manager,
         skill_manager,
@@ -894,6 +900,7 @@ async fn scripted_test_app(
         terminal_manager: TerminalManager::new_for_tests(),
         approval_manager: Arc::new(ApprovalManager::new()),
         environment_runtime,
+        coding_agent_runtime: test_coding_agent_runtime(&root),
         tool_registry: Arc::new(ToolRegistry::with_builtin_tools()),
         mcp_manager,
         skill_manager,
@@ -1821,6 +1828,7 @@ async fn streaming_test_app(streams: Vec<Vec<StreamEvent>>) -> (Router, Arc<Stor
         terminal_manager: TerminalManager::new_for_tests(),
         approval_manager: Arc::new(ApprovalManager::new()),
         environment_runtime,
+        coding_agent_runtime: test_coding_agent_runtime(&root),
         tool_registry: Arc::new(ToolRegistry::with_builtin_tools()),
         mcp_manager,
         skill_manager,
@@ -2385,6 +2393,35 @@ async fn group_delegation_keeps_histories_tools_and_serializes_member_replies() 
         && names.contains(&"group_reply".into())
         && names.contains(&"execute_terminal".into())
         && !names.contains(&"group_delegate".into())));
+}
+
+#[tokio::test]
+async fn group_coordinator_prompt_routes_by_member_name_and_prefers_doing_work_directly() {
+    let (state, group, _) = group_test_state().await;
+    let conv = state
+        .store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let context = crate::domain::groups::GroupRunContext {
+        group: group.clone(),
+        conversation_id: conv.id,
+        dispatch_id: None,
+    };
+    let prompt = crate::app::groups::prompt(&state, &context, &[])
+        .await
+        .unwrap();
+
+    for member_id in &group.member_ids {
+        let member = state.store.get_agent(*member_id).await.unwrap();
+        assert!(prompt.contains(&member.name));
+        assert!(prompt.contains(&member.description));
+    }
+    assert!(prompt.contains("names and descriptions are routing hints only"));
+    assert!(prompt.contains("Match the concrete task against member names first"));
+    assert!(prompt.contains("If no member is a clear fit"));
+    assert!(prompt.contains("handle it yourself"));
+    assert!(prompt.contains("Keep user-facing replies concise"));
 }
 
 #[tokio::test]

@@ -6,8 +6,9 @@ use crate::{
     skills::SkillManager,
     storage::{LlmLogger, Store},
     tools::{
-        approval::ApprovalManager, mcp::McpManager, registry::ToolRegistry,
-        runtime::EnvironmentRuntimeManager, terminal::TerminalManager,
+        approval::ApprovalManager, coding_agent_runtime::CodingAgentRuntimeManager,
+        mcp::McpManager, registry::ToolRegistry, runtime::EnvironmentRuntimeManager,
+        terminal::TerminalManager,
     },
 };
 
@@ -20,6 +21,7 @@ pub struct AppState {
     pub terminal_manager: Arc<TerminalManager>,
     pub approval_manager: Arc<ApprovalManager>,
     pub environment_runtime: Arc<EnvironmentRuntimeManager>,
+    pub coding_agent_runtime: Arc<CodingAgentRuntimeManager>,
     pub tool_registry: Arc<ToolRegistry>,
     pub mcp_manager: Arc<McpManager>,
     pub skill_manager: Arc<SkillManager>,

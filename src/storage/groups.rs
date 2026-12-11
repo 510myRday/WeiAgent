@@ -80,10 +80,7 @@ fn read_all_groups(conn: &Connection) -> AppResult<Vec<ChatGroup>> {
 fn write_group(conn: &Connection, group: &ChatGroup) -> AppResult<()> {
     conn.execute(
         "UPDATE chat_groups SET payload=?2 WHERE id=?1",
-        params![
-            group.id.to_string(),
-            serde_json::to_string(group)?
-        ],
+        params![group.id.to_string(), serde_json::to_string(group)?],
     )?;
     Ok(())
 }
@@ -91,10 +88,7 @@ fn write_group(conn: &Connection, group: &ChatGroup) -> AppResult<()> {
 /// Remove an agent from every group payload and drop its cached direct
 /// sessions. Called inside the same transaction that deletes the agent so a
 /// group can never reference a member that no longer exists.
-pub(super) fn remove_agent_from_groups_conn(
-    conn: &Connection,
-    agent_id: Uuid,
-) -> AppResult<()> {
+pub(super) fn remove_agent_from_groups_conn(conn: &Connection, agent_id: Uuid) -> AppResult<()> {
     conn.execute(
         "DELETE FROM group_direct_sessions WHERE agent_id=?1",
         [agent_id.to_string()],

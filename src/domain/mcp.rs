@@ -163,6 +163,10 @@ pub struct McpServer {
     pub enabled: bool,
     #[serde(default = "crate::domain::serde_defaults::default_true")]
     pub supports_parallel_tool_calls: bool,
+    /// Whether this server's tools are advertised to the agent model. Built-in
+    /// integrations can keep this false and call the MCP server directly.
+    #[serde(default = "crate::domain::serde_defaults::default_true")]
+    pub expose_tools_to_model: bool,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
@@ -183,6 +187,17 @@ pub struct McpServer {
     pub last_error: Option<String>,
     #[serde(default)]
     pub diagnostics: McpDiagnostics,
+}
+
+impl McpServer {
+    /// T3 Code is plumbing for the built-in coding-agent tool. Its MCP server
+    /// must not appear in the user-managed MCP catalog or be selectable by an
+    /// agent as a raw MCP tool.
+    pub fn is_t3_code_integration(&self) -> bool {
+        self.provider
+            .as_deref()
+            .is_some_and(|provider| matches!(provider, "t3code" | "t3-code" | "t3_code"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -244,7 +259,7 @@ impl McpAuthState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct McpServerDraft {
     #[serde(default)]
     pub id: Option<Uuid>,
@@ -255,6 +270,8 @@ pub struct McpServerDraft {
     pub enabled: bool,
     #[serde(default = "crate::domain::serde_defaults::default_true")]
     pub supports_parallel_tool_calls: bool,
+    #[serde(default = "crate::domain::serde_defaults::default_true")]
+    pub expose_tools_to_model: bool,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
@@ -265,6 +282,24 @@ pub struct McpServerDraft {
     pub tags: Vec<String>,
     #[serde(default)]
     pub transport: McpTransport,
+}
+
+impl Default for McpServerDraft {
+    fn default() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            description: String::new(),
+            enabled: true,
+            supports_parallel_tool_calls: true,
+            expose_tools_to_model: true,
+            provider: None,
+            provider_url: None,
+            logo_url: None,
+            tags: Vec::new(),
+            transport: McpTransport::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -506,6 +541,14 @@ mod tests {
     }
 
     #[test]
+    fn mcp_server_draft_defaults_expose_tools_to_the_model() {
+        let draft = McpServerDraft::default();
+        assert!(draft.enabled);
+        assert!(draft.supports_parallel_tool_calls);
+        assert!(draft.expose_tools_to_model);
+    }
+
+    #[test]
     fn redacts_and_restores_http_secrets() {
         let transport = McpTransport::StreamableHttp {
             url: "https://example.test/mcp".to_string(),
@@ -550,5 +593,28 @@ mod tests {
         }
         .merge_redacted_secrets(&transport);
         assert_eq!(preserved, transport);
+    }
+}
+
+#[cfg(test)]
+mod t3_integration_tests {
+    use super::*;
+
+    fn server(provider: Option<&str>) -> McpServer {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "name": "T3 Code",
+            "provider": provider
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn identifies_t3_code_integration_aliases() {
+        for provider in ["t3code", "t3-code", "t3_code"] {
+            assert!(server(Some(provider)).is_t3_code_integration());
+        }
+        assert!(!server(None).is_t3_code_integration());
+        assert!(!server(Some("docs")).is_t3_code_integration());
     }
 }

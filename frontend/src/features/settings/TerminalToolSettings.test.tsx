@@ -69,6 +69,16 @@ const toolDefaults = {
     provider_id: null,
     model_id: null,
   },
+  coding_agent: {
+    enabled: false,
+    mcp_server_id: null,
+    project_id: null,
+    provider_instance_id: null,
+    model: null,
+    runtime_mode: 'approval-required' as const,
+    allow_full_access: false,
+    timeout_seconds: 900,
+  },
 };
 
 function renderSettings() {
@@ -144,6 +154,7 @@ test('agent overview follows global enabled state and locks local controls', asy
       web_search: { source_overrides: [] },
       task_planning: {},
       image_generation: {},
+      coding_agent: {},
     },
     effective: structuredClone(agentDefaults),
   };

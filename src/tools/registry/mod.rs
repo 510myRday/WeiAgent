@@ -12,6 +12,7 @@ use crate::{
     storage::Store,
     tools::{
         approval::ApprovalManager,
+        mcp::McpManager,
         multi_edit::{LEGACY_MULTI_EDIT_TOOL_NAME, MULTI_FILE_OPERATION_TOOL_NAME},
         task_planning::{TASK_PLANNING_TOOL_NAME, TaskPlanningTool},
         terminal::{ExecuteTerminalRequest, SandboxPermissions, TerminalManager},
@@ -47,6 +48,7 @@ pub struct ToolExecutionContext {
     pub web_search_provenance: WebSearchProvenanceCache,
     pub supports_multimodal: bool,
     pub llm_registry: DynLlmRegistry,
+    pub mcp_manager: Arc<McpManager>,
 }
 
 #[async_trait]
@@ -78,6 +80,8 @@ impl ToolRegistry {
         registry.register(WebSearchSourcesTool);
         registry.register(TaskPlanningTool);
         registry.register(GenerateImageTool);
+        registry.register(T3CodeDelegateTool);
+        registry.register(T3CodeConfigTool);
         registry
     }
 
@@ -213,12 +217,14 @@ impl ToolRegistry {
     }
 }
 
+pub(crate) mod coding_agent;
 mod generate_image;
 mod image;
 mod multi_edit;
 mod terminal;
 mod web_search;
 
+use coding_agent::{T3CodeConfigTool, T3CodeDelegateTool};
 use generate_image::GenerateImageTool;
 use image::{READ_IMAGES_TOOL_NAME, ReadImagesTool};
 use multi_edit::MultiEditFileTool;
@@ -490,6 +496,59 @@ mod tests {
             Some(".".to_string())
         );
         assert!(normalize_optional_cwd(Some("x".repeat(4_097))).is_err());
+    }
+
+    #[test]
+    fn t3_code_is_a_builtin_tool_group_with_stable_function_names() {
+        let registry = ToolRegistry::with_builtin_tools();
+        let mut config = AgentToolsConfig::default();
+        assert!(
+            !registry
+                .definitions(&config)
+                .unwrap()
+                .iter()
+                .any(|definition| definition.function.name.starts_with("t3_"))
+        );
+
+        config.coding_agent.enabled = true;
+        config.coding_agent.mcp_server_id = Some(Uuid::new_v4());
+        let definitions = registry.definitions(&config).unwrap();
+        let delegate = definitions
+            .iter()
+            .find(|definition| definition.function.name == "t3_code_delegate")
+            .unwrap();
+        assert!(delegate.function.description.contains("T3 Code"));
+        assert!(
+            delegate
+                .function
+                .description
+                .contains("Permission approvals")
+        );
+        assert_eq!(
+            delegate.function.parameters["properties"]["action"]["enum"],
+            json!(["auto", "new", "continue", "wait", "cancel"])
+        );
+        assert_eq!(
+            delegate.function.parameters["properties"]["timeout_seconds"]["maximum"],
+            json!(3_600)
+        );
+
+        let config_tool = definitions
+            .iter()
+            .find(|definition| definition.function.name == "t3_code_config")
+            .unwrap();
+        assert!(config_tool.function.description.contains("T3 Code"));
+        assert_eq!(
+            config_tool.function.parameters["properties"]["action"]["enum"],
+            json!(["get", "update"])
+        );
+        assert!(
+            config_tool.function.parameters["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "action")
+        );
     }
 
     #[test]
@@ -813,22 +872,18 @@ mod tests {
     fn generate_image_requires_an_enabled_complete_image_binding() {
         let registry = ToolRegistry::with_builtin_tools();
         let mut config = AgentToolsConfig::default();
-        assert!(
-            registry
-                .definitions(&config)
-                .is_none_or(|definitions| definitions
-                    .iter()
-                    .all(|definition| definition.function.name != "generate_image"))
-        );
+        assert!(registry.definitions(&config).is_none_or(|definitions| {
+            definitions
+                .iter()
+                .all(|definition| definition.function.name != "generate_image")
+        }));
 
         config.image_generation.enabled = true;
-        assert!(
-            registry
-                .definitions(&config)
-                .is_none_or(|definitions| definitions
-                    .iter()
-                    .all(|definition| definition.function.name != "generate_image"))
-        );
+        assert!(registry.definitions(&config).is_none_or(|definitions| {
+            definitions
+                .iter()
+                .all(|definition| definition.function.name != "generate_image")
+        }));
 
         config.image_generation.provider_id = Some(Uuid::new_v4());
         config.image_generation.model_id = Some("image-model".to_string());
@@ -841,7 +896,14 @@ mod tests {
         let properties = definition.function.parameters["properties"]
             .as_object()
             .unwrap();
-        for key in ["prompt", "reference_images", "mask_image", "size", "quality", "n"] {
+        for key in [
+            "prompt",
+            "reference_images",
+            "mask_image",
+            "size",
+            "quality",
+            "n",
+        ] {
             assert!(properties.contains_key(key), "missing parameter {key}");
         }
         let required = definition.function.parameters["required"]
@@ -1001,6 +1063,7 @@ mod tests {
             llm_registry: Arc::new(crate::llm::registry::DefaultLlmRegistry::new(Arc::new(
                 crate::storage::LlmLogger::new(temp_dir.path(), false).unwrap(),
             ))),
+            mcp_manager: Arc::new(crate::tools::mcp::McpManager::new_for_tests(store.clone())),
         };
         let registry = ToolRegistry::with_builtin_tools();
         let conversation_id = Uuid::new_v4();

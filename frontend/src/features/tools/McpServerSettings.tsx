@@ -197,6 +197,7 @@ export function McpServerSettings({
               <div className="mcp-summary-item"><span>{t('tools.mcp.toolCount')}</span><strong>{enabledCount}/{server.tools.length}</strong></div>
               <div className="mcp-summary-item"><span>{t('tools.mcp.lastSynced')}</span><strong>{server.last_synced_at ? new Date(server.last_synced_at).toLocaleString() : t('tools.mcp.never')}</strong></div>
               <div className="mcp-summary-item"><span>{t('tools.mcp.parallelToolCalls')}</span><strong>{server.supports_parallel_tool_calls ? t('tools.enabled') : t('tools.disabled')}</strong></div>
+              <div className="mcp-summary-item"><span>{t('tools.mcp.exposeToolsToModel')}</span><strong>{server.expose_tools_to_model ?? true ? t('tools.enabled') : t('tools.disabled')}</strong></div>
               <div className="mcp-summary-item"><span>{t('tools.mcp.protocolVersion')}</span><strong>{server.diagnostics?.protocol_version || t('tools.mcp.unknown')}</strong></div>
               <div className="mcp-summary-item mcp-summary-diagnostics-item"><span>{t('tools.mcp.lastOperation')}</span><strong title={lastOperationValue}>{lastOperationValue}</strong></div>
             </div>

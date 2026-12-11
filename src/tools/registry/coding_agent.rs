@@ -1,0 +1,2038 @@
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{AgentTool, ToolExecutionContext, tool_definition};
+use crate::{
+    domain::{
+        AgentToolsConfig, CodingAgentCapabilities, CodingAgentProject, CodingAgentProvider,
+        CodingAgentRuntimeMode, CodingAgentThreadBinding, CodingAgentToolConfig, ToolResult,
+    },
+    error::{AppError, AppResult},
+    llm::types::ToolDefinition,
+};
+
+pub(super) const T3_CODE_DELEGATE_TOOL_NAME: &str = "t3_code_delegate";
+pub(super) const T3_CODE_CONFIG_TOOL_NAME: &str = "t3_code_config";
+const CODING_AGENT_RUNTIME: &str = "builtin_t3_code";
+pub(crate) const T3_PROVIDER: &str = "t3code";
+const MAX_TASK_CHARS: usize = 120_000;
+const MAX_TITLE_CHARS: usize = 512;
+const WAIT_SLICE_MS: u64 = 30_000;
+
+pub(super) struct T3CodeDelegateTool;
+
+pub(super) struct T3CodeConfigTool;
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum CodingAgentAction {
+    #[default]
+    Auto,
+    New,
+    Continue,
+    Wait,
+    Cancel,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodingAgentArgs {
+    #[serde(default)]
+    task: Option<String>,
+    #[serde(default)]
+    action: CodingAgentAction,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    runtime_mode: Option<CodingAgentRuntimeMode>,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+}
+
+#[async_trait]
+impl AgentTool for T3CodeDelegateTool {
+    fn definition(&self, _config: &AgentToolsConfig) -> ToolDefinition {
+        tool_definition(
+            T3_CODE_DELEGATE_TOOL_NAME,
+            "Delegate a software engineering task to a local T3 Code project. T3 Code can run Codex, Claude Code, OpenCode and other coding agents, but the agent must already be installed, running, authorized and signed in inside T3 Code. Use `action:auto` to continue this conversation's existing T3 thread for the selected project or start one, `new` to force a new thread, `wait` to resume waiting for the current thread, and `cancel` to stop it. Supervised approval is the default; a full-access request only works when the user explicitly enabled it in settings. Permission approvals must be completed in the T3 Code UI. The tool waits up to the configured deadline, then returns a summary plus the T3 thread link.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_TASK_CHARS,
+                        "description": "Clear engineering instructions. Required for auto, new and continue; omit for wait and cancel."
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["auto", "new", "continue", "wait", "cancel"],
+                        "default": "auto",
+                        "description": "auto reuses this conversation's thread when available; new always launches a thread; wait resumes waiting; cancel stops the bound thread."
+                    },
+                    "project": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "Optional T3 project id, title or workspace root. Defaults to the project selected in settings, or the only project."
+                    },
+                    "provider": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "Optional T3 provider instance id, driver kind such as codex, or display name. Defaults to the T3 environment or the setting."
+                    },
+                    "model": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "Optional model id. Must be supported by the selected provider."
+                    },
+                    "runtime_mode": {
+                        "type": "string",
+                        "enum": ["approval-required", "full-access"],
+                        "description": "Optional T3 runtime mode. full-access is rejected unless explicitly enabled in WeiAgent settings."
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 3600,
+                        "description": "Optional wait deadline. Defaults to the coding-agent tool setting."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        )
+    }
+
+    fn is_enabled(&self, config: &AgentToolsConfig) -> bool {
+        config.coding_agent.enabled && config.coding_agent.mcp_server_id.is_some()
+    }
+
+    async fn execute(&self, arguments: Value, context: ToolExecutionContext) -> ToolResult {
+        match execute_inner(arguments, &context).await {
+            Ok(result) => result,
+            Err(error) => ToolResult::Error {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum T3ConfigAction {
+    Get,
+    Update,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct T3ConfigArgs {
+    action: T3ConfigAction,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    runtime_mode: Option<CodingAgentRuntimeMode>,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+}
+
+#[async_trait]
+impl AgentTool for T3CodeConfigTool {
+    fn definition(&self, _config: &AgentToolsConfig) -> ToolDefinition {
+        tool_definition(
+            T3_CODE_CONFIG_TOOL_NAME,
+            "Read or update this agent's T3 Code integration settings. action=get returns the current project, provider, model, runtime mode, timeout, T3 projects, and signed-in coding providers. action=update changes only the supplied fields; pass an empty string for project, provider, or model to clear that override and inherit the default. Changes are persisted immediately and apply to later t3_code_delegate calls. This tool cannot change the full-access security flag, install software, or start and stop T3 Code.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["get", "update"],
+                        "description": "get reads the current T3 Code configuration and available projects/providers; update persists selected fields for this agent."
+                    },
+                    "project": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "For update: T3 project id, title, or workspace root. Empty string clears this override."
+                    },
+                    "provider": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "For update: provider instance id, driver kind such as codex, or display name. Empty string clears the provider and model overrides."
+                    },
+                    "model": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "For update: model id available on the selected provider. Empty string clears the model override."
+                    },
+                    "runtime_mode": {
+                        "type": "string",
+                        "enum": ["approval-required", "full-access"],
+                        "description": "For update: runtime permission mode. full-access is rejected unless the user already enabled allow-full-access in settings."
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 3600,
+                        "description": "For update: default wait deadline for t3_code_delegate."
+                    }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        )
+    }
+
+    fn is_enabled(&self, config: &AgentToolsConfig) -> bool {
+        config.coding_agent.enabled && config.coding_agent.mcp_server_id.is_some()
+    }
+
+    async fn execute(&self, arguments: Value, context: ToolExecutionContext) -> ToolResult {
+        match execute_config_inner(arguments, &context).await {
+            Ok(result) => result,
+            Err(error) => ToolResult::Error {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+async fn execute_config_inner(
+    arguments: Value,
+    context: &ToolExecutionContext,
+) -> AppResult<ToolResult> {
+    let args: T3ConfigArgs = serde_json::from_value(arguments).map_err(|error| {
+        AppError::BadRequest(format!(
+            "invalid {T3_CODE_CONFIG_TOOL_NAME} arguments: {error}"
+        ))
+    })?;
+    let config = &context.tools_config.coding_agent;
+    if !config.enabled {
+        return Ok(blocked(
+            "The T3 Code tool is disabled for this agent",
+            "T3CodeDisabled",
+            None,
+        ));
+    }
+    let server_id = config.mcp_server_id.ok_or_else(|| {
+        AppError::BadRequest("T3 Code MCP connection is not configured".to_string())
+    })?;
+    let server = context.mcp_manager.find_server(server_id).await?;
+    if !is_t3_provider(&server) {
+        return Ok(blocked(
+            "The T3 Code setting points to an MCP server that is not T3 Code",
+            "T3CodeProviderMismatch",
+            Some(json!({"mcp_server_id": server_id, "provider": server.provider})),
+        ));
+    }
+
+    match args.action {
+        T3ConfigAction::Get => {
+            let (capabilities, capabilities_error) = if server.enabled {
+                match load_capabilities(context.mcp_manager.as_ref(), server_id).await {
+                    Ok(capabilities) => (Some(capabilities), None),
+                    Err(error) => (None, Some(error.to_string())),
+                }
+            } else {
+                (
+                    None,
+                    Some("The T3 Code MCP connection is disabled".to_string()),
+                )
+            };
+            let latest = context
+                .store
+                .read_agent_tools_settings(context.agent_id)
+                .await?
+                .effective
+                .coding_agent;
+            Ok(t3_config_result(
+                "get",
+                &latest,
+                &server,
+                capabilities.as_ref(),
+                capabilities_error,
+                Vec::new(),
+            ))
+        }
+        T3ConfigAction::Update => {
+            if !server.enabled {
+                return Ok(blocked(
+                    "The T3 Code MCP connection is disabled",
+                    "T3CodeMcpDisabled",
+                    Some(json!({"mcp_server_id": server_id})),
+                ));
+            }
+            let capabilities = load_capabilities(context.mcp_manager.as_ref(), server_id).await?;
+            let settings = context
+                .store
+                .read_agent_tools_settings(context.agent_id)
+                .await?;
+            let mut overrides = settings.overrides;
+            let current = settings.effective.coding_agent;
+            let mut changed = Vec::new();
+
+            if let Some(selector) = args.project.as_deref() {
+                let selector = selector.trim();
+                if selector.is_empty() {
+                    if overrides.coding_agent.project_id.take().is_some() {
+                        changed.push("project".to_string());
+                    }
+                } else {
+                    let project =
+                        find_project(&capabilities.projects, selector).ok_or_else(|| {
+                            AppError::BadRequest(format!(
+                                "T3 project '{selector}' was not found; available projects: {}",
+                                capabilities
+                                    .projects
+                                    .iter()
+                                    .map(|project| project.title.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ))
+                        })?;
+                    if overrides.coding_agent.project_id.as_deref() != Some(project.id.as_str()) {
+                        overrides.coding_agent.project_id = Some(project.id);
+                        changed.push("project".to_string());
+                    }
+                }
+            }
+
+            let provider_selector = args.provider.as_deref().map(str::trim).map(str::to_string);
+            let model_selector = args.model.as_deref().map(str::trim).map(str::to_string);
+            let provider_cleared = provider_selector.as_deref() == Some("");
+            if provider_cleared {
+                if overrides.coding_agent.provider_instance_id.take().is_some() {
+                    changed.push("provider".to_string());
+                }
+                if model_selector.is_none() && overrides.coding_agent.model.take().is_some() {
+                    changed.push("model".to_string());
+                }
+            } else if let Some(selector) = provider_selector
+                .as_deref()
+                .filter(|value| !value.is_empty())
+            {
+                let provider = find_provider(&capabilities.providers, selector)?;
+                let provider_switched = current.provider_instance_id.as_deref()
+                    != Some(provider.provider_instance_id.as_str());
+                if provider_switched {
+                    overrides.coding_agent.provider_instance_id =
+                        Some(provider.provider_instance_id.clone());
+                    changed.push("provider".to_string());
+                }
+                if provider_switched && model_selector.is_none() {
+                    let inherited_model = (capabilities.inherited_provider_instance_id.as_deref()
+                        == Some(provider.provider_instance_id.as_str()))
+                    .then(|| capabilities.inherited_model.clone())
+                    .flatten();
+                    let model = inherited_model
+                        .filter(|model| provider.models.iter().any(|item| item.id == *model))
+                        .or_else(|| provider.models.first().map(|model| model.id.clone()))
+                        .ok_or_else(|| {
+                            AppError::BadRequest(format!(
+                                "T3 provider '{}' has no models available",
+                                provider
+                                    .display_name
+                                    .as_deref()
+                                    .unwrap_or(&provider.driver_kind)
+                            ))
+                        })?;
+                    if overrides.coding_agent.model.as_deref() != Some(model.as_str()) {
+                        overrides.coding_agent.model = Some(model);
+                        changed.push("model".to_string());
+                    }
+                }
+            }
+
+            if let Some(model) = model_selector.as_deref() {
+                if model.is_empty() {
+                    if overrides.coding_agent.model.take().is_some() {
+                        changed.push("model".to_string());
+                    }
+                } else {
+                    let selected_provider = if provider_cleared {
+                        None
+                    } else {
+                        overrides
+                            .coding_agent
+                            .provider_instance_id
+                            .as_deref()
+                            .or(current.provider_instance_id.as_deref())
+                    };
+                    let provider =
+                        find_provider_for_model(&capabilities.providers, model, selected_provider)?;
+                    if overrides.coding_agent.provider_instance_id.as_deref()
+                        != Some(provider.provider_instance_id.as_str())
+                    {
+                        overrides.coding_agent.provider_instance_id =
+                            Some(provider.provider_instance_id.clone());
+                        changed.push("provider".to_string());
+                    }
+                    if overrides.coding_agent.model.as_deref() != Some(model) {
+                        overrides.coding_agent.model = Some(model.to_string());
+                        changed.push("model".to_string());
+                    }
+                }
+            }
+
+            if let Some(runtime_mode) = args.runtime_mode {
+                if runtime_mode == CodingAgentRuntimeMode::FullAccess && !current.allow_full_access
+                {
+                    return Err(AppError::BadRequest(
+                        "T3 Code full-access mode is disabled; the user must enable allow-full-access in settings first"
+                            .to_string(),
+                    ));
+                }
+                if overrides.coding_agent.runtime_mode.as_ref() != Some(&runtime_mode) {
+                    overrides.coding_agent.runtime_mode = Some(runtime_mode);
+                    changed.push("runtime_mode".to_string());
+                }
+            }
+
+            if let Some(timeout_seconds) = args.timeout_seconds {
+                if !(crate::domain::coding_agent::MIN_CODING_AGENT_TIMEOUT_SECONDS
+                    ..=crate::domain::coding_agent::MAX_CODING_AGENT_TIMEOUT_SECONDS)
+                    .contains(&timeout_seconds)
+                {
+                    return Err(AppError::BadRequest(format!(
+                        "T3 Code timeout_seconds must be between {} and {}",
+                        crate::domain::coding_agent::MIN_CODING_AGENT_TIMEOUT_SECONDS,
+                        crate::domain::coding_agent::MAX_CODING_AGENT_TIMEOUT_SECONDS
+                    )));
+                }
+                if overrides.coding_agent.timeout_seconds != Some(timeout_seconds) {
+                    overrides.coding_agent.timeout_seconds = Some(timeout_seconds);
+                    changed.push("timeout_seconds".to_string());
+                }
+            }
+
+            if changed.is_empty() {
+                return Ok(blocked(
+                    "No T3 Code configuration field changed",
+                    "T3CodeNoChanges",
+                    None,
+                ));
+            }
+            changed.sort();
+            changed.dedup();
+            let updated = context
+                .store
+                .update_agent_tools_overrides(context.agent_id, overrides)
+                .await?;
+            Ok(t3_config_result(
+                "update",
+                &updated.effective.coding_agent,
+                &server,
+                Some(&capabilities),
+                None,
+                changed,
+            ))
+        }
+    }
+}
+
+fn find_provider<'a>(
+    providers: &'a [CodingAgentProvider],
+    selector: &str,
+) -> AppResult<&'a CodingAgentProvider> {
+    let selector_lower = selector.to_lowercase();
+    let matches = providers
+        .iter()
+        .filter(|provider| {
+            provider.provider_instance_id.eq_ignore_ascii_case(selector)
+                || provider.driver_kind.eq_ignore_ascii_case(selector)
+                || provider
+                    .display_name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(selector))
+                || provider
+                    .display_name
+                    .as_deref()
+                    .is_some_and(|name| name.to_lowercase() == selector_lower)
+        })
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [provider] => Ok(*provider),
+        [] => Err(AppError::BadRequest(format!(
+            "T3 provider '{selector}' was not found"
+        ))),
+        _ => Err(AppError::BadRequest(format!(
+            "T3 provider selector '{selector}' is ambiguous; use a provider instance id"
+        ))),
+    }
+}
+
+fn find_provider_for_model<'a>(
+    providers: &'a [CodingAgentProvider],
+    model: &str,
+    preferred_provider: Option<&str>,
+) -> AppResult<&'a CodingAgentProvider> {
+    if let Some(preferred) = preferred_provider
+        && let Some(provider) = providers
+            .iter()
+            .find(|provider| provider.provider_instance_id == preferred)
+        && provider.models.iter().any(|item| item.id == model)
+    {
+        return Ok(provider);
+    }
+    let matches = providers
+        .iter()
+        .filter(|provider| provider.models.iter().any(|item| item.id == model))
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [provider] => Ok(*provider),
+        [] => Err(AppError::BadRequest(format!(
+            "model '{model}' is not available on any T3 provider"
+        ))),
+        _ => Err(AppError::BadRequest(format!(
+            "model '{model}' is offered by multiple T3 providers; select a provider too"
+        ))),
+    }
+}
+
+fn t3_config_result(
+    action: &str,
+    config: &CodingAgentToolConfig,
+    server: &crate::domain::McpServer,
+    capabilities: Option<&CodingAgentCapabilities>,
+    capabilities_error: Option<String>,
+    changed: Vec<String>,
+) -> ToolResult {
+    let mut structured = json!({
+        "action": action,
+        "config": {
+            "enabled": config.enabled,
+            "mcp_server_id": config.mcp_server_id,
+            "project_id": config.project_id,
+            "provider_instance_id": config.provider_instance_id,
+            "model": config.model,
+            "runtime_mode": config.runtime_mode.as_t3_str(),
+            "allow_full_access": config.allow_full_access,
+            "timeout_seconds": config.timeout_seconds,
+        },
+        "connection": {
+            "mcp_server_id": server.id,
+            "name": server.name,
+            "enabled": server.enabled,
+            "status": server.status,
+        },
+        "changed": changed,
+        "applies_to": if action == "update" { "subsequent_calls" } else { "current" },
+    });
+    if let Some(capabilities) = capabilities {
+        structured["projects"] = json!(capabilities.projects);
+        structured["providers"] = json!(capabilities.providers);
+        structured["inherited_provider_instance_id"] =
+            json!(capabilities.inherited_provider_instance_id);
+        structured["inherited_model"] = json!(capabilities.inherited_model);
+    }
+    if let Some(error) = capabilities_error {
+        structured["capabilities_error"] = json!(error);
+    }
+    let stdout = serde_json::to_string_pretty(&structured)
+        .unwrap_or_else(|_| "T3 Code configuration is unavailable".to_string());
+    ToolResult::Completed {
+        stdout,
+        stderr: String::new(),
+        exit_code: 0,
+        duration_ms: 0,
+        runtime: Some(CODING_AGENT_RUNTIME.to_string()),
+        cwd: None,
+        output_cursor: 0,
+        structured_content: Some(structured),
+        is_error: false,
+    }
+}
+
+async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppResult<ToolResult> {
+    let args: CodingAgentArgs = serde_json::from_value(arguments).map_err(|error| {
+        AppError::BadRequest(format!(
+            "invalid {T3_CODE_DELEGATE_TOOL_NAME} arguments: {error}"
+        ))
+    })?;
+    let config = context
+        .store
+        .read_agent_tools_settings(context.agent_id)
+        .await?
+        .effective
+        .coding_agent;
+    if !config.enabled {
+        return Ok(blocked(
+            "Coding agent delegation is disabled for this agent",
+            "CodingAgentDisabled",
+            None,
+        ));
+    }
+    let server_id = config.mcp_server_id.ok_or_else(|| {
+        AppError::BadRequest("coding agent MCP connection is not configured".to_string())
+    })?;
+    let server = context.mcp_manager.find_server(server_id).await?;
+    if !is_t3_provider(&server) {
+        return Ok(blocked(
+            "The coding agent setting points to an MCP server that is not T3 Code",
+            "CodingAgentProviderMismatch",
+            Some(json!({"mcp_server_id": server_id, "provider": server.provider})),
+        ));
+    }
+    if !server.enabled {
+        return Ok(blocked(
+            "The T3 Code MCP connection is disabled",
+            "CodingAgentMcpDisabled",
+            Some(json!({"mcp_server_id": server_id})),
+        ));
+    }
+
+    let task = match validate_task(&args) {
+        Ok(task) => task,
+        Err(CodingTaskIssue::Missing) => {
+            return Ok(blocked(
+                &format!("{T3_CODE_DELEGATE_TOOL_NAME} requires a non-empty task for this action"),
+                "CodingAgentTaskRequired",
+                None,
+            ));
+        }
+        Err(CodingTaskIssue::TooLong) => {
+            return Ok(blocked(
+                &format!("{T3_CODE_DELEGATE_TOOL_NAME} task is too long"),
+                "CodingAgentTaskTooLong",
+                Some(json!({"max_chars": MAX_TASK_CHARS})),
+            ));
+        }
+    };
+
+    let runtime_mode = resolve_runtime_mode(args.runtime_mode.as_ref(), &config)?;
+    let timeout_seconds = resolve_timeout(args.timeout_seconds, &config)?;
+    let capabilities = load_capabilities(context.mcp_manager.as_ref(), server_id).await?;
+    let project = resolve_project(args.project.as_deref(), &config, &capabilities.projects)?;
+
+    let binding = context
+        .store
+        .read_coding_agent_thread(context.conversation_id, server_id, &project.id)
+        .await?;
+
+    match args.action {
+        CodingAgentAction::Cancel => {
+            let Some(binding) = binding else {
+                return Ok(blocked(
+                    "This conversation has no T3 thread to cancel for the selected project",
+                    "CodingAgentThreadNotFound",
+                    Some(json!({"project_id": project.id})),
+                ));
+            };
+            let result = call_tool(
+                context,
+                server_id,
+                "t3_thread_interrupt",
+                json!({
+                    "threadId": binding.thread_id,
+                    "stop": true,
+                    "reason": "Cancelled from WeiAgent"
+                }),
+            )
+            .await?;
+            let mut binding = binding;
+            binding.last_status = result
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or(Some("cancelled".to_string()));
+            context.store.upsert_coding_agent_thread(&binding).await?;
+            return Ok(binding_result(
+                "cancelled",
+                Some("已请求 T3 Code 停止当前任务。".to_string()),
+                project.link_hint(),
+                binding,
+                false,
+                Some(result),
+            ));
+        }
+        CodingAgentAction::Wait => {
+            let Some(mut binding) = binding else {
+                return Ok(blocked(
+                    "This conversation has no T3 thread to wait for in the selected project",
+                    "CodingAgentThreadNotFound",
+                    Some(json!({"project_id": project.id})),
+                ));
+            };
+            return wait_for_binding(context, server_id, &mut binding, timeout_seconds).await;
+        }
+        CodingAgentAction::Continue => {
+            let Some(mut binding) = binding else {
+                return Ok(blocked(
+                    "This conversation has no T3 thread to continue for the selected project",
+                    "CodingAgentThreadNotFound",
+                    Some(json!({"project_id": project.id})),
+                ));
+            };
+            reject_thread_config_override(&args)?;
+            let task = task.expect("validated above");
+            return send_and_wait(context, server_id, &mut binding, task, timeout_seconds).await;
+        }
+        CodingAgentAction::Auto if binding.is_some() => {
+            let mut binding = binding.expect("matched above");
+            reject_thread_config_override(&args)?;
+            let task = task.expect("validated above");
+            return send_and_wait(context, server_id, &mut binding, task, timeout_seconds).await;
+        }
+        CodingAgentAction::Auto | CodingAgentAction::New => {
+            let task = task.expect("validated above");
+            let title = task_title(&task);
+            let model_selection = resolve_model_selection(&args, &config, &capabilities, &project)?;
+            let mut binding = launch_thread(
+                context,
+                server_id,
+                &project,
+                &title,
+                &task,
+                &model_selection,
+                &runtime_mode,
+            )
+            .await?;
+            if binding.last_run_id.is_none()
+                || binding
+                    .last_status
+                    .as_deref()
+                    .is_some_and(is_terminal_status)
+            {
+                return finish_thread(
+                    context,
+                    server_id,
+                    &mut binding,
+                    timeout_seconds,
+                    project.link_hint(),
+                )
+                .await;
+            }
+            wait_for_binding(context, server_id, &mut binding, timeout_seconds).await
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodingTaskIssue {
+    Missing,
+    TooLong,
+}
+
+fn validate_task(args: &CodingAgentArgs) -> Result<Option<String>, CodingTaskIssue> {
+    let task = args
+        .task
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if !matches!(
+        args.action,
+        CodingAgentAction::Wait | CodingAgentAction::Cancel
+    ) && task.is_none()
+    {
+        return Err(CodingTaskIssue::Missing);
+    }
+    if task
+        .as_deref()
+        .is_some_and(|task| task.chars().count() > MAX_TASK_CHARS)
+    {
+        return Err(CodingTaskIssue::TooLong);
+    }
+    Ok(task)
+}
+
+fn resolve_runtime_mode(
+    requested: Option<&CodingAgentRuntimeMode>,
+    config: &CodingAgentToolConfig,
+) -> AppResult<CodingAgentRuntimeMode> {
+    let mode = requested
+        .cloned()
+        .unwrap_or_else(|| config.runtime_mode.clone());
+    if mode == CodingAgentRuntimeMode::FullAccess && !config.allow_full_access {
+        return Err(AppError::BadRequest(
+            "coding agent full-access mode is disabled; enable it explicitly in settings first"
+                .to_string(),
+        ));
+    }
+    Ok(mode)
+}
+
+fn resolve_timeout(requested: Option<u64>, config: &CodingAgentToolConfig) -> AppResult<u64> {
+    let timeout = requested.unwrap_or(config.timeout_seconds);
+    if !(crate::domain::coding_agent::MIN_CODING_AGENT_TIMEOUT_SECONDS
+        ..=crate::domain::coding_agent::MAX_CODING_AGENT_TIMEOUT_SECONDS)
+        .contains(&timeout)
+    {
+        return Err(AppError::BadRequest(format!(
+            "coding agent timeout_seconds must be between {} and {}",
+            crate::domain::coding_agent::MIN_CODING_AGENT_TIMEOUT_SECONDS,
+            crate::domain::coding_agent::MAX_CODING_AGENT_TIMEOUT_SECONDS
+        )));
+    }
+    Ok(timeout)
+}
+
+fn reject_thread_config_override(args: &CodingAgentArgs) -> AppResult<()> {
+    if args.provider.is_some() || args.model.is_some() || args.runtime_mode.is_some() {
+        return Err(AppError::BadRequest(
+            "provider, model and runtime_mode cannot change on an existing T3 thread; use action:\"new\" to launch a new thread".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn load_capabilities(
+    manager: &crate::tools::mcp::McpManager,
+    server_id: Uuid,
+) -> AppResult<CodingAgentCapabilities> {
+    let providers = manager
+        .call_tool_json(server_id, "orchestrator_capabilities", json!({}))
+        .await
+        .map_err(|error| AppError::Process(format!("failed to read T3 capabilities: {error}")))?;
+    let projects = manager
+        .call_tool_json(server_id, "t3_project_list", json!({"limit": 100}))
+        .await
+        .map_err(|error| AppError::Process(format!("failed to list T3 projects: {error}")))?;
+    parse_capabilities(&providers, &projects)
+}
+
+fn parse_capabilities(providers: &Value, projects: &Value) -> AppResult<CodingAgentCapabilities> {
+    let project_items = projects
+        .get("projects")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AppError::Process("T3 project list did not contain projects".to_string()))?;
+    let mut parsed_projects = Vec::with_capacity(project_items.len());
+    for item in project_items {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::Process("T3 project is missing an id".to_string()))?;
+        parsed_projects.push(CodingAgentProject {
+            id: id.to_string(),
+            title: item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string(),
+            workspace_root: item
+                .get("workspaceRoot")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    let mut parsed_providers = Vec::new();
+    if let Some(items) = providers.get("providers").and_then(Value::as_array) {
+        for item in items {
+            let Some(provider_instance_id) = item.get("providerInstanceId").and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let models = item
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|model| {
+                    let id = model.get("id").and_then(Value::as_str)?;
+                    Some(crate::domain::CodingAgentModel {
+                        id: id.to_string(),
+                        label: model
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect();
+            parsed_providers.push(CodingAgentProvider {
+                provider_instance_id: provider_instance_id.to_string(),
+                driver_kind: item
+                    .get("driverKind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                display_name: item
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                models,
+                runtime_modes: item
+                    .get("runtimeModes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                can_run_child_task: item
+                    .get("canRunChildTask")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                can_run_cross_provider_child_task: item
+                    .get("canRunCrossProviderChildTask")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+    }
+    Ok(CodingAgentCapabilities {
+        projects: parsed_projects,
+        providers: parsed_providers,
+        inherited_provider_instance_id: providers
+            .get("inheritedProviderInstanceId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        inherited_model: providers
+            .get("inheritedModel")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        runtime_mode: providers
+            .get("runtimeMode")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+fn resolve_project(
+    requested: Option<&str>,
+    config: &CodingAgentToolConfig,
+    projects: &[CodingAgentProject],
+) -> AppResult<CodingAgentProject> {
+    if let Some(requested) = requested
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or(config
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()))
+    {
+        if let Some(project) = find_project(projects, requested) {
+            return Ok(project);
+        }
+        return Err(AppError::BadRequest(format!(
+            "T3 project '{requested}' was not found; available projects: {}",
+            projects
+                .iter()
+                .map(|project| project.title.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    if projects.len() == 1 {
+        return Ok(projects[0].clone());
+    }
+    if projects.is_empty() {
+        return Err(AppError::BadRequest(
+            "T3 has no projects registered; add a project in T3 Code first".to_string(),
+        ));
+    }
+    Err(AppError::BadRequest(format!(
+        "select a T3 project in settings or pass the project argument; available projects: {}",
+        projects
+            .iter()
+            .map(|project| project.title.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+}
+
+fn find_project(projects: &[CodingAgentProject], requested: &str) -> Option<CodingAgentProject> {
+    let requested_lower = requested.to_lowercase();
+    projects
+        .iter()
+        .find(|project| {
+            project.id == requested
+                || project.title.eq_ignore_ascii_case(requested)
+                || project
+                    .workspace_root
+                    .as_deref()
+                    .is_some_and(|root| root == requested)
+        })
+        .cloned()
+        .or_else(|| {
+            projects
+                .iter()
+                .find(|project| project.title.to_lowercase() == requested_lower)
+                .cloned()
+        })
+}
+
+fn resolve_model_selection(
+    args: &CodingAgentArgs,
+    config: &CodingAgentToolConfig,
+    capabilities: &CodingAgentCapabilities,
+    project: &CodingAgentProject,
+) -> AppResult<Value> {
+    let provider_selector = args
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            config
+                .provider_instance_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        });
+    let requested_model = args
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            config
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        });
+
+    let provider = if let Some(selector) = provider_selector {
+        let selector_lower = selector.to_lowercase();
+        let matches = capabilities
+            .providers
+            .iter()
+            .filter(|provider| {
+                provider.provider_instance_id.eq_ignore_ascii_case(selector)
+                    || provider.driver_kind.eq_ignore_ascii_case(selector)
+                    || provider
+                        .display_name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(selector))
+                    || provider
+                        .display_name
+                        .as_deref()
+                        .is_some_and(|name| name.to_lowercase() == selector_lower)
+            })
+            .collect::<Vec<_>>();
+        match matches.as_slice() {
+            [provider] => (*provider).clone(),
+            [] => {
+                return Err(AppError::BadRequest(format!(
+                    "T3 provider '{selector}' was not found for project '{}'",
+                    project.title
+                )));
+            }
+            _ => {
+                return Err(AppError::BadRequest(format!(
+                    "T3 provider selector '{selector}' is ambiguous; use a provider instance id"
+                )));
+            }
+        }
+    } else if let Some(model) = requested_model {
+        let matches = capabilities
+            .providers
+            .iter()
+            .filter(|provider| provider.models.iter().any(|item| item.id == model))
+            .collect::<Vec<_>>();
+        match matches.as_slice() {
+            [provider] => (*provider).clone(),
+            [] => {
+                return Err(AppError::BadRequest(format!(
+                    "no T3 provider offers model '{model}'"
+                )));
+            }
+            _ => {
+                return Err(AppError::BadRequest(format!(
+                    "model '{model}' is offered by multiple T3 providers; select a provider too"
+                )));
+            }
+        }
+    } else if let (Some(inherited_provider), Some(inherited_model)) = (
+        capabilities.inherited_provider_instance_id.as_deref(),
+        capabilities.inherited_model.as_deref(),
+    ) {
+        let provider = capabilities
+            .providers
+            .iter()
+            .find(|provider| provider.provider_instance_id == inherited_provider)
+            .cloned()
+            .or_else(|| {
+                capabilities
+                    .providers
+                    .iter()
+                    .find(|provider| {
+                        provider
+                            .models
+                            .iter()
+                            .any(|model| model.id == inherited_model)
+                    })
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                AppError::BadRequest(
+                    "T3 did not expose a provider for the inherited model".to_string(),
+                )
+            })?;
+        return Ok(model_selection(&provider, inherited_model));
+    } else {
+        let with_models = capabilities
+            .providers
+            .iter()
+            .filter(|provider| !provider.models.is_empty())
+            .collect::<Vec<_>>();
+        match with_models.as_slice() {
+            [provider] => (*provider).clone(),
+            [] => {
+                return Err(AppError::BadRequest(
+                    "T3 exposed no runnable coding-agent providers; sign in to a provider in T3 Code"
+                        .to_string(),
+                ));
+            }
+            _ => {
+                return Err(AppError::BadRequest(
+                    "select a T3 provider and model in settings or in the tool arguments"
+                        .to_string(),
+                ));
+            }
+        }
+    };
+
+    let model = requested_model
+        .map(str::to_string)
+        .or_else(|| {
+            (capabilities.inherited_provider_instance_id.as_deref()
+                == Some(provider.provider_instance_id.as_str()))
+            .then(|| capabilities.inherited_model.clone())
+            .flatten()
+        })
+        .or_else(|| provider.models.first().map(|model| model.id.clone()))
+        .ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "T3 provider '{}' has no models available",
+                provider
+                    .display_name
+                    .as_deref()
+                    .unwrap_or(&provider.driver_kind)
+            ))
+        })?;
+    if !provider.models.iter().any(|item| item.id == model) {
+        return Err(AppError::BadRequest(format!(
+            "model '{model}' is not available on the selected T3 provider"
+        )));
+    }
+    Ok(model_selection(&provider, &model))
+}
+
+fn model_selection(provider: &CodingAgentProvider, model: &str) -> Value {
+    json!({
+        "instanceId": provider.provider_instance_id,
+        "model": model,
+        "options": null
+    })
+}
+
+async fn launch_thread(
+    context: &ToolExecutionContext,
+    server_id: Uuid,
+    project: &CodingAgentProject,
+    title: &str,
+    task: &str,
+    model_selection: &Value,
+    runtime_mode: &CodingAgentRuntimeMode,
+) -> AppResult<CodingAgentThreadBinding> {
+    let response = call_tool(
+        context,
+        server_id,
+        "t3_thread_launch",
+        json!({
+            "projectId": project.id,
+            "scratch": false,
+            "title": title,
+            "modelSelection": model_selection,
+            "runtimeMode": runtime_mode.as_t3_str(),
+            "message": task,
+            "clientRequestId": Uuid::new_v4().to_string()
+        }),
+    )
+    .await?;
+    let thread_id = required_string(&response, "threadId", "t3_thread_launch")?;
+    let binding = CodingAgentThreadBinding {
+        conversation_id: context.conversation_id,
+        mcp_server_id: server_id,
+        project_id: response
+            .get("projectId")
+            .and_then(Value::as_str)
+            .unwrap_or(&project.id)
+            .to_string(),
+        thread_id,
+        title: response
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(title)
+            .to_string(),
+        last_run_id: response
+            .get("runId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        last_status: response
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    };
+    context.store.upsert_coding_agent_thread(&binding).await?;
+    Ok(binding)
+}
+
+async fn send_and_wait(
+    context: &ToolExecutionContext,
+    server_id: Uuid,
+    binding: &mut CodingAgentThreadBinding,
+    task: String,
+    timeout_seconds: u64,
+) -> AppResult<ToolResult> {
+    let response = call_tool(
+        context,
+        server_id,
+        "t3_thread_send",
+        json!({
+            "threadId": binding.thread_id,
+            "message": task,
+            "mode": "auto",
+            "clientRequestId": Uuid::new_v4().to_string()
+        }),
+    )
+    .await?;
+    if let Some(run_id) = response.get("runId").and_then(Value::as_str) {
+        binding.last_run_id = Some(run_id.to_string());
+    }
+    binding.last_status = response
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    context.store.upsert_coding_agent_thread(binding).await?;
+    wait_for_binding(context, server_id, binding, timeout_seconds).await
+}
+
+async fn wait_for_binding(
+    context: &ToolExecutionContext,
+    server_id: Uuid,
+    binding: &mut CodingAgentThreadBinding,
+    timeout_seconds: u64,
+) -> AppResult<ToolResult> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return finish_thread(context, server_id, binding, 0, None).await;
+        }
+        let remaining_ms = deadline.saturating_duration_since(now).as_millis() as u64;
+        let wait_ms = remaining_ms.clamp(1_000, WAIT_SLICE_MS);
+        let response = call_tool(
+            context,
+            server_id,
+            "t3_thread_wait",
+            json!({
+                "threadId": binding.thread_id,
+                "runId": binding.last_run_id,
+                "timeoutMs": wait_ms,
+                "untilDelegatedWorkSettled": true,
+                "untilOutput": false
+            }),
+        )
+        .await?;
+        if let Some(run_id) = response
+            .get("resultRun")
+            .and_then(|value| value.get("runId"))
+            .and_then(Value::as_str)
+            .or_else(|| response.get("runId").and_then(Value::as_str))
+        {
+            binding.last_run_id = Some(run_id.to_string());
+        }
+        let status = response
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        binding.last_status = Some(status.clone());
+        context.store.upsert_coding_agent_thread(binding).await?;
+        let timed_out = response
+            .get("timedOut")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if status == "waiting" {
+            let result = finish_thread(context, server_id, binding, 0, None).await?;
+            if tool_result_status(&result) != Some("running") {
+                return Ok(result);
+            }
+        }
+        if !timed_out && (is_terminal_status(&status) || status == "idle") {
+            return finish_thread(context, server_id, binding, 0, None).await;
+        }
+        if !timed_out && !is_active_status(&status) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+}
+
+async fn finish_thread(
+    context: &ToolExecutionContext,
+    server_id: Uuid,
+    binding: &mut CodingAgentThreadBinding,
+    _unused_timeout: u64,
+    link_hint: Option<String>,
+) -> AppResult<ToolResult> {
+    let read = call_tool(
+        context,
+        server_id,
+        "t3_thread_read",
+        json!({
+            "threadId": binding.thread_id,
+            "view": "messages",
+            "afterPosition": -1,
+            "limit": 100,
+            "runLimit": 50,
+            "maxCharsPerItem": 20_000
+        }),
+    )
+    .await?;
+    let thread = read.get("thread").unwrap_or(&Value::Null);
+    let link = thread
+        .get("link")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or(link_hint);
+    let thread_status = thread
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| binding.last_status.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+    // `thread.status` can be `waiting` while completed background work still
+    // holds the thread open. Prefer the terminal run status reported by wait.
+    let status = if is_terminal_status(&thread_status) || thread_status == "idle" {
+        thread_status
+    } else if thread_status == "waiting" {
+        binding
+            .last_status
+            .clone()
+            .filter(|value| is_terminal_status(value) || value == "idle")
+            .unwrap_or(thread_status)
+    } else {
+        thread_status
+    };
+    binding.last_status = Some(status.clone());
+    if let Some(run_id) = thread
+        .get("activeRunId")
+        .and_then(Value::as_str)
+        .or_else(|| thread.get("latestRunId").and_then(Value::as_str))
+    {
+        if binding.last_run_id.is_none() {
+            binding.last_run_id = Some(run_id.to_string());
+        }
+    }
+    context.store.upsert_coding_agent_thread(binding).await?;
+
+    let items = read.get("items").and_then(Value::as_array);
+    let final_message = latest_item_text(
+        items,
+        binding.last_run_id.as_deref(),
+        &["assistant_message"],
+    );
+    let error_message = latest_item_text(items, binding.last_run_id.as_deref(), &["error"]);
+    let pending_count = thread
+        .get("pendingRequestCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let pending_questions = thread
+        .get("pendingQuestionRequestIds")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    if pending_count > 0 {
+        if pending_questions.is_empty() {
+            return Ok(binding_result(
+                "needs_approval",
+                Some(
+                    "T3 Code 正在等待权限审批。请在 T3 Code 界面完成审批，然后调用 action:\"wait\" 继续等待。"
+                        .to_string(),
+                ),
+                link,
+                binding.clone(),
+                false,
+                Some(read),
+            ));
+        }
+        let mut questions = Vec::new();
+        for request_id in pending_questions.iter().take(3) {
+            if let Some(request_id) = request_id.as_str()
+                && let Ok(question) = call_tool(
+                    context,
+                    server_id,
+                    "t3_pending_request",
+                    json!({
+                        "action": "read",
+                        "threadId": binding.thread_id,
+                        "requestId": request_id
+                    }),
+                )
+                .await
+            {
+                questions.push(json!({"request_id": request_id, "request": question}));
+            }
+        }
+        return Ok(binding_result(
+            "needs_input",
+            Some(
+                "T3 Code 正在等待用户回答问题。请把问题转述给用户；用户回答后调用 action:\"continue\" 并附上下一条任务说明。"
+                    .to_string(),
+            ),
+            link,
+            binding.clone(),
+            false,
+            Some(json!({"thread": read, "questions": questions})),
+        ));
+    }
+
+    if is_terminal_status(&status) || status == "idle" {
+        let failed = matches!(
+            status.as_str(),
+            "failed" | "cancelled" | "interrupted" | "rolled_back"
+        );
+        let message = if failed {
+            error_message.or(final_message)
+        } else {
+            final_message.or(error_message)
+        };
+        return Ok(binding_result(
+            &status,
+            Some(
+                message
+                    .clone()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        if failed {
+                            "T3 Code 未返回错误详情。".to_string()
+                        } else {
+                            "T3 Code 已完成，但没有返回文本结果。".to_string()
+                        }
+                    }),
+            ),
+            link,
+            binding.clone(),
+            failed,
+            Some(read),
+        ));
+    }
+
+    Ok(binding_result(
+        "running",
+        Some(
+            "T3 Code 任务仍在运行。已保留线程绑定；可稍后调用 action:\"wait\" 继续等待。"
+                .to_string(),
+        ),
+        link,
+        binding.clone(),
+        false,
+        Some(read),
+    ))
+}
+
+fn latest_item_text(
+    items: Option<&Vec<Value>>,
+    run_id: Option<&str>,
+    item_types: &[&str],
+) -> Option<String> {
+    items?
+        .iter()
+        .filter(|item| {
+            item.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| item_types.contains(&kind))
+                && run_id.is_none_or(|run_id| {
+                    item.get("runId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| value == run_id)
+                })
+        })
+        .max_by_key(|item| {
+            item.get("position")
+                .and_then(Value::as_u64)
+                .unwrap_or_default()
+        })
+        .and_then(|item| item.get("text").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+async fn call_tool(
+    context: &ToolExecutionContext,
+    server_id: Uuid,
+    tool_name: &str,
+    arguments: Value,
+) -> AppResult<Value> {
+    context
+        .mcp_manager
+        .call_tool_json(server_id, tool_name, arguments)
+        .await
+        .map_err(|error| {
+            AppError::Process(format!("T3 Code MCP call '{tool_name}' failed: {error}"))
+        })
+}
+
+fn tool_result_status(result: &ToolResult) -> Option<&str> {
+    let ToolResult::Completed {
+        structured_content: Some(value),
+        ..
+    } = result
+    else {
+        return None;
+    };
+    value.get("status").and_then(Value::as_str)
+}
+
+fn binding_result(
+    status: &str,
+    message: Option<String>,
+    link: Option<String>,
+    binding: CodingAgentThreadBinding,
+    is_error: bool,
+    extra: Option<Value>,
+) -> ToolResult {
+    let message = message.unwrap_or_default();
+    let summary = match status {
+        "completed" | "idle" => "T3 Code 已完成任务。",
+        "needs_approval" => "T3 Code 正在等待权限审批。",
+        "needs_input" => "T3 Code 正在等待用户回答问题。",
+        "running" => "T3 Code 任务仍在运行。",
+        "cancelled" => "T3 Code 任务已取消。",
+        "interrupted" => "T3 Code 任务已中断。",
+        "failed" => "T3 Code 任务失败。",
+        "rolled_back" => "T3 Code 任务已回滚。",
+        _ => "T3 Code 返回了任务状态。",
+    };
+    let mut stdout = format!(
+        "{summary}\n项目: {}\n线程: {}\n状态: {}\n",
+        binding.project_id, binding.thread_id, status
+    );
+    if !message.trim().is_empty() {
+        stdout.push_str(&format!("\n{message}\n"));
+    }
+    if let Some(link) = link.as_deref() {
+        stdout.push_str(&format!("\nT3 Code: {link}"));
+    }
+    let structured = json!({
+        "status": status,
+        "summary": summary,
+        "message": message,
+        "thread_id": binding.thread_id,
+        "project_id": binding.project_id,
+        "run_id": binding.last_run_id,
+        "title": binding.title,
+        "link": link,
+        "needs_approval": status == "needs_approval",
+        "needs_input": status == "needs_input",
+        "detail": extra
+    });
+    ToolResult::Completed {
+        stdout,
+        stderr: String::new(),
+        exit_code: if is_error { 1 } else { 0 },
+        duration_ms: 0,
+        runtime: Some(CODING_AGENT_RUNTIME.to_string()),
+        cwd: None,
+        output_cursor: 0,
+        structured_content: Some(structured),
+        is_error,
+    }
+}
+
+fn blocked(reason: &str, code: &str, details: Option<Value>) -> ToolResult {
+    ToolResult::Blocked {
+        reason: reason.to_string(),
+        code: Some(code.to_string()),
+        details,
+    }
+}
+
+pub(crate) fn is_t3_provider(server: &crate::domain::McpServer) -> bool {
+    server.is_t3_code_integration()
+}
+
+fn required_string(value: &Value, field: &str, operation: &str) -> AppResult<String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::Process(format!("T3 {operation} response is missing {field}")))
+}
+
+fn task_title(task: &str) -> String {
+    let first_line = task
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Coding task");
+    let mut title = first_line.chars().take(MAX_TITLE_CHARS).collect::<String>();
+    if title.trim().is_empty() {
+        title = "Coding task".to_string();
+    }
+    title
+}
+
+fn is_terminal_status(status: &str) -> bool {
+    matches!(
+        status,
+        "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
+    )
+}
+
+fn is_active_status(status: &str) -> bool {
+    matches!(
+        status,
+        "preparing" | "queued" | "starting" | "running" | "waiting"
+    )
+}
+
+trait ProjectLinkHint {
+    fn link_hint(&self) -> Option<String>;
+}
+
+impl ProjectLinkHint for CodingAgentProject {
+    fn link_hint(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capabilities() -> CodingAgentCapabilities {
+        CodingAgentCapabilities {
+            projects: vec![
+                CodingAgentProject {
+                    id: "project-a".to_string(),
+                    title: "Alpha App".to_string(),
+                    workspace_root: Some("/work/alpha".to_string()),
+                },
+                CodingAgentProject {
+                    id: "project-b".to_string(),
+                    title: "Beta Service".to_string(),
+                    workspace_root: None,
+                },
+            ],
+            providers: vec![
+                crate::domain::CodingAgentProvider {
+                    provider_instance_id: "codex".to_string(),
+                    driver_kind: "codex".to_string(),
+                    display_name: Some("Codex".to_string()),
+                    models: vec![
+                        crate::domain::CodingAgentModel {
+                            id: "gpt-5".to_string(),
+                            label: Some("GPT-5".to_string()),
+                        },
+                        crate::domain::CodingAgentModel {
+                            id: "gpt-5-mini".to_string(),
+                            label: None,
+                        },
+                    ],
+                    runtime_modes: vec!["approval-required".to_string(), "full-access".to_string()],
+                    can_run_child_task: true,
+                    can_run_cross_provider_child_task: true,
+                },
+                crate::domain::CodingAgentProvider {
+                    provider_instance_id: "claude".to_string(),
+                    driver_kind: "claude-code".to_string(),
+                    display_name: Some("Claude Code".to_string()),
+                    models: vec![crate::domain::CodingAgentModel {
+                        id: "claude-sonnet".to_string(),
+                        label: None,
+                    }],
+                    runtime_modes: vec!["approval-required".to_string()],
+                    can_run_child_task: true,
+                    can_run_cross_provider_child_task: false,
+                },
+            ],
+            inherited_provider_instance_id: Some("codex".to_string()),
+            inherited_model: Some("gpt-5".to_string()),
+            runtime_mode: Some("approval-required".to_string()),
+        }
+    }
+
+    fn parse_args(value: Value) -> CodingAgentArgs {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn parses_tool_actions_and_rejects_unknown_arguments() {
+        assert_eq!(parse_args(json!({})).action, CodingAgentAction::Auto);
+        assert_eq!(
+            parse_args(json!({"action": "continue"})).action,
+            CodingAgentAction::Continue
+        );
+        assert_eq!(
+            parse_args(json!({"action": "wait"})).action,
+            CodingAgentAction::Wait
+        );
+        assert_eq!(
+            parse_args(json!({"action": "cancel"})).action,
+            CodingAgentAction::Cancel
+        );
+        assert!(serde_json::from_value::<CodingAgentArgs>(json!({"prompt": "x"})).is_err());
+    }
+
+    #[test]
+    fn task_is_required_except_for_wait_and_cancel() {
+        assert_eq!(
+            validate_task(&parse_args(json!({"action": "auto"}))),
+            Err(CodingTaskIssue::Missing)
+        );
+        assert_eq!(
+            validate_task(&parse_args(json!({"action": "new", "task": "   "}))),
+            Err(CodingTaskIssue::Missing)
+        );
+        assert_eq!(
+            validate_task(&parse_args(json!({"action": "continue"}))),
+            Err(CodingTaskIssue::Missing)
+        );
+        assert_eq!(
+            validate_task(&parse_args(json!({"action": "wait"}))),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_task(&parse_args(json!({"action": "cancel"}))),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_task(&parse_args(json!({"task": "  fix tests  "}))),
+            Ok(Some("fix tests".to_string()))
+        );
+
+        let too_long = "x".repeat(MAX_TASK_CHARS + 1);
+        assert_eq!(
+            validate_task(&parse_args(json!({"task": too_long}))),
+            Err(CodingTaskIssue::TooLong)
+        );
+    }
+
+    #[test]
+    fn parses_t3_capabilities_and_projects() {
+        let parsed = parse_capabilities(
+            &json!({
+                "inheritedProviderInstanceId": "codex",
+                "inheritedModel": "gpt-5",
+                "runtimeMode": "approval-required",
+                "providers": [{
+                    "providerInstanceId": "codex",
+                    "driverKind": "codex",
+                    "displayName": "Codex",
+                    "models": [{"id": "gpt-5", "label": "GPT-5"}, {"id": "gpt-5-mini"}],
+                    "runtimeModes": ["approval-required", "full-access"],
+                    "canRunChildTask": true,
+                    "canRunCrossProviderChildTask": true
+                }, {
+                    "providerInstanceId": "broken",
+                    "models": "not-an-array"
+                }]
+            }),
+            &json!({
+                "projects": [
+                    {"id": "project-a", "title": "Alpha App", "workspaceRoot": "/work/alpha"},
+                    {"id": "project-b"}
+                ],
+                "nextCursor": null
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(parsed.projects.len(), 2);
+        assert_eq!(
+            parsed.projects[0].workspace_root.as_deref(),
+            Some("/work/alpha")
+        );
+        assert_eq!(parsed.projects[1].title, "project-b");
+        assert_eq!(parsed.providers.len(), 2);
+        assert_eq!(parsed.providers[0].models.len(), 2);
+        assert_eq!(parsed.providers[0].models[1].label, None);
+        assert!(parsed.providers[0].can_run_child_task);
+        assert_eq!(
+            parsed.inherited_provider_instance_id.as_deref(),
+            Some("codex")
+        );
+        assert_eq!(parsed.inherited_model.as_deref(), Some("gpt-5"));
+
+        assert!(parse_capabilities(&json!({}), &json!({})).is_err());
+        assert!(
+            parse_capabilities(&json!({}), &json!({"projects": [{"title": "missing id"}]}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn resolves_projects_by_id_title_workspace_and_config() {
+        let projects = capabilities().projects;
+        assert_eq!(
+            resolve_project(
+                Some("project-b"),
+                &CodingAgentToolConfig::default(),
+                &projects
+            )
+            .unwrap()
+            .title,
+            "Beta Service"
+        );
+        assert_eq!(
+            resolve_project(
+                Some("alpha app"),
+                &CodingAgentToolConfig::default(),
+                &projects
+            )
+            .unwrap()
+            .id,
+            "project-a"
+        );
+        assert_eq!(
+            resolve_project(
+                Some("/work/alpha"),
+                &CodingAgentToolConfig::default(),
+                &projects
+            )
+            .unwrap()
+            .id,
+            "project-a"
+        );
+
+        let config = CodingAgentToolConfig {
+            project_id: Some("project-b".to_string()),
+            ..CodingAgentToolConfig::default()
+        };
+        assert_eq!(
+            resolve_project(None, &config, &projects).unwrap().id,
+            "project-b"
+        );
+
+        assert!(
+            resolve_project(
+                Some("missing"),
+                &CodingAgentToolConfig::default(),
+                &projects
+            )
+            .is_err()
+        );
+        assert!(resolve_project(None, &CodingAgentToolConfig::default(), &projects).is_err());
+        assert!(
+            resolve_project(
+                None,
+                &CodingAgentToolConfig::default(),
+                std::slice::from_ref(&projects[0])
+            )
+            .is_ok()
+        );
+        assert!(resolve_project(None, &CodingAgentToolConfig::default(), &[]).is_err());
+    }
+
+    #[test]
+    fn resolves_provider_and_model_with_safe_precedence() {
+        let capabilities = capabilities();
+        let project = capabilities.projects[0].clone();
+        let default_config = CodingAgentToolConfig::default();
+
+        assert_eq!(
+            resolve_model_selection(
+                &parse_args(json!({})),
+                &default_config,
+                &capabilities,
+                &project
+            )
+            .unwrap(),
+            json!({"instanceId": "codex", "model": "gpt-5", "options": null})
+        );
+
+        let explicit = parse_args(json!({"provider": "Claude Code", "model": "claude-sonnet"}));
+        assert_eq!(
+            resolve_model_selection(&explicit, &default_config, &capabilities, &project).unwrap(),
+            json!({"instanceId": "claude", "model": "claude-sonnet", "options": null})
+        );
+
+        let config = CodingAgentToolConfig {
+            provider_instance_id: Some("codex".to_string()),
+            model: Some("gpt-5-mini".to_string()),
+            ..CodingAgentToolConfig::default()
+        };
+        assert_eq!(
+            resolve_model_selection(&parse_args(json!({})), &config, &capabilities, &project)
+                .unwrap(),
+            json!({"instanceId": "codex", "model": "gpt-5-mini", "options": null})
+        );
+
+        assert!(
+            resolve_model_selection(
+                &parse_args(json!({"model": "missing-model"})),
+                &default_config,
+                &capabilities,
+                &project
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_model_selection(
+                &parse_args(json!({"provider": "missing-provider"})),
+                &default_config,
+                &capabilities,
+                &project
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn full_access_and_timeout_require_explicit_safe_settings() {
+        let mut config = CodingAgentToolConfig::default();
+        assert_eq!(
+            resolve_runtime_mode(None, &config).unwrap(),
+            CodingAgentRuntimeMode::ApprovalRequired
+        );
+        assert!(resolve_runtime_mode(Some(&CodingAgentRuntimeMode::FullAccess), &config).is_err());
+
+        config.allow_full_access = true;
+        assert_eq!(
+            resolve_runtime_mode(Some(&CodingAgentRuntimeMode::FullAccess), &config).unwrap(),
+            CodingAgentRuntimeMode::FullAccess
+        );
+
+        assert!(resolve_timeout(Some(59), &config).is_err());
+        assert!(resolve_timeout(Some(3_601), &config).is_err());
+        assert_eq!(resolve_timeout(None, &config).unwrap(), 900);
+        assert_eq!(resolve_timeout(Some(60), &config).unwrap(), 60);
+    }
+
+    #[test]
+    fn existing_threads_reject_provider_model_and_runtime_changes() {
+        assert!(reject_thread_config_override(&parse_args(json!({"task": "next"}))).is_ok());
+        for args in [
+            json!({"task": "next", "provider": "codex"}),
+            json!({"task": "next", "model": "gpt-5"}),
+            json!({"task": "next", "runtime_mode": "full-access"}),
+        ] {
+            assert!(reject_thread_config_override(&parse_args(args)).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_the_latest_matching_assistant_or_error_item() {
+        let items = vec![
+            json!({"type": "assistant_message", "runId": "run-1", "position": 1, "text": "first"}),
+            json!({"type": "assistant_message", "runId": "run-2", "position": 2, "text": "old"}),
+            json!({"type": "assistant_message", "runId": "run-2", "position": 4, "text": "newest"}),
+            json!({"type": "error", "runId": "run-2", "position": 3, "text": "error text"}),
+            json!({"type": "assistant_message", "runId": "run-3", "position": 5, "text": "other"}),
+        ];
+        assert_eq!(
+            latest_item_text(Some(&items), Some("run-2"), &["assistant_message"]).as_deref(),
+            Some("newest")
+        );
+        assert_eq!(
+            latest_item_text(Some(&items), Some("run-2"), &["error"]).as_deref(),
+            Some("error text")
+        );
+        assert_eq!(
+            latest_item_text(Some(&items), None, &["assistant_message"]).as_deref(),
+            Some("other")
+        );
+    }
+
+    #[test]
+    fn task_titles_use_the_first_non_empty_line_and_are_bounded() {
+        assert_eq!(task_title("\n  Fix the bug\nMore details"), "Fix the bug");
+        assert_eq!(task_title("   "), "Coding task");
+        assert_eq!(
+            task_title(&"x".repeat(MAX_TITLE_CHARS + 10))
+                .chars()
+                .count(),
+            MAX_TITLE_CHARS
+        );
+    }
+
+    #[test]
+    fn t3_config_arguments_support_get_and_update_fields() {
+        let get = serde_json::from_value::<T3ConfigArgs>(json!({"action": "get"})).unwrap();
+        assert_eq!(get.action, T3ConfigAction::Get);
+        let update = serde_json::from_value::<T3ConfigArgs>(json!({
+            "action": "update",
+            "project": "Alpha App",
+            "provider": "codex",
+            "model": "",
+            "runtime_mode": "approval-required",
+            "timeout_seconds": 300
+        }))
+        .unwrap();
+        assert_eq!(update.action, T3ConfigAction::Update);
+        assert_eq!(update.project.as_deref(), Some("Alpha App"));
+        assert_eq!(update.timeout_seconds, Some(300));
+        assert!(
+            serde_json::from_value::<T3ConfigArgs>(json!({"action": "delete", "extra": true}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn provider_and_model_selectors_validate_against_capabilities() {
+        let capabilities = capabilities();
+        assert_eq!(
+            find_provider(&capabilities.providers, "claude-code")
+                .unwrap()
+                .provider_instance_id,
+            "claude"
+        );
+        assert!(
+            find_provider(&capabilities.providers, "missing")
+                .unwrap_err()
+                .to_string()
+                .contains("not found")
+        );
+        assert_eq!(
+            find_provider_for_model(&capabilities.providers, "gpt-5-mini", None)
+                .unwrap()
+                .provider_instance_id,
+            "codex"
+        );
+        assert_eq!(
+            find_provider_for_model(&capabilities.providers, "claude-sonnet", None)
+                .unwrap()
+                .provider_instance_id,
+            "claude"
+        );
+        assert!(
+            find_provider_for_model(&capabilities.providers, "unknown", None)
+                .unwrap_err()
+                .to_string()
+                .contains("not available")
+        );
+    }
+
+    #[test]
+    fn classifies_tool_result_status_from_structured_content() {
+        let result = binding_result(
+            "completed",
+            Some("done".to_string()),
+            None,
+            CodingAgentThreadBinding {
+                conversation_id: Uuid::new_v4(),
+                mcp_server_id: Uuid::new_v4(),
+                project_id: "project-a".to_string(),
+                thread_id: "thread-a".to_string(),
+                title: "Task".to_string(),
+                last_run_id: Some("run-a".to_string()),
+                last_status: Some("completed".to_string()),
+            },
+            false,
+            None,
+        );
+        assert_eq!(tool_result_status(&result), Some("completed"));
+        assert_eq!(
+            tool_result_status(&ToolResult::Error {
+                message: "failed".to_string()
+            }),
+            None
+        );
+    }
+}

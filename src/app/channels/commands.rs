@@ -103,7 +103,10 @@ pub(super) fn canonical_command(command: &str) -> Option<&'static str> {
 }
 
 fn is_goal_off(args: &str) -> bool {
-    matches!(args.trim().to_ascii_lowercase().as_str(), "off" | "关闭" | "停止")
+    matches!(
+        args.trim().to_ascii_lowercase().as_str(),
+        "off" | "关闭" | "停止"
+    )
 }
 
 fn is_goal_on(args: &str) -> bool {
@@ -114,9 +117,7 @@ pub(super) fn is_request_command(command: &str, args: &str) -> bool {
     match canonical_command(command) {
         Some("/plan") => true,
         // Bare /goal and /goal on|off are channel controls; content starts a goal turn.
-        Some("/goal") => {
-            !args.trim().is_empty() && !is_goal_off(args) && !is_goal_on(args)
-        }
+        Some("/goal") => !args.trim().is_empty() && !is_goal_off(args) && !is_goal_on(args),
         // A bare extension command is a listing request handled by control();
         // adding a selector and content turns it into a message request.
         Some("/skill" | "/mcp" | "/tool") => !args.trim().is_empty(),
@@ -194,7 +195,7 @@ async fn enabled_mcp_servers(state: &AppState, agent: Uuid) -> AppResult<Vec<Mcp
         .await?
         .effective
         .into_iter()
-        .filter(|server| server.enabled)
+        .filter(|server| server.enabled && !server.is_t3_code_integration())
         .collect())
 }
 
@@ -843,10 +844,17 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     "⏹ 已关闭目标模式\n\n当前会话恢复为普通 LOOP 限制。".into()
                 }
             } else {
-                let conversation = state.store.get_conversation(channel.conversation_id).await?;
+                let conversation = state
+                    .store
+                    .get_conversation(channel.conversation_id)
+                    .await?;
                 format!(
                     "🎯 目标模式：{}\n\n开启 → 「/goal」内容 或 「/goal」on\n关闭 → 「/goal」off\n目标模式下单轮最多使用设置中的目标 LOOP 次数。",
-                    if conversation.goal_mode { "已开启" } else { "未开启" }
+                    if conversation.goal_mode {
+                        "已开启"
+                    } else {
+                        "未开启"
+                    }
                 )
             }
         }

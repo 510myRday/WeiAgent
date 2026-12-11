@@ -61,6 +61,13 @@ impl McpManager {
         }
     }
 
+    #[cfg(test)]
+    pub fn new_for_tests(store: Arc<Store>) -> Self {
+        let environment = EnvironmentRuntimeManager::new(&store.data_dir)
+            .expect("test environment runtime should initialize");
+        Self::new(store, Arc::new(environment))
+    }
+
     pub async fn stop_server(&self, server_id: Uuid) {
         let entry = self.stdio_sessions.lock().await.remove(&server_id);
         if let Some(entry) = entry {
@@ -157,7 +164,8 @@ impl McpManager {
             .effective
             .iter()
             .filter(|server| {
-                server.enabled
+                !server.is_t3_code_integration()
+                    && server.enabled
                     && (server.tools.is_empty()
                         || matches!(
                             server.status,
@@ -174,10 +182,9 @@ impl McpManager {
             .collect::<Vec<_>>()
             .await;
         let updated = self.store.read_mcp_agent_settings(agent_id).await?;
-        self.snapshots
-            .write()
-            .await
-            .insert(agent_id, updated.effective);
+        let mut effective = updated.effective;
+        effective.retain(|server| !server.is_t3_code_integration());
+        self.snapshots.write().await.insert(agent_id, effective);
         Ok(())
     }
 
@@ -194,6 +201,72 @@ impl McpManager {
 
     pub async fn list_servers(&self) -> AppResult<Vec<McpServer>> {
         self.store.list_mcp_servers().await
+    }
+
+    pub async fn find_server(&self, server_id: Uuid) -> AppResult<McpServer> {
+        self.store
+            .list_mcp_servers()
+            .await?
+            .into_iter()
+            .find(|server| server.id == server_id)
+            .ok_or(AppError::NotFound)
+    }
+
+    /// Call one MCP tool directly by server id. This path is used by built-in
+    /// integrations whose low-level MCP tools are intentionally hidden from
+    /// the model.
+    pub async fn call_tool_json(
+        &self,
+        server_id: Uuid,
+        tool_name: &str,
+        arguments: Value,
+    ) -> AppResult<Value> {
+        let server = self.find_server(server_id).await?;
+        if !server.enabled {
+            return Err(AppError::BadRequest(format!(
+                "MCP server '{}' is disabled",
+                server.name
+            )));
+        }
+        let started = Instant::now();
+        let response = self
+            .rpc_session(
+                &server,
+                Some((
+                    "tools/call",
+                    json!({"name": tool_name, "arguments": arguments}),
+                )),
+            )
+            .await;
+        let mut diagnostics = server.diagnostics.clone();
+        diagnostics.last_operation = Some("tools/call".to_string());
+        diagnostics.last_operation_at = Some(chrono::Utc::now().to_rfc3339());
+        diagnostics.last_duration_ms = Some(started.elapsed().as_millis() as u64);
+        let result = match response {
+            Ok(response) => {
+                let value = response.value;
+                if value.get("isError").and_then(Value::as_bool) == Some(true) {
+                    diagnostics.last_error_code = Some("tool_call_failed".to_string());
+                    let detail = mcp_result_text(&value);
+                    Err(AppError::Process(format!(
+                        "MCP tool '{tool_name}' failed: {}",
+                        truncate_chars(&detail, 4_000)
+                    )))
+                } else {
+                    diagnostics.last_error_code = None;
+                    mcp_result_value(&value)
+                }
+            }
+            Err(error) => {
+                diagnostics.last_error_code = Some("tool_call_failed".to_string());
+                Err(error)
+            }
+        };
+        let _ = self
+            .store
+            .update_mcp_server_diagnostics(server.id, diagnostics)
+            .await;
+        result
     }
 
     pub async fn refresh_server(&self, server_id: Uuid) -> AppResult<McpServer> {
@@ -263,7 +336,9 @@ impl McpManager {
 
     pub fn definitions_from_snapshot(servers: &[McpServer]) -> Option<Vec<ToolDefinition>> {
         let mut definitions = Vec::new();
-        for server in servers.iter().filter(|server| server.enabled) {
+        for server in servers.iter().filter(|server| {
+            server.enabled && server.expose_tools_to_model && !server.is_t3_code_integration()
+        }) {
             for tool in server.tools.iter().filter(|tool| tool.enabled) {
                 definitions.push(ToolDefinition {
                     kind: "function".to_string(),
@@ -283,6 +358,8 @@ impl McpManager {
         servers.iter().any(|server| {
             server.supports_parallel_tool_calls
                 && server.enabled
+                && server.expose_tools_to_model
+                && !server.is_t3_code_integration()
                 && server.tools.iter().any(|tool| {
                     tool.enabled && tool.qualified_name == name && tool.tool_id != Uuid::nil()
                 })
@@ -297,7 +374,11 @@ impl McpManager {
     ) -> ToolResult {
         let Some((server_id, tool_id)) = servers.iter().find_map(|server| {
             server.tools.iter().find_map(|tool| {
-                (server.enabled && tool.enabled && tool.qualified_name == name)
+                (server.enabled
+                    && server.expose_tools_to_model
+                    && !server.is_t3_code_integration()
+                    && tool.enabled
+                    && tool.qualified_name == name)
                     .then_some((server.id, tool.tool_id))
             })
         }) else {
@@ -466,6 +547,64 @@ async fn call_tool(
         content,
         is_error: false,
     })
+}
+
+fn mcp_result_value(result: &Value) -> AppResult<Value> {
+    if let Some(structured) = result.get("structuredContent")
+        && !structured.is_null()
+    {
+        return Ok(structured.clone());
+    }
+    let Some(content) = result.get("content") else {
+        return Ok(result.clone());
+    };
+    let Some(items) = content.as_array() else {
+        return Ok(content.clone());
+    };
+    let mut texts = Vec::new();
+    for item in items {
+        if let Some(text) = item.get("text").and_then(Value::as_str) {
+            texts.push(text.to_string());
+        }
+    }
+    if texts.len() == 1
+        && let Ok(value) = serde_json::from_str::<Value>(&texts[0])
+    {
+        return Ok(value);
+    }
+    if !texts.is_empty() {
+        return Ok(json!({"text": texts.join("\n")}));
+    }
+    Ok(content.clone())
+}
+
+fn mcp_result_text(result: &Value) -> String {
+    if let Some(structured) = result.get("structuredContent")
+        && !structured.is_null()
+    {
+        return serde_json::to_string(structured).unwrap_or_else(|_| structured.to_string());
+    }
+    if let Some(items) = result.get("content").and_then(Value::as_array) {
+        let text = items
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    result.to_string()
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let truncated = chars.by_ref().take(max_chars).collect::<String>();
+    if chars.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
 }
 
 impl McpManager {
@@ -716,6 +855,7 @@ mod auth_tests {
             description: String::new(),
             enabled: true,
             supports_parallel_tool_calls: false,
+            expose_tools_to_model: true,
             provider: None,
             provider_url: None,
             logo_url: None,
@@ -796,6 +936,94 @@ mod auth_tests {
         )
         .unwrap();
         assert_eq!(value["id"], 1);
+    }
+
+    fn mcp_server_with_exposure(expose_tools_to_model: bool) -> McpServer {
+        McpServer {
+            id: Uuid::new_v4(),
+            name: "Local".to_string(),
+            description: String::new(),
+            enabled: true,
+            supports_parallel_tool_calls: true,
+            expose_tools_to_model,
+            provider: None,
+            provider_url: None,
+            logo_url: None,
+            tags: Vec::new(),
+            transport: McpTransport::Stdio {
+                command: "fake-mcp".to_string(),
+                args: Vec::new(),
+                cwd: None,
+                env: Default::default(),
+                inherit_env: false,
+                env_allowlist: Vec::new(),
+                long_running: false,
+                timeout_ms: 1_000,
+            },
+            tools: vec![McpTool {
+                tool_id: Uuid::new_v4(),
+                name: "read".to_string(),
+                qualified_name: "mcp_Local_read".to_string(),
+                title: None,
+                description: "Read data".to_string(),
+                input_schema: json!({"type": "object"}),
+                enabled: true,
+                updated_at: None,
+            }],
+            status: McpServerStatus::Unknown,
+            last_synced_at: None,
+            last_error: None,
+            diagnostics: Default::default(),
+        }
+    }
+
+    #[test]
+    fn hidden_mcp_tools_are_not_advertised_or_marked_parallel() {
+        let hidden = mcp_server_with_exposure(false);
+        assert!(McpManager::definitions_from_snapshot(std::slice::from_ref(&hidden)).is_none());
+        assert!(!McpManager::supports_parallel_tool_from_snapshot(
+            std::slice::from_ref(&hidden),
+            "mcp_Local_read"
+        ));
+
+        let visible = mcp_server_with_exposure(true);
+        let definitions =
+            McpManager::definitions_from_snapshot(std::slice::from_ref(&visible)).unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].function.name, "mcp_Local_read");
+        assert!(McpManager::supports_parallel_tool_from_snapshot(
+            std::slice::from_ref(&visible),
+            "mcp_Local_read"
+        ));
+    }
+
+    #[test]
+    fn mcp_result_value_prefers_structured_content_and_parses_text_payloads() {
+        assert_eq!(
+            mcp_result_value(&json!({
+                "structuredContent": {"ok": true},
+                "content": [{"type": "text", "text": "{\"ok\":false}"}]
+            }))
+            .unwrap(),
+            json!({"ok": true})
+        );
+        assert_eq!(
+            mcp_result_value(&json!({
+                "content": [{"type": "text", "text": "{\"projects\":[]}"}]
+            }))
+            .unwrap(),
+            json!({"projects": []})
+        );
+        assert_eq!(
+            mcp_result_value(&json!({
+                "content": [
+                    {"type": "text", "text": "line one"},
+                    {"type": "text", "text": "line two"}
+                ]
+            }))
+            .unwrap(),
+            json!({"text": "line one\nline two"})
+        );
     }
 
     #[tokio::test]

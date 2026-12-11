@@ -5,10 +5,10 @@ use uuid::Uuid;
 use super::*;
 use crate::domain::agents::UpdateAgentWorkspaceRequest;
 use crate::domain::{
-    ApiKeyStrategy, AgentToolsOverrides, ChatMessage, ChatMessageStatus, ChatRole,
-    ChatShortcutAction, ChatShortcutKind, ChatSystemEvent, ContextCheckpoint,
-    ContextCompactionEvent, ContextCompactionSource, CreateAgentRequest,
-    CreateConversationRequest, CreateModelProviderRequest, ImageAttachment,
+    AgentToolsOverrides, ApiKeyStrategy, ChatMessage, ChatMessageStatus, ChatRole,
+    ChatShortcutAction, ChatShortcutKind, ChatSystemEvent, CodingAgentRuntimeMode,
+    CodingAgentThreadBinding, ContextCheckpoint, ContextCompactionEvent, ContextCompactionSource,
+    CreateAgentRequest, CreateConversationRequest, CreateModelProviderRequest, ImageAttachment,
     ImageGenerationToolConfig, ImageGenerationToolOverrides, ImageSource, ModelConfig, ModelUsage,
     ProviderType, TokenUsage, UpdateAgentProfileRequest, UpdateAgentRequest,
     UpdateConversationRequest, UpdateModelProviderRequest,
@@ -864,7 +864,10 @@ async fn image_generation_defaults_are_disabled_and_require_a_complete_binding()
     let saved = store.update_tool_defaults(configured).await.unwrap();
     assert!(saved.image_generation.enabled);
     assert_eq!(saved.image_generation.provider_id, Some(provider.id));
-    assert_eq!(saved.image_generation.model_id.as_deref(), Some("image-model"));
+    assert_eq!(
+        saved.image_generation.model_id.as_deref(),
+        Some("image-model")
+    );
 }
 
 #[tokio::test]
@@ -912,7 +915,10 @@ async fn deleting_an_image_provider_clears_global_and_agent_bindings() {
         .await
         .unwrap();
 
-    store.delete_model_provider(image_provider.id).await.unwrap();
+    store
+        .delete_model_provider(image_provider.id)
+        .await
+        .unwrap();
 
     let defaults = store.read_tool_defaults().await.unwrap();
     assert!(!defaults.image_generation.enabled);
@@ -981,7 +987,10 @@ async fn removing_an_image_model_or_converting_the_provider_clears_bindings() {
 
     let defaults = store.read_tool_defaults().await.unwrap();
     assert!(defaults.image_generation.enabled);
-    assert_eq!(defaults.image_generation.model_id.as_deref(), Some("image-a"));
+    assert_eq!(
+        defaults.image_generation.model_id.as_deref(),
+        Some("image-a")
+    );
     let settings = store.read_agent_tools_settings(agent.id).await.unwrap();
     assert!(settings.overrides.image_generation.provider_id.is_none());
     assert!(settings.overrides.image_generation.model_id.is_none());
@@ -1022,10 +1031,7 @@ async fn migrates_an_image_only_agent_to_a_multimodal_chat_model_and_enables_the
         cache_read_price: None,
         image_options: None,
     }];
-    let chat_provider = store
-        .create_model_provider(chat_request)
-        .await
-        .unwrap();
+    let chat_provider = store.create_model_provider(chat_request).await.unwrap();
     let agent = store
         .create_agent(CreateAgentRequest {
             name: "Legacy image agent".to_string(),
@@ -2318,4 +2324,115 @@ fn storage_indexes_and_channel_media_columns_survive_reopen() {
         )
         .unwrap();
     assert!(exists);
+}
+
+#[tokio::test]
+async fn coding_agent_defaults_are_opt_in_and_validate_safe_bindings() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(temp_dir.path()).await.unwrap();
+    let defaults = store.read_tool_defaults().await.unwrap();
+    assert!(!defaults.coding_agent.enabled);
+    assert_eq!(
+        defaults.coding_agent.runtime_mode,
+        CodingAgentRuntimeMode::ApprovalRequired
+    );
+    assert_eq!(
+        defaults.coding_agent.timeout_seconds,
+        crate::domain::coding_agent::DEFAULT_CODING_AGENT_TIMEOUT_SECONDS
+    );
+
+    let mut config = defaults.clone();
+    config.coding_agent.enabled = true;
+    assert!(store.update_tool_defaults(config.clone()).await.is_err());
+
+    config.coding_agent.mcp_server_id = Some(Uuid::new_v4());
+    config.coding_agent.timeout_seconds = 59;
+    assert!(store.update_tool_defaults(config.clone()).await.is_err());
+
+    config.coding_agent.timeout_seconds = 900;
+    config.coding_agent.provider_instance_id = Some("codex".to_string());
+    assert!(store.update_tool_defaults(config.clone()).await.is_err());
+
+    config.coding_agent.model = Some("gpt-5".to_string());
+    config.coding_agent.runtime_mode = CodingAgentRuntimeMode::FullAccess;
+    assert!(store.update_tool_defaults(config.clone()).await.is_err());
+
+    config.coding_agent.allow_full_access = true;
+    let saved = store.update_tool_defaults(config.clone()).await.unwrap();
+    assert!(saved.coding_agent.enabled);
+    assert_eq!(
+        saved.coding_agent.mcp_server_id,
+        config.coding_agent.mcp_server_id
+    );
+    assert_eq!(
+        saved.coding_agent.runtime_mode,
+        CodingAgentRuntimeMode::FullAccess
+    );
+    assert!(saved.coding_agent.allow_full_access);
+}
+
+#[tokio::test]
+async fn coding_agent_thread_bindings_can_be_read_updated_and_deleted() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(temp_dir.path()).await.unwrap();
+    let conversation_id = Uuid::new_v4();
+    let mcp_server_id = Uuid::new_v4();
+    assert!(
+        store
+            .read_coding_agent_thread(conversation_id, mcp_server_id, "project-a")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut binding = CodingAgentThreadBinding {
+        conversation_id,
+        mcp_server_id,
+        project_id: "project-a".to_string(),
+        thread_id: "thread-a".to_string(),
+        title: "Implement feature".to_string(),
+        last_run_id: Some("run-a".to_string()),
+        last_status: Some("running".to_string()),
+    };
+    store.upsert_coding_agent_thread(&binding).await.unwrap();
+    assert_eq!(
+        store
+            .read_coding_agent_thread(conversation_id, mcp_server_id, "project-a")
+            .await
+            .unwrap(),
+        Some(binding.clone())
+    );
+
+    binding.last_run_id = Some("run-b".to_string());
+    binding.last_status = Some("completed".to_string());
+    binding.title = "Updated title".to_string();
+    store.upsert_coding_agent_thread(&binding).await.unwrap();
+    let updated = store
+        .read_coding_agent_thread(conversation_id, mcp_server_id, "project-a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.last_run_id.as_deref(), Some("run-b"));
+    assert_eq!(updated.last_status.as_deref(), Some("completed"));
+    assert_eq!(updated.title, "Updated title");
+
+    assert!(
+        store
+            .delete_coding_agent_thread(conversation_id, mcp_server_id, "project-a")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .delete_coding_agent_thread(conversation_id, mcp_server_id, "project-a")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .read_coding_agent_thread(conversation_id, mcp_server_id, "project-a")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

@@ -106,10 +106,7 @@ impl AgentTool for GenerateImageTool {
     }
 }
 
-async fn execute_inner(
-    arguments: Value,
-    context: &ToolExecutionContext,
-) -> AppResult<ToolResult> {
+async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppResult<ToolResult> {
     let config = &context.tools_config.image_generation;
     if !config.enabled {
         return Ok(ToolResult::Blocked {
@@ -126,10 +123,13 @@ async fn execute_inner(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::BadRequest("image generation model is not configured".to_string()))?
+        .ok_or_else(|| {
+            AppError::BadRequest("image generation model is not configured".to_string())
+        })?
         .to_string();
-    let args: GenerateImageArgs = serde_json::from_value(arguments)
-        .map_err(|error| AppError::BadRequest(format!("Invalid generate_image arguments: {error}")))?;
+    let args: GenerateImageArgs = serde_json::from_value(arguments).map_err(|error| {
+        AppError::BadRequest(format!("Invalid generate_image arguments: {error}"))
+    })?;
     let prompt = args.prompt.trim().to_string();
     if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
         return Err(AppError::BadRequest(format!(
@@ -181,7 +181,8 @@ async fn execute_inner(
         .collect::<Vec<_>>();
     let roots = reference_roots(context).await?;
 
-    let mut references = Vec::with_capacity(args.reference_images.len() + usize::from(args.mask_image.is_some()));
+    let mut references =
+        Vec::with_capacity(args.reference_images.len() + usize::from(args.mask_image.is_some()));
     let mut seen = std::collections::HashSet::new();
     let mut total_bytes = 0_usize;
     for raw in &args.reference_images {
@@ -195,7 +196,10 @@ async fn execute_inner(
     }
     if let Some(raw) = args.mask_image.as_deref() {
         let mut mask = resolve_reference(raw, &available, &roots, options.timeout).await?;
-        if references.iter().any(|image| reference_key(image) == reference_key(&mask)) {
+        if references
+            .iter()
+            .any(|image| reference_key(image) == reference_key(&mask))
+        {
             return Err(AppError::BadRequest(
                 "mask_image cannot also appear in reference_images".to_string(),
             ));
@@ -299,9 +303,7 @@ async fn execute_inner(
     let count = attachments.len();
     let images = serde_json::to_value(&attachments)?;
     Ok(ToolResult::Completed {
-        stdout: format!(
-            "图片生成成功：已生成 {count} 张图片。生成结果已附加到本次工具调用。"
-        ),
+        stdout: format!("图片生成成功：已生成 {count} 张图片。生成结果已附加到本次工具调用。"),
         stderr: String::new(),
         exit_code: 0,
         duration_ms: 0,
@@ -422,7 +424,10 @@ async fn resolve_reference(
             "image file not found: {value}; pass a conversation attachment ID/name, URL, or workspace path ({error})"
         ))
     })?;
-    if !roots.iter().any(|root| crate::fsutil::path_is_within(&canonical, root)) {
+    if !roots
+        .iter()
+        .any(|root| crate::fsutil::path_is_within(&canonical, root))
+    {
         return Err(AppError::BadRequest(
             "local image references must be inside the terminal workspace or an allowed cwd root"
                 .to_string(),
@@ -564,10 +569,7 @@ mod tests {
 
     #[async_trait]
     impl ImageClient for CapturingImageClient {
-        async fn generate(
-            &self,
-            request: ImageGenerationRequest,
-        ) -> AppResult<GeneratedImages> {
+        async fn generate(&self, request: ImageGenerationRequest) -> AppResult<GeneratedImages> {
             self.requests.lock().unwrap().push(request);
             Ok(GeneratedImages {
                 images: vec![GeneratedImage {
@@ -578,7 +580,10 @@ mod tests {
             })
         }
 
-        async fn list_models(&self, _provider: &crate::domain::ModelProvider) -> AppResult<Vec<String>> {
+        async fn list_models(
+            &self,
+            _provider: &crate::domain::ModelProvider,
+        ) -> AppResult<Vec<String>> {
             Ok(vec!["image-model".to_string()])
         }
     }
@@ -735,13 +740,15 @@ mod tests {
     #[tokio::test]
     async fn materialization_rejects_unsupported_image_formats() {
         let mut total = 0;
-        let error = materialize_reference(
-            attachment("tiff-id", "scan.tiff", "image/tiff"),
-            &mut total,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("unsupported reference image type"));
+        let error =
+            materialize_reference(attachment("tiff-id", "scan.tiff", "image/tiff"), &mut total)
+                .await
+                .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported reference image type")
+        );
     }
 
     #[tokio::test]
@@ -841,7 +848,10 @@ mod tests {
             event_sender: None,
             web_search_provenance: Default::default(),
             supports_multimodal: false,
-            llm_registry: Arc::new(ImageRegistry { client: client.clone() }),
+            llm_registry: Arc::new(ImageRegistry {
+                client: client.clone(),
+            }),
+            mcp_manager: Arc::new(crate::tools::mcp::McpManager::new_for_tests(store.clone())),
         };
 
         let result = GenerateImageTool
@@ -868,8 +878,7 @@ mod tests {
         };
         assert_eq!(runtime.as_deref(), Some(GENERATE_IMAGE_RUNTIME));
         assert!(stdout.contains("1 张图片"));
-        let images: Vec<ImageAttachment> =
-            serde_json::from_value(value["images"].clone()).unwrap();
+        let images: Vec<ImageAttachment> = serde_json::from_value(value["images"].clone()).unwrap();
         assert_eq!(images.len(), 1);
         assert!(images[0].name.starts_with("generated-"));
         let ImageSource::Local { path } = &images[0].source else {
@@ -900,5 +909,4 @@ mod tests {
             ImageSource::Base64 { .. }
         ));
     }
-
 }

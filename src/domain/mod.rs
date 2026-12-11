@@ -2,6 +2,7 @@ pub mod agents;
 pub mod avatar;
 pub mod channels;
 pub mod chat;
+pub mod coding_agent;
 pub mod conversations;
 pub mod groups;
 pub mod ip_proxies;
@@ -22,8 +23,14 @@ pub use agents::{
 pub use chat::{
     AgentRun, AgentRunStatus, ChatMessage, ChatMessageStatus, ChatRole, ChatShortcutAction,
     ChatShortcutKind, ChatSystemEvent, ContextCompactionEvent, ContextCompactionSource,
-    ConversationUsage, ImageAttachment, ImageSource, ModelUsage, SendMessageRequest,
-    ThinkingLevel, TokenUsage,
+    ConversationUsage, ImageAttachment, ImageSource, ModelUsage, SendMessageRequest, ThinkingLevel,
+    TokenUsage,
+};
+pub use coding_agent::{
+    CodingAgentCapabilities, CodingAgentLogTail, CodingAgentModel, CodingAgentProject,
+    CodingAgentProvider, CodingAgentRuntimeMode, CodingAgentRuntimeOperation,
+    CodingAgentRuntimeStatus, CodingAgentThread, CodingAgentThreadBinding, CodingAgentToolConfig,
+    CodingAgentToolOverrides, CodingAgentVendorStatus, T3CodeRuntimeStatus,
 };
 pub use conversations::{
     ContextCheckpoint, Conversation, ConversationMessagePage, CreateConversationRequest,

@@ -16,7 +16,8 @@ use super::{
     store::Store,
 };
 
-const MCP_SCHEMA_VERSION: i64 = 17;
+const MCP_SCHEMA_VERSION: i64 = 18;
+const MCP_PARALLEL_DEFAULT_SCHEMA_VERSION: i64 = 17;
 
 const MCP_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tool_mcp_servers (
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tool_mcp_servers (
     description TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     supports_parallel_tool_calls INTEGER NOT NULL DEFAULT 1 CHECK (supports_parallel_tool_calls IN (0, 1)),
+    expose_tools_to_model INTEGER NOT NULL DEFAULT 1 CHECK (expose_tools_to_model IN (0, 1)),
     provider TEXT,
     provider_url TEXT,
     logo_url TEXT,
@@ -103,6 +105,11 @@ impl Store {
                 [MCP_SCHEMA_VERSION],
                 |row| row.get::<_, bool>(0),
             )?;
+            let parallel_default_applied = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+                [MCP_PARALLEL_DEFAULT_SCHEMA_VERSION],
+                |row| row.get::<_, bool>(0),
+            )?;
             if !applied {
                 let tx = conn.transaction()?;
                 tx.execute(
@@ -133,6 +140,7 @@ impl Store {
                     ("logo_url", "TEXT"),
                     ("tags_json", "TEXT NOT NULL DEFAULT '[]'"),
                     ("supports_parallel_tool_calls", "INTEGER NOT NULL DEFAULT 1"),
+                    ("expose_tools_to_model", "INTEGER NOT NULL DEFAULT 1"),
                     ("diagnostics_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ] {
                     if !column_exists(&tx, "tool_mcp_servers", column)? {
@@ -148,14 +156,16 @@ impl Store {
                         [],
                     )?;
                 }
-                tx.execute("UPDATE tool_mcp_servers SET supports_parallel_tool_calls = 1", [])?;
+                if !parallel_default_applied {
+                    tx.execute("UPDATE tool_mcp_servers SET supports_parallel_tool_calls = 1", [])?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+                        params![MCP_PARALLEL_DEFAULT_SCHEMA_VERSION, "mcp_parallel_tool_calls_default_v17", Utc::now().to_rfc3339()],
+                    )?;
+                }
                 tx.execute(
                     "INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
-                    params![16_i64, "mcp_tool_ids_v16", Utc::now().to_rfc3339()],
-                )?;
-                tx.execute(
-                    "INSERT INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
-                    params![MCP_SCHEMA_VERSION, "mcp_parallel_tool_calls_default_v17", Utc::now().to_rfc3339()],
+                    params![MCP_SCHEMA_VERSION, "mcp_expose_tools_to_model_v18", Utc::now().to_rfc3339()],
                 )?;
                 tx.commit()?;
             } else {
@@ -169,25 +179,26 @@ impl Store {
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_mcp_tools_tool_id_unique
                      ON tool_mcp_tools(tool_id);",
                 )?;
-                conn.execute(
-                    "INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
-                    params![14_i64, "mcp_transport_auth_v14", Utc::now().to_rfc3339()],
-                )?;
-                conn.execute(
-                    "INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
-                    params![15_i64, "mcp_tools_v15", Utc::now().to_rfc3339()],
-                )?;
-                conn.execute(
-                    "UPDATE tool_mcp_servers SET supports_parallel_tool_calls = 1
-                     WHERE NOT EXISTS (
-                         SELECT 1 FROM app_schema_migrations WHERE version = ?1
-                     )",
-                    [MCP_SCHEMA_VERSION],
-                )?;
-                conn.execute(
-                    "INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
-                    params![MCP_SCHEMA_VERSION, "mcp_parallel_tool_calls_default_v17", Utc::now().to_rfc3339()],
-                )?;
+                for (column, definition) in [
+                    ("supports_parallel_tool_calls", "INTEGER NOT NULL DEFAULT 1"),
+                    ("expose_tools_to_model", "INTEGER NOT NULL DEFAULT 1"),
+                ] {
+                    if !column_exists(conn, "tool_mcp_servers", column)? {
+                        conn.execute(
+                            &format!("ALTER TABLE tool_mcp_servers ADD COLUMN {column} {definition}"),
+                            [],
+                        )?;
+                    }
+                }
+                for (version, name) in [
+                    (14_i64, "mcp_transport_auth_v14"),
+                    (15_i64, "mcp_tools_v15"),
+                ] {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+                        params![version, name, Utc::now().to_rfc3339()],
+                    )?;
+                }
             }
             Ok(())
         }).await
@@ -283,12 +294,13 @@ impl Store {
         let now = now_rfc3339();
         self.database.call(move |conn| {
             conn.execute(
-                "INSERT INTO tool_mcp_servers(server_id, name, description, enabled, supports_parallel_tool_calls, provider, provider_url, logo_url, tags_json, transport_json, status, last_synced_at, last_error, diagnostics_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'unknown', NULL, NULL, '{}', ?11, ?11)
+                "INSERT INTO tool_mcp_servers(server_id, name, description, enabled, supports_parallel_tool_calls, expose_tools_to_model, provider, provider_url, logo_url, tags_json, transport_json, status, last_synced_at, last_error, diagnostics_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'unknown', NULL, NULL, '{}', ?12, ?12)
                  ON CONFLICT(server_id) DO UPDATE SET name=excluded.name, description=excluded.description,
-                 enabled=excluded.enabled, supports_parallel_tool_calls=excluded.supports_parallel_tool_calls, provider=excluded.provider, provider_url=excluded.provider_url,
-                 logo_url=excluded.logo_url, tags_json=excluded.tags_json, transport_json=excluded.transport_json, updated_at=excluded.updated_at",
-                params![id.to_string(), name, draft.description.trim(), bool_to_i64(draft.enabled), bool_to_i64(draft.supports_parallel_tool_calls), draft.provider, draft.provider_url, draft.logo_url, serde_json::to_string(&draft.tags)?, serde_json::to_string(&transport)?, now],
+                 enabled=excluded.enabled, supports_parallel_tool_calls=excluded.supports_parallel_tool_calls, expose_tools_to_model=excluded.expose_tools_to_model,
+                 provider=excluded.provider, provider_url=excluded.provider_url, logo_url=excluded.logo_url, tags_json=excluded.tags_json,
+                 transport_json=excluded.transport_json, updated_at=excluded.updated_at",
+                params![id.to_string(), name, draft.description.trim(), bool_to_i64(draft.enabled), bool_to_i64(draft.supports_parallel_tool_calls), bool_to_i64(draft.expose_tools_to_model), draft.provider, draft.provider_url, draft.logo_url, serde_json::to_string(&draft.tags)?, serde_json::to_string(&transport)?, now],
             )?;
             refresh_server_qualified_mcp_tool_names(conn, id)?;
             read_server_conn(conn, id)?.ok_or(AppError::NotFound)
@@ -491,15 +503,15 @@ impl Store {
 }
 
 fn read_servers_conn(conn: &Connection) -> AppResult<Vec<McpServer>> {
-    let mut statement = conn.prepare("SELECT server_id, name, description, enabled, supports_parallel_tool_calls, provider, provider_url, logo_url, tags_json, transport_json, status, last_synced_at, last_error, diagnostics_json FROM tool_mcp_servers ORDER BY name COLLATE NOCASE")?;
+    let mut statement = conn.prepare("SELECT server_id, name, description, enabled, supports_parallel_tool_calls, expose_tools_to_model, provider, provider_url, logo_url, tags_json, transport_json, status, last_synced_at, last_error, diagnostics_json FROM tool_mcp_servers ORDER BY name COLLATE NOCASE")?;
     let rows = statement.query_map([], |row| {
         let id = Uuid::parse_str(&row.get::<_, String>(0)?)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let tags =
-            serde_json::from_str::<Vec<String>>(&row.get::<_, String>(8)?).unwrap_or_default();
-        let transport = serde_json::from_str::<McpTransport>(&row.get::<_, String>(9)?)
+            serde_json::from_str::<Vec<String>>(&row.get::<_, String>(9)?).unwrap_or_default();
+        let transport = serde_json::from_str::<McpTransport>(&row.get::<_, String>(10)?)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        let status = match row.get::<_, String>(10)?.as_str() {
+        let status = match row.get::<_, String>(11)?.as_str() {
             "connecting" => McpServerStatus::Connecting,
             "ready" => McpServerStatus::Ready,
             "offline" => McpServerStatus::Offline,
@@ -507,7 +519,7 @@ fn read_servers_conn(conn: &Connection) -> AppResult<Vec<McpServer>> {
             _ => McpServerStatus::Unknown,
         };
         let diagnostics =
-            serde_json::from_str::<McpDiagnostics>(&row.get::<_, String>(13)?).unwrap_or_default();
+            serde_json::from_str::<McpDiagnostics>(&row.get::<_, String>(14)?).unwrap_or_default();
         Ok((
             id,
             McpServer {
@@ -516,15 +528,16 @@ fn read_servers_conn(conn: &Connection) -> AppResult<Vec<McpServer>> {
                 description: row.get(2)?,
                 enabled: row.get::<_, i64>(3)? != 0,
                 supports_parallel_tool_calls: row.get::<_, i64>(4)? != 0,
-                provider: row.get(5)?,
-                provider_url: row.get(6)?,
-                logo_url: row.get(7)?,
+                expose_tools_to_model: row.get::<_, i64>(5)? != 0,
+                provider: row.get(6)?,
+                provider_url: row.get(7)?,
+                logo_url: row.get(8)?,
                 tags,
                 transport,
                 tools: Vec::new(),
                 status,
-                last_synced_at: row.get(11)?,
-                last_error: row.get(12)?,
+                last_synced_at: row.get(12)?,
+                last_error: row.get(13)?,
                 diagnostics,
             },
         ))
@@ -833,6 +846,7 @@ mod tests {
                 description: "Test server".to_string(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: Some("WeiAgent".to_string()),
                 provider_url: Some("https://example.test".to_string()),
                 logo_url: None,
@@ -935,6 +949,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,
@@ -1031,6 +1046,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,
@@ -1067,6 +1083,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,
@@ -1149,6 +1166,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,
@@ -1237,6 +1255,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,
@@ -1253,6 +1272,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,
@@ -1269,6 +1289,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,
@@ -1291,6 +1312,7 @@ mod tests {
                 description: String::new(),
                 enabled: true,
                 supports_parallel_tool_calls: false,
+                expose_tools_to_model: true,
                 provider: None,
                 provider_url: None,
                 logo_url: None,

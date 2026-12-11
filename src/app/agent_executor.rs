@@ -290,10 +290,9 @@ pub async fn run_agent(
     }
     let frozen_tools = freeze_run_tools(&state, &prepared).await;
     let max_llm_iterations = if prepared.goal_mode {
-        prepared.goal_loop_iterations.clamp(
-            1,
-            crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS,
-        ) as usize
+        prepared
+            .goal_loop_iterations
+            .clamp(1, crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS) as usize
     } else {
         prepared.tools_config.max_llm_iterations()
     };
@@ -900,6 +899,7 @@ async fn execute_tool_calls(
                         web_search_provenance: budget.web_search_provenance.clone(),
                         supports_multimodal: model_supports_multimodal(prepared),
                         llm_registry: state.llm_registry.clone(),
+                        mcp_manager: state.mcp_manager.clone(),
                     };
                     execute_tool_with_events(
                         state,
@@ -1063,6 +1063,7 @@ async fn execute_parallel_mcp_calls(
             web_search_provenance: budget.web_search_provenance.clone(),
             supports_multimodal: model_supports_multimodal(prepared),
             llm_registry: state.llm_registry.clone(),
+            mcp_manager: state.mcp_manager.clone(),
         };
         pending.push((index, call, map, context));
     }

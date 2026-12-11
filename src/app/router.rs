@@ -321,6 +321,70 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             get(tools::read_tool_defaults).put(tools::update_tool_defaults),
         )
         .route(
+            "/api/tools/coding-agent/connect",
+            post(tools::connect_coding_agent),
+        )
+        .route(
+            "/api/tools/coding-agent/connection",
+            get(tools::read_coding_agent_connection),
+        )
+        .route(
+            "/api/tools/coding-agent/capabilities",
+            get(tools::read_coding_agent_capabilities),
+        )
+        .route(
+            "/api/tools/coding-agent/runtime",
+            get(tools::read_coding_agent_runtime),
+        )
+        .route(
+            "/api/tools/coding-agent/runtime/refresh",
+            post(tools::refresh_coding_agent_runtime),
+        )
+        .route(
+            "/api/tools/coding-agent/runtime/install",
+            post(tools::install_coding_agent_runtime),
+        )
+        .route(
+            "/api/tools/coding-agent/runtime/update",
+            post(tools::update_coding_agent_runtime),
+        )
+        .route(
+            "/api/tools/coding-agent/runtime/start",
+            post(tools::start_coding_agent_runtime),
+        )
+        .route(
+            "/api/tools/coding-agent/runtime/stop",
+            post(tools::stop_coding_agent_runtime),
+        )
+        .route(
+            "/api/tools/coding-agent/providers/{driver}/install",
+            post(tools::install_coding_agent_provider),
+        )
+        .route(
+            "/api/tools/coding-agent/providers/{driver}/login",
+            post(tools::login_coding_agent_provider),
+        )
+        .route(
+            "/api/tools/coding-agent/providers/{driver}/logout",
+            post(tools::logout_coding_agent_provider),
+        )
+        .route(
+            "/api/tools/coding-agent/logs",
+            get(tools::read_coding_agent_logs),
+        )
+        .route(
+            "/api/tools/coding-agent/projects",
+            post(tools::create_coding_agent_project),
+        )
+        .route(
+            "/api/tools/coding-agent/threads",
+            get(tools::list_coding_agent_threads),
+        )
+        .route(
+            "/api/tools/coding-agent/threads/{thread_id}/interrupt",
+            post(tools::interrupt_coding_agent_thread),
+        )
+        .route(
             "/api/tools/mcp",
             get(tools::list_mcp_servers).post(tools::create_mcp_server),
         )
