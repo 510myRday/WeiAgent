@@ -19,9 +19,7 @@ import {
   ImagePlus,
   Lightbulb,
   ListPlus,
-  LoaderCircle,
   Pencil,
-  Scan,
   Send,
   ShieldAlert,
   Square,
@@ -34,15 +32,12 @@ import {
 import type {
   ConversationUsage,
   Agent,
-  GenerationMode,
   ImageAttachment,
-  ImageModelConfig,
   ThinkingLevel,
   ChatShortcutAction,
 } from '../../types';
 import { AvatarBadge } from '../../components/AvatarPicker';
 import { agentDisplayName } from '../../components/AgentListItem';
-import { ImageSizeControl } from '../../components/ImageSizeControl';
 import { Button, Dialog, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import { readChatDraft, writeChatDraft } from './chatDrafts';
@@ -52,21 +47,16 @@ import {
   MAX_IMAGE_COUNT,
   createAttachmentId,
   removeAttachment,
-  toggleAttachmentMask,
 } from './imageAttachments';
 import { useImageAttachments } from './useImageAttachments';
 import { AttachmentImage } from './AttachmentImage';
 
 const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'x_high'];
-const IMAGE_QUALITY_OPTIONS = ['auto', 'low', 'medium', 'high', 'standard', 'hd'];
-
-type ComposerImageOptions = Pick<ImageModelConfig, 'size' | 'quality' | 'n'>;
 
 export type QueuedChatMessage = {
   id: string;
   content: string;
   attachments?: readonly ImageAttachment[];
-  generationMode?: GenerationMode;
   shortcutActions?: ChatShortcutAction[];
   planMode?: boolean;
   mentionAgentIds?: string[];
@@ -99,23 +89,16 @@ interface ChatComposerProps {
   isModelSavePending: boolean;
   draftKey: string;
   supportsImages: boolean;
-  supportsImageGeneration: boolean;
-  generationMode: GenerationMode;
-  imageOptions: ComposerImageOptions;
-  imageSizeControlKey?: string;
-  isSavingImageOptions: boolean;
   supportsThinking: boolean;
   thinkingLevel: ThinkingLevel;
   usage: ConversationUsage;
   /** Model context window size in tokens. */
   contextSize: number;
-  onImageOptionsChange: (patch: Partial<ComposerImageOptions>) => void;
   onThinkingLevelChange: (level: ThinkingLevel) => void;
   onUnsupportedImage: () => void;
   onSend: (
     content: string,
     attachments: ImageAttachment[],
-    generationMode: GenerationMode,
     shortcutActions: ChatShortcutAction[],
     planMode?: boolean,
     mentionAgentIds?: string[],
@@ -152,16 +135,10 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   isModelSavePending,
   draftKey,
   supportsImages,
-  supportsImageGeneration,
-  generationMode,
-  imageOptions,
-  imageSizeControlKey,
-  isSavingImageOptions,
   supportsThinking,
   thinkingLevel,
   usage,
   contextSize,
-  onImageOptionsChange,
   onThinkingLevelChange,
   onUnsupportedImage,
   onSend,
@@ -219,21 +196,21 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     handleDrop,
   } = useImageAttachments({
     scopeKey: draftKey,
-    supportsImages: supportsImages || (supportsImageGeneration && generationMode === 'image'),
+    supportsImages,
     // Images are still useful while a run is active: they travel with queued or
     // guidance messages instead of starting a new turn immediately.
     interactionDisabled: disabled,
     onUnsupportedImage,
   });
-  const canAttachImages = supportsImages || (supportsImageGeneration && generationMode === 'image');
+  const canAttachImages = supportsImages;
   const hydratedKeyRef = useRef('');
-  const latestRef = useRef({ text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, generationMode, planMode } as ComposerDraft });
-  latestRef.current = { text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, generationMode, planMode } };
+  const latestRef = useRef({ text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, planMode } as ComposerDraft });
+  latestRef.current = { text: draft, meta: { attachments, mentions: mentionAgentIds, shortcuts: shortcutActions, planMode } };
   const callbacksRef = useRef({ onPlanModeChange, toast, t });
   callbacksRef.current = { onPlanModeChange, toast, t };
 
   function saveMetadata(key: string, value: ComposerDraft) {
-    const hasDraft = value.attachments.length || value.mentions.length || value.shortcuts.length || value.planMode || value.generationMode === 'image';
+    const hasDraft = value.attachments.length || value.mentions.length || value.shortcuts.length || value.planMode;
     void writeComposerDraft(key, hasDraft ? value : null).catch(() => {
       callbacksRef.current.toast.error(callbacksRef.current.t('ux.draftStorageFailed'), { duration: 0 });
     });
@@ -310,7 +287,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
 
   useEffect(() => {
     if (hydratedKeyRef.current === draftKey) saveMetadata(draftKey, latestRef.current.meta);
-  }, [attachments, mentionAgentIds, shortcutActions, generationMode, planMode, draftKey]);
+  }, [attachments, mentionAgentIds, shortcutActions, planMode, draftKey]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => writeChatDraft(draftKey, draft), 200);
@@ -345,7 +322,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     setMentionAgentIds([]);
     setShortcutActions([]);
     setAttachments([]);
-    latestRef.current = { text: '', meta: { attachments: [], mentions: [], shortcuts: [], generationMode, planMode } };
+    latestRef.current = { text: '', meta: { attachments: [], mentions: [], shortcuts: [], planMode } };
     void writeComposerDraft(draftKey, null);
     writeChatDraft(draftKey, '');
     if (mode === 'steer') {
@@ -356,7 +333,6 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
       onSend(
         submittedContent,
         submittedAttachments,
-        generationMode,
         shortcutActions,
         planMode || undefined,
         mentionAgentIds.length > 0 ? mentionAgentIds : undefined,
@@ -364,11 +340,11 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
       );
     } else {
       if (mentionAgentIds.length > 0) {
-        onSend(submittedContent, submittedAttachments, generationMode, shortcutActions, planMode, mentionAgentIds);
+        onSend(submittedContent, submittedAttachments, shortcutActions, planMode, mentionAgentIds);
       } else if (planMode) {
-        onSend(submittedContent, submittedAttachments, generationMode, shortcutActions, true);
+        onSend(submittedContent, submittedAttachments, shortcutActions, true);
       } else {
-        onSend(submittedContent, submittedAttachments, generationMode, shortcutActions);
+        onSend(submittedContent, submittedAttachments, shortcutActions);
       }
     }
   }
@@ -420,8 +396,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     if (disabled) return;
-    // Image runs have no guidance channel, so Ctrl+Enter queues instead.
-    if (isSending && generationMode !== 'image' && (event.ctrlKey || event.metaKey)) {
+    if (isSending && (event.ctrlKey || event.metaKey)) {
       submitMessage('steer');
       return;
     }
@@ -455,24 +430,6 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                 >
                   <AttachmentImage attachment={attachment} alt={attachment.name} />
                 </button>
-                {generationMode === 'image' && attachment.media_type === 'image/png' ? (
-                  <button
-                    type="button"
-                    className={`composer-image-mask-button${attachment.is_mask ? ' is-active' : ''}`}
-                    onClick={() => setAttachments((current) => (
-                      toggleAttachmentMask(current, attachment.id)
-                    ))}
-                    disabled={
-                      !attachment.is_mask
-                      && !attachments.some((item) => item.id !== attachment.id && !item.is_mask)
-                    }
-                    aria-pressed={Boolean(attachment.is_mask)}
-                    aria-label={t(attachment.is_mask ? 'chat.maskImage' : 'chat.markAsMask')}
-                    title={t(attachment.is_mask ? 'chat.maskImage' : 'chat.markAsMask')}
-                  >
-                    <Scan size={13} />
-                  </button>
-                ) : null}
                 <button
                   type="button"
                   className="composer-image-remove-button"
@@ -660,20 +617,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
             >
               <ImagePlus size={18} />
             </button>
-            {supportsImageGeneration ? (
-              <button
-                type="button"
-                className={`thinking-button${generationMode === 'image' ? ' is-active' : ''}`}
-                disabled
-                aria-pressed={generationMode === 'image'}
-                aria-label={t('chat.imageMode')}
-                title={t('chat.imageMode')}
-              >
-                <ImageIcon size={17} />
-                <span>{t('chat.imageMode')}</span>
-              </button>
-            ) : null}
-            {supportsThinking || supportsImageGeneration ? <button type="button" className="composer-icon-button composer-settings-toggle" aria-expanded={responseSettingsOpen} aria-controls={responseControlsId} onClick={() => setResponseSettingsOpen((value) => !value)} title={t('ux.responseSettings')}><SlidersHorizontal size={18} /><span>{t('ux.responseSettings')}</span></button> : null}
+            {supportsThinking ? <button type="button" className="composer-icon-button composer-settings-toggle" aria-expanded={responseSettingsOpen} aria-controls={responseControlsId} onClick={() => setResponseSettingsOpen((value) => !value)} title={t('ux.responseSettings')}><SlidersHorizontal size={18} /><span>{t('ux.responseSettings')}</span></button> : null}
             <div id={responseControlsId} className={`composer-detail-controls${responseSettingsOpen ? ' is-expanded' : ''}`}>
             {supportsThinking ? (
               <div className="thinking-control" ref={thinkingRef}>
@@ -715,63 +659,10 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                 ) : null}
               </div>
             ) : null}
-            {supportsImageGeneration ? (
-              <div className="composer-image-options" aria-label={t('chat.imageSettings')}>
-                <label className="composer-image-option composer-image-option--size">
-                  <span>{t('provider.imageSize')}</span>
-                  <ImageSizeControl
-                    value={imageOptions.size}
-                    resetKey={imageSizeControlKey}
-                    selectAriaLabel={t('provider.imageSize')}
-                    onChange={(size) => onImageOptionsChange({ size })}
-                    disabled={disabled || isSending || isSavingImageOptions}
-                  />
-                </label>
-                <label className="composer-image-option">
-                  <span>{t('provider.imageQuality')}</span>
-                  <select
-                    value={imageOptions.quality ?? ''}
-                    onChange={(event) => onImageOptionsChange({
-                      quality: event.target.value || undefined,
-                    })}
-                    disabled={disabled || isSending || isSavingImageOptions}
-                  >
-                    <option value="">{t('provider.imageDefault')}</option>
-                    {IMAGE_QUALITY_OPTIONS.map((quality) => (
-                      <option key={quality} value={quality}>{quality}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="composer-image-option composer-image-option--count">
-                  <span>{t('provider.imageCount')}</span>
-                  <select
-                    value={imageOptions.n ?? ''}
-                    onChange={(event) => onImageOptionsChange({
-                      n: event.target.value ? Number(event.target.value) : undefined,
-                    })}
-                    disabled={disabled || isSending || isSavingImageOptions}
-                  >
-                    <option value="">{t('provider.imageDefault')}</option>
-                    {Array.from({ length: 10 }, (_, index) => index + 1).map((count) => (
-                      <option key={count} value={count}>{count}</option>
-                    ))}
-                  </select>
-                </label>
-                {isSavingImageOptions ? (
-                  <span
-                    className="composer-image-options__saving"
-                    title={t('tools.autoSave.saving')}
-                    aria-label={t('tools.autoSave.saving')}
-                  >
-                    <LoaderCircle size={14} className="is-spinning" />
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
             </div>
             </div>
-            <div className={`composer-actions${generationMode !== 'image' && terminalPermissionMode ? ' has-terminal-permission' : ''}`}>
-            {generationMode !== 'image' && onPlanModeChange ? (
+            <div className={`composer-actions${terminalPermissionMode ? ' has-terminal-permission' : ''}`}>
+            {onPlanModeChange ? (
               <div className="plan-mode-control">
                 <button
                   type="button"
@@ -790,7 +681,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                 </button>
               </div>
             ) : null}
-            {generationMode !== 'image' && terminalPermissionMode && onTerminalPermissionModeChange ? (
+            {terminalPermissionMode && onTerminalPermissionModeChange ? (
               <div className="thinking-control terminal-permission-control" ref={permissionRef}>
                 <button
                   type="button"

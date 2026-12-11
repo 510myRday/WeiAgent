@@ -188,6 +188,7 @@ impl Store {
                     "DELETE FROM tool_settings WHERE scope_type = 'agent' AND scope_id = ?1",
                     [id.to_string()],
                 )?;
+                super::groups::remove_agent_from_groups_conn(&tx, id)?;
                 let removed =
                     crate::storage::conversation_db::delete_agent_conversations_conn(&tx, id)?;
                 let deleted = tx.execute("DELETE FROM agents WHERE id = ?1", [id.to_string()])?;

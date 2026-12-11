@@ -152,6 +152,11 @@ export function mergeToolsConfig(defaults: AgentToolsConfig, overrides: AgentToo
       progress_interval:
         overrides.task_planning?.progress_interval ?? defaults.task_planning.progress_interval ?? 5,
     },
+    image_generation: {
+      enabled: overrides.image_generation?.enabled ?? defaults.image_generation.enabled,
+      provider_id: overrides.image_generation?.provider_id ?? defaults.image_generation.provider_id,
+      model_id: overrides.image_generation?.model_id ?? defaults.image_generation.model_id,
+    },
   };
 }
 

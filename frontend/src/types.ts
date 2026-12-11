@@ -165,7 +165,6 @@ export type Conversation = {
 
 export type ChatRole = 'user' | 'assistant' | 'tool';
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'x_high';
-export type GenerationMode = 'chat' | 'image';
 
 export type ImageAttachment = {
   id: string;

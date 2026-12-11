@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useState, useRef } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useState, useRef } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Eye, FileInput, FileOutput, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareText, Square, Users, Wrench, X } from 'lucide-react';
 import type { Agent, ChatGroup, GroupDispatch, ImageAttachment, ToolCallState } from '../../types';
 import { AvatarBadge } from '../../components/AvatarPicker';
@@ -28,27 +28,38 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, o
   const loadedKeyRef = useRef('');
   const coordinator = agents.find((a) => a.is_builtin);
   const groupKey = group?.id ?? 'new';
+  const selectableMemberIds = useMemo(
+    () => new Set(agents.filter((agent) => !agent.is_builtin).map((agent) => agent.id)),
+    [agents],
+  );
+  // A member may have been deleted while the group payload or a session draft
+  // still references it; never resurrect those ids when saving.
+  const selectedMemberIds = useMemo(
+    () => members.filter((id) => selectableMemberIds.has(id)),
+    [members, selectableMemberIds],
+  );
   useEffect(() => {
     if (!open || loadedKeyRef.current === groupKey) return;
     loadedKeyRef.current = groupKey;
     setName(drafts[groupKey]?.name ?? group?.name ?? '');
-    setMembers(drafts[groupKey]?.members ?? group?.member_ids ?? []);
-  }, [open, groupKey, group, drafts]);
+    const storedMembers = drafts[groupKey]?.members ?? group?.member_ids ?? [];
+    setMembers(storedMembers.filter((id) => selectableMemberIds.has(id)));
+  }, [open, groupKey, group, drafts, selectableMemberIds]);
   useEffect(() => {
     if (open && loadedKeyRef.current === groupKey) setDrafts((current) => ({ ...current, [groupKey]: { name, members } }));
   }, [open, groupKey, name, members, setDrafts]);
   async function submit() {
     setBusy(true);
-    try { onSaved(await saveGroup({ name: name.trim(), member_ids: members }, group?.id)); setDrafts((current) => { const next = { ...current }; delete next[groupKey]; return next; }); loadedKeyRef.current = ''; onClose(); }
+    try { onSaved(await saveGroup({ name: name.trim(), member_ids: selectedMemberIds }, group?.id)); setDrafts((current) => { const next = { ...current }; delete next[groupKey]; return next; }); loadedKeyRef.current = ''; onClose(); }
     catch (error) { toast.error(error instanceof Error ? error.message : t('error.unknown')); }
     finally { setBusy(false); }
   }
   return (
     <Dialog open={open} busy={busy} closeOnBackdrop={false} onClose={busy ? undefined : onClose} title={t(group ? 'group.settings' : 'group.create')} description={t('group.createHint')} icon={<Users size={22} />} closeLabel={t('common.close')}
-      footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</Button><Button variant="primary" onClick={() => void submit()} disabled={busy || !name.trim() || !members.length}>{t(busy ? 'common.saving' : group ? 'common.save' : 'group.create')}</Button></>}>
+      footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</Button><Button variant="primary" onClick={() => void submit()} disabled={busy || !name.trim() || !selectedMemberIds.length}>{t(busy ? 'common.saving' : group ? 'common.save' : 'group.create')}</Button></>}>
       <div className="group-editor">
         <FormField label={t('group.name')} htmlFor={nameInputId}><input id={nameInputId} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="off" /></FormField>
-        <div className="group-member-heading">{t('group.members')} · {members.length + 1}</div>
+        <div className="group-member-heading">{t('group.members')} · {selectedMemberIds.length + 1}</div>
         {coordinator ? <div className="group-member-option is-coordinator"><AvatarBadge icon={coordinator.avatar_icon} color={coordinator.avatar_color} /><span><strong>{agentDisplayName(coordinator, t)}</strong><small>{t('group.coordinatorFixed')}</small></span><Check size={17} /></div> : null}
         <div className="group-member-options">{agents.filter((a) => !a.is_builtin).map((agent) => (
           <label className="group-member-option" key={agent.id}>

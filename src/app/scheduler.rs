@@ -9,7 +9,7 @@ use crate::{
     app::{AppState, handlers::conversations::start_message_run},
     domain::{
         ConversationHeartbeat, ConversationHeartbeatExecution, CreateConversationRequest,
-        GenerationMode, ScheduledTask, ScheduledTaskExecution, SendMessageRequest, ThinkingLevel,
+        ScheduledTask, ScheduledTaskExecution, SendMessageRequest, ThinkingLevel,
     },
     error::{AppError, AppResult},
 };
@@ -184,7 +184,6 @@ async fn execute_heartbeat(state: &AppState, heartbeat: ConversationHeartbeat) -
         attachments: Vec::new(),
         thinking_level: ThinkingLevel::default(),
         stream: false,
-        generation_mode: GenerationMode::Chat,
         restart_from_message_id: None,
         shortcut_actions: Vec::new(),
         plan_mode: false,
@@ -368,7 +367,6 @@ async fn execute_cron_task(
         attachments: Vec::new(),
         thinking_level: ThinkingLevel::default(),
         stream: false,
-        generation_mode: GenerationMode::Chat,
         restart_from_message_id: None,
         shortcut_actions: Vec::new(),
         plan_mode: false,

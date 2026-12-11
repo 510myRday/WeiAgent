@@ -5,11 +5,13 @@ use uuid::Uuid;
 use super::*;
 use crate::domain::agents::UpdateAgentWorkspaceRequest;
 use crate::domain::{
-    ApiKeyStrategy, ChatMessage, ChatMessageStatus, ChatRole, ChatShortcutAction, ChatShortcutKind,
-    ChatSystemEvent, ContextCheckpoint, ContextCompactionEvent, ContextCompactionSource,
-    CreateAgentRequest, CreateConversationRequest, CreateModelProviderRequest, ImageAttachment,
-    ImageSource, ModelUsage, ProviderType, TokenUsage, UpdateAgentProfileRequest,
-    UpdateAgentRequest, UpdateConversationRequest, UpdateModelProviderRequest,
+    ApiKeyStrategy, AgentToolsOverrides, ChatMessage, ChatMessageStatus, ChatRole,
+    ChatShortcutAction, ChatShortcutKind, ChatSystemEvent, ContextCheckpoint,
+    ContextCompactionEvent, ContextCompactionSource, CreateAgentRequest,
+    CreateConversationRequest, CreateModelProviderRequest, ImageAttachment,
+    ImageGenerationToolConfig, ImageGenerationToolOverrides, ImageSource, ModelConfig, ModelUsage,
+    ProviderType, TokenUsage, UpdateAgentProfileRequest, UpdateAgentRequest,
+    UpdateConversationRequest, UpdateModelProviderRequest,
 };
 
 use crate::test_support::provider_request;
@@ -27,6 +29,25 @@ fn tool_table_names(conn: &rusqlite::Connection) -> Vec<String> {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
+}
+
+fn image_provider_request(name: &str, model: &str) -> CreateModelProviderRequest {
+    CreateModelProviderRequest {
+        provider_type: ProviderType::OpenAiImages,
+        name: name.to_string(),
+        base_url: "https://example.test/v1".to_string(),
+        api_keys: vec!["sk-image".to_string()],
+        api_key_labels: vec![],
+        key_strategy: Default::default(),
+        models: vec![model.to_string()],
+        model_configs: Vec::new(),
+        extra_body: serde_json::Value::Null,
+        prompt_cache: Default::default(),
+        cache_capabilities: None,
+        proxy_url: None,
+        image_generation_url: None,
+        image_edit_url: None,
+    }
 }
 
 #[tokio::test]
@@ -813,6 +834,239 @@ async fn stores_provider_without_an_api_key_and_can_clear_a_key_pool() {
             .unwrap()
             .api_keys
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn image_generation_defaults_are_disabled_and_require_a_complete_binding() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(temp_dir.path()).await.unwrap();
+    let defaults = store.read_tool_defaults().await.unwrap();
+    assert!(!defaults.image_generation.enabled);
+    assert!(defaults.image_generation.provider_id.is_none());
+    assert!(defaults.image_generation.model_id.is_none());
+
+    let provider = store
+        .create_model_provider(image_provider_request("Images", "image-model"))
+        .await
+        .unwrap();
+    let mut partial = defaults.clone();
+    partial.image_generation.provider_id = Some(provider.id);
+    let error = store.update_tool_defaults(partial).await.unwrap_err();
+    assert!(error.to_string().contains("must be selected together"));
+
+    let mut configured = defaults;
+    configured.image_generation = ImageGenerationToolConfig {
+        enabled: true,
+        provider_id: Some(provider.id),
+        model_id: Some("image-model".to_string()),
+    };
+    let saved = store.update_tool_defaults(configured).await.unwrap();
+    assert!(saved.image_generation.enabled);
+    assert_eq!(saved.image_generation.provider_id, Some(provider.id));
+    assert_eq!(saved.image_generation.model_id.as_deref(), Some("image-model"));
+}
+
+#[tokio::test]
+async fn deleting_an_image_provider_clears_global_and_agent_bindings() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(temp_dir.path()).await.unwrap();
+    let chat_provider = store
+        .create_model_provider(provider_request("Chat", "chat-model"))
+        .await
+        .unwrap();
+    let agent = store
+        .create_agent(CreateAgentRequest {
+            name: "Chat agent".to_string(),
+            description: "Chats.".to_string(),
+            model_provider_id: chat_provider.id,
+            model_id: "chat-model".to_string(),
+            avatar_icon: Some("bot".to_string()),
+            avatar_color: Some("#22c55e".to_string()),
+        })
+        .await
+        .unwrap();
+    let image_provider = store
+        .create_model_provider(image_provider_request("Images", "image-model"))
+        .await
+        .unwrap();
+    let mut defaults = store.read_tool_defaults().await.unwrap();
+    defaults.image_generation = ImageGenerationToolConfig {
+        enabled: true,
+        provider_id: Some(image_provider.id),
+        model_id: Some("image-model".to_string()),
+    };
+    store.update_tool_defaults(defaults).await.unwrap();
+    store
+        .update_agent_tools_overrides(
+            agent.id,
+            AgentToolsOverrides {
+                image_generation: ImageGenerationToolOverrides {
+                    enabled: Some(true),
+                    provider_id: Some(image_provider.id),
+                    model_id: Some("image-model".to_string()),
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    store.delete_model_provider(image_provider.id).await.unwrap();
+
+    let defaults = store.read_tool_defaults().await.unwrap();
+    assert!(!defaults.image_generation.enabled);
+    assert!(defaults.image_generation.provider_id.is_none());
+    assert!(defaults.image_generation.model_id.is_none());
+    let settings = store.read_agent_tools_settings(agent.id).await.unwrap();
+    assert!(!settings.effective.image_generation.enabled);
+    assert!(settings.overrides.image_generation.provider_id.is_none());
+    assert!(settings.overrides.image_generation.model_id.is_none());
+}
+
+#[tokio::test]
+async fn removing_an_image_model_or_converting_the_provider_clears_bindings() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(temp_dir.path()).await.unwrap();
+    let chat_provider = store
+        .create_model_provider(provider_request("Chat", "chat-model"))
+        .await
+        .unwrap();
+    let agent = store
+        .create_agent(CreateAgentRequest {
+            name: "Chat agent".to_string(),
+            description: "Chats.".to_string(),
+            model_provider_id: chat_provider.id,
+            model_id: "chat-model".to_string(),
+            avatar_icon: None,
+            avatar_color: None,
+        })
+        .await
+        .unwrap();
+    let mut image_request = image_provider_request("Images", "image-a");
+    image_request.models = vec!["image-a".to_string(), "image-b".to_string()];
+    let image_provider = store.create_model_provider(image_request).await.unwrap();
+    let mut defaults = store.read_tool_defaults().await.unwrap();
+    defaults.image_generation = ImageGenerationToolConfig {
+        enabled: true,
+        provider_id: Some(image_provider.id),
+        model_id: Some("image-a".to_string()),
+    };
+    store.update_tool_defaults(defaults).await.unwrap();
+    store
+        .update_agent_tools_overrides(
+            agent.id,
+            AgentToolsOverrides {
+                image_generation: ImageGenerationToolOverrides {
+                    enabled: Some(true),
+                    provider_id: Some(image_provider.id),
+                    model_id: Some("image-b".to_string()),
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    store
+        .update_model_provider(
+            image_provider.id,
+            serde_json::from_value(serde_json::json!({
+                "models": ["image-a"]
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let defaults = store.read_tool_defaults().await.unwrap();
+    assert!(defaults.image_generation.enabled);
+    assert_eq!(defaults.image_generation.model_id.as_deref(), Some("image-a"));
+    let settings = store.read_agent_tools_settings(agent.id).await.unwrap();
+    assert!(settings.overrides.image_generation.provider_id.is_none());
+    assert!(settings.overrides.image_generation.model_id.is_none());
+    assert_eq!(settings.overrides.image_generation.enabled, Some(false));
+
+    store
+        .update_model_provider(
+            image_provider.id,
+            serde_json::from_value(serde_json::json!({
+                "provider_type": "openai_compatible",
+                "models": ["image-a"]
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let defaults = store.read_tool_defaults().await.unwrap();
+    assert!(!defaults.image_generation.enabled);
+    assert!(defaults.image_generation.provider_id.is_none());
+    assert!(defaults.image_generation.model_id.is_none());
+}
+
+#[tokio::test]
+async fn migrates_an_image_only_agent_to_a_multimodal_chat_model_and_enables_the_tool() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let store = Store::new(temp_dir.path()).await.unwrap();
+    let mut chat_request = provider_request("Chat", "text-model");
+    chat_request.models = vec!["text-model".to_string(), "vision-model".to_string()];
+    chat_request.model_configs = vec![ModelConfig {
+        model_id: "vision-model".to_string(),
+        multimodal: true,
+        thinking: false,
+        context_size: 128_000,
+        input_price: None,
+        output_price: None,
+        cache_write_price: None,
+        cache_read_price: None,
+        image_options: None,
+    }];
+    let chat_provider = store
+        .create_model_provider(chat_request)
+        .await
+        .unwrap();
+    let agent = store
+        .create_agent(CreateAgentRequest {
+            name: "Legacy image agent".to_string(),
+            description: "Used to generate images.".to_string(),
+            model_provider_id: chat_provider.id,
+            model_id: "text-model".to_string(),
+            avatar_icon: Some("image".to_string()),
+            avatar_color: Some("#f59e0b".to_string()),
+        })
+        .await
+        .unwrap();
+    let image_provider = store
+        .create_model_provider(image_provider_request("Images", "image-model"))
+        .await
+        .unwrap();
+    let conn = db::open_data_dir(temp_dir.path()).unwrap();
+    conn.execute(
+        "UPDATE agents SET model_provider_id = ?1, model_id = ?2 WHERE id = ?3",
+        params![
+            image_provider.id.to_string(),
+            "image-model",
+            agent.id.to_string()
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    store.migrate_image_only_agents_to_chat().await.unwrap();
+
+    let migrated = store.get_agent(agent.id).await.unwrap();
+    assert_eq!(migrated.model_provider_id, chat_provider.id);
+    assert_eq!(migrated.model_id, "vision-model");
+    let settings = store.read_agent_tools_settings(agent.id).await.unwrap();
+    assert!(settings.effective.image_generation.enabled);
+    assert_eq!(
+        settings.effective.image_generation.provider_id,
+        Some(image_provider.id)
+    );
+    assert_eq!(
+        settings.effective.image_generation.model_id.as_deref(),
+        Some("image-model")
     );
 }
 

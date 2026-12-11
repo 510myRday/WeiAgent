@@ -899,6 +899,7 @@ async fn execute_tool_calls(
                         event_sender: None,
                         web_search_provenance: budget.web_search_provenance.clone(),
                         supports_multimodal: model_supports_multimodal(prepared),
+                        llm_registry: state.llm_registry.clone(),
                     };
                     execute_tool_with_events(
                         state,
@@ -1061,6 +1062,7 @@ async fn execute_parallel_mcp_calls(
             event_sender: None,
             web_search_provenance: budget.web_search_provenance.clone(),
             supports_multimodal: model_supports_multimodal(prepared),
+            llm_registry: state.llm_registry.clone(),
         };
         pending.push((index, call, map, context));
     }
@@ -1789,7 +1791,21 @@ async fn store_tool_result(
             )
             .await?;
     }
-    Ok(tool_message)
+    let mut message_for_llm = tool_message;
+    if model_supports_multimodal(prepared) {
+        // Persisted tool attachments remain file-backed, but the next chat
+        // completion needs self-contained image data. Normalize only the
+        // transient copy so history and frontend rendering keep using the
+        // compact local attachment references.
+        crate::app::chat::normalize_attachments_for_llm(&mut message_for_llm.attachments).await?;
+    } else if !message_for_llm.attachments.is_empty() {
+        crate::app::chat::append_text_only_attachment_references(
+            &mut message_for_llm.content,
+            &message_for_llm.attachments,
+        );
+        message_for_llm.attachments.clear();
+    }
+    Ok(message_for_llm)
 }
 
 fn model_supports_multimodal(prepared: &PreparedChat) -> bool {
@@ -1810,7 +1826,7 @@ fn tool_result_image_attachments(result: &ToolResult) -> Vec<crate::domain::Imag
     else {
         return Vec::new();
     };
-    if runtime != "builtin_read_images" {
+    if runtime != "builtin_read_images" && runtime != "builtin_generate_image" {
         return Vec::new();
     }
     value

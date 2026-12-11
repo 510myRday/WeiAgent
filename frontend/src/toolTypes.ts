@@ -141,6 +141,13 @@ export type AgentToolsConfig = {
     enabled: boolean;
     progress_interval: number;
   };
+  image_generation: ImageGenerationToolConfig;
+};
+
+export type ImageGenerationToolConfig = {
+  enabled: boolean;
+  provider_id?: string | null;
+  model_id?: string | null;
 };
 
 export type AgentToolsOverrides = {
@@ -161,6 +168,11 @@ export type AgentToolsOverrides = {
   task_planning: {
     enabled?: boolean;
     progress_interval?: number;
+  };
+  image_generation: {
+    enabled?: boolean;
+    provider_id?: string | null;
+    model_id?: string | null;
   };
 };
 

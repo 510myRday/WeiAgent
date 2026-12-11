@@ -73,6 +73,11 @@ pub(super) fn validate_provider_model(
         .iter()
         .find(|provider| provider.id == provider_id)
         .ok_or_else(|| AppError::BadRequest("model provider does not exist".to_string()))?;
+    if provider.provider_type == crate::domain::ProviderType::OpenAiImages {
+        return Err(AppError::BadRequest(
+            "OpenAI Images providers can only be used by the image generation tool, not as an agent chat model".to_string(),
+        ));
+    }
     if !provider.models.iter().any(|model| model == model_id) {
         return Err(AppError::BadRequest(
             "model does not exist on selected provider".to_string(),

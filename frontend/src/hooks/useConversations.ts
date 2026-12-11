@@ -12,7 +12,6 @@ import type {
   ContextCompactionEvent,
   ImageAttachment,
   ModelUsage,
-  GenerationMode,
   ThinkingLevel,
   StreamEvent,
   ToolCallState,
@@ -90,7 +89,6 @@ export type PendingChatMessage = {
   agentId: string;
   isStreamMode: boolean;
   thinkingLevel: ThinkingLevel;
-  generationMode: GenerationMode;
   shortcutActions: ChatShortcutAction[];
   planMode: boolean;
   mentionAgentIds?: string[];
@@ -207,7 +205,6 @@ export function useConversations({
     isStreamMode: boolean,
     attachments: ImageAttachment[],
     thinkingLevel: ThinkingLevel,
-    generationMode?: GenerationMode,
     restartFromMessageId?: string,
     shortcutActions?: ChatShortcutAction[],
     planMode?: boolean,
@@ -905,7 +902,7 @@ export function useConversations({
           status: d.result.status,
           result: d.result,
         }));
-        if (d.result.runtime === 'builtin_read_images') {
+        if (d.result.runtime === 'builtin_read_images' || d.result.runtime === 'builtin_generate_image') {
           const conversationId = activeStreamRef.current.conversationId;
           void readConversationMessages(conversationId)
             .then((page) => {
@@ -1049,7 +1046,7 @@ export function useConversations({
         const remaining = pendingMessagesRef.current.slice(1);
         pendingMessagesRef.current = remaining;
         setPendingMessages(remaining);
-        void sendRef.current?.(next.content, next.agentId, next.isStreamMode, next.attachments, next.thinkingLevel, next.generationMode, undefined, next.shortcutActions, next.planMode, next.mentionAgentIds, next.goalMode);
+        void sendRef.current?.(next.content, next.agentId, next.isStreamMode, next.attachments, next.thinkingLevel, undefined, next.shortcutActions, next.planMode, next.mentionAgentIds, next.goalMode);
       }
     }
   }, [followRun]);
@@ -1074,7 +1071,6 @@ export function useConversations({
       isStreamMode: boolean,
       attachments: ImageAttachment[],
       thinkingLevel: ThinkingLevel,
-      generationMode: GenerationMode = 'chat',
       restartFromMessageId?: string,
       shortcutActions: ChatShortcutAction[] = [],
       planMode = false,
@@ -1185,10 +1181,9 @@ export function useConversations({
         const run = await createMessageRun(
           conversationId,
           content,
-          generationMode === 'chat' && isStreamMode,
+          isStreamMode,
           attachments,
           thinkingLevel,
-          generationMode,
           persistedRestartId,
           shortcutActions,
           planMode,
@@ -1247,7 +1242,6 @@ export function useConversations({
                 next.isStreamMode,
                 next.attachments,
                 next.thinkingLevel,
-                next.generationMode,
                 undefined,
                 next.shortcutActions,
                 next.planMode,
@@ -1328,7 +1322,6 @@ export function useConversations({
     isStreamMode: boolean,
     attachments: ImageAttachment[],
     thinkingLevel: ThinkingLevel,
-    generationMode: GenerationMode,
     shortcutActions: ChatShortcutAction[] = [],
     planMode = false,
     mentionAgentIds?: string[],
@@ -1341,7 +1334,6 @@ export function useConversations({
       agentId,
       isStreamMode,
       thinkingLevel,
-      generationMode,
       shortcutActions,
       planMode,
       mentionAgentIds,

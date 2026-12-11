@@ -5,6 +5,7 @@ use crate::domain::tools::DEFAULT_TASK_PLAN_PROGRESS_INTERVAL;
 use crate::error::AppResult;
 
 const TOOL_SETTINGS_SCHEMA_VERSION: i64 = 14;
+const IMAGE_GENERATION_SCHEMA_VERSION: i64 = 37;
 
 const TOOL_SETTINGS_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tool_settings (
@@ -43,10 +44,21 @@ CREATE TABLE IF NOT EXISTS tool_settings (
         CHECK (task_planning_enabled IS NULL OR task_planning_enabled IN (0, 1)),
     task_planning_progress_interval INTEGER
         CHECK (task_planning_progress_interval IS NULL OR task_planning_progress_interval BETWEEN 1 AND 999),
+    image_generation_enabled INTEGER
+        CHECK (image_generation_enabled IS NULL OR image_generation_enabled IN (0, 1)),
+    image_generation_provider_id TEXT
+        CHECK (image_generation_provider_id IS NULL OR length(image_generation_provider_id) = 36),
+    image_generation_model_id TEXT
+        CHECK (image_generation_model_id IS NULL OR (length(trim(image_generation_model_id)) > 0 AND length(image_generation_model_id) <= 512)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (scope_type, scope_id),
     UNIQUE (scope_id),
+    CHECK (
+        (image_generation_provider_id IS NULL AND image_generation_model_id IS NULL)
+        OR
+        (image_generation_provider_id IS NOT NULL AND image_generation_model_id IS NOT NULL)
+    ),
     CHECK (
         (
             scope_type = 'default'
@@ -67,6 +79,7 @@ CREATE TABLE IF NOT EXISTS tool_settings (
             AND evidence_max_total_mb IS NOT NULL
             AND task_planning_enabled IS NOT NULL
             AND task_planning_progress_interval IS NOT NULL
+            AND image_generation_enabled IS NOT NULL
         )
         OR
         (
@@ -79,6 +92,8 @@ CREATE TABLE IF NOT EXISTS tool_settings (
             AND evidence_storage_enabled IS NULL
             AND evidence_retention_days IS NULL
             AND evidence_max_total_mb IS NULL
+            AND ((image_generation_provider_id IS NULL AND image_generation_model_id IS NULL)
+                 OR (image_generation_provider_id IS NOT NULL AND image_generation_model_id IS NOT NULL))
         )
     )
 ) WITHOUT ROWID;
@@ -332,6 +347,7 @@ pub(super) fn ensure_tool_settings_schema(conn: &Connection) -> AppResult<()> {
             params!["tool_settings_task_planning_default_v11", now_rfc3339()],
         )?;
     }
+    migrate_image_generation_settings(conn)?;
     if !applied {
         conn.execute(
             "UPDATE tool_settings
@@ -351,6 +367,88 @@ pub(super) fn ensure_tool_settings_schema(conn: &Connection) -> AppResult<()> {
         params![
             TOOL_SETTINGS_SCHEMA_VERSION,
             "tool_settings_remove_grok_v14",
+            now_rfc3339(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn migrate_image_generation_settings(conn: &Connection) -> AppResult<()> {
+    let applied = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+        [IMAGE_GENERATION_SCHEMA_VERSION],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+
+    if !column_exists(conn, "tool_settings", "image_generation_enabled")? {
+        conn.execute(
+            "ALTER TABLE tool_settings ADD COLUMN image_generation_enabled INTEGER
+             CHECK (image_generation_enabled IS NULL OR image_generation_enabled IN (0, 1))",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "tool_settings", "image_generation_provider_id")? {
+        conn.execute(
+            "ALTER TABLE tool_settings ADD COLUMN image_generation_provider_id TEXT
+             CHECK (image_generation_provider_id IS NULL OR length(image_generation_provider_id) = 36)",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "tool_settings", "image_generation_model_id")? {
+        conn.execute(
+            "ALTER TABLE tool_settings ADD COLUMN image_generation_model_id TEXT
+             CHECK (image_generation_model_id IS NULL OR (length(trim(image_generation_model_id)) > 0 AND length(image_generation_model_id) <= 512))",
+            [],
+        )?;
+    }
+
+    conn.execute(
+        "UPDATE tool_settings
+         SET image_generation_enabled = 0
+         WHERE scope_type = 'default' AND scope_id = 'default'
+           AND image_generation_enabled IS NULL",
+        [],
+    )?;
+
+    // Seed once on upgrade. Keeping the tool disabled avoids surprising new
+    // outbound image requests while still making the only known image provider
+    // immediately selectable in the settings UI.
+    let mut providers = conn.prepare(
+        "SELECT id, models_json FROM model_providers
+         WHERE provider_type = 'openai_images' ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = providers.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut image_providers = Vec::new();
+    for row in rows {
+        image_providers.push(row?);
+    }
+    drop(providers);
+    if image_providers.len() == 1 {
+        let (provider_id, models_json) = &image_providers[0];
+        let models: Vec<String> = serde_json::from_str(models_json).unwrap_or_default();
+        if let Some(model_id) = models.first().filter(|value| !value.trim().is_empty()) {
+            conn.execute(
+                "UPDATE tool_settings
+                 SET image_generation_provider_id = ?1, image_generation_model_id = ?2
+                 WHERE scope_type = 'default' AND scope_id = 'default'
+                   AND image_generation_provider_id IS NULL
+                   AND image_generation_model_id IS NULL",
+                params![provider_id, model_id],
+            )?;
+        }
+    }
+
+    conn.execute(
+        "INSERT INTO app_schema_migrations (version, name, applied_at)
+         VALUES (?1, ?2, ?3)",
+        params![
+            IMAGE_GENERATION_SCHEMA_VERSION,
+            "tool_settings_image_generation_v37",
             now_rfc3339(),
         ],
     )?;

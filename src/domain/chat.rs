@@ -190,14 +190,6 @@ pub enum ChatMessageStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum GenerationMode {
-    #[default]
-    Chat,
-    Image,
-}
-
 impl ChatRole {
     pub fn as_openai_role(&self) -> &'static str {
         match self {
@@ -221,8 +213,6 @@ pub struct SendMessageRequest {
     pub thinking_level: ThinkingLevel,
     #[serde(default = "default_stream_response")]
     pub stream: bool,
-    #[serde(default)]
-    pub generation_mode: GenerationMode,
     #[serde(default)]
     pub restart_from_message_id: Option<Uuid>,
     #[serde(default)]

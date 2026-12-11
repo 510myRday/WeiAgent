@@ -60,6 +60,97 @@ impl Store {
         Ok(())
     }
 
+    pub(super) async fn migrate_image_only_agents_to_chat(&self) -> AppResult<()> {
+        let mut agents = self.read_agents_unlocked().await?;
+        if agents.is_empty() {
+            return Ok(());
+        }
+        let providers = self.read_providers().await?;
+        let image_agents = agents
+            .iter()
+            .filter(|agent| {
+                providers.iter().any(|provider| {
+                    provider.id == agent.model_provider_id
+                        && provider.provider_type == crate::domain::ProviderType::OpenAiImages
+                })
+            })
+            .count();
+        if image_agents == 0 {
+            return Ok(());
+        }
+
+        let target = providers
+            .iter()
+            .filter(|provider| {
+                provider.provider_type != crate::domain::ProviderType::OpenAiImages
+                    && !provider.models.is_empty()
+            })
+            .find_map(|provider| {
+                let multimodal = provider.models.iter().find(|model_id| {
+                    provider
+                        .model_configs
+                        .iter()
+                        .any(|config| config.model_id == **model_id && config.multimodal)
+                });
+                let model_id = multimodal.or_else(|| provider.models.first())?.clone();
+                Some((provider.id, model_id))
+            });
+        let Some((chat_provider_id, chat_model_id)) = target else {
+            tracing::warn!(
+                count = image_agents,
+                "cannot migrate image-only agents because no chat provider with models is configured"
+            );
+            return Ok(());
+        };
+
+        let mut migrations = Vec::new();
+        for agent in &mut agents {
+            let Some(source_provider) = providers.iter().find(|provider| {
+                provider.id == agent.model_provider_id
+                    && provider.provider_type == crate::domain::ProviderType::OpenAiImages
+            }) else {
+                continue;
+            };
+            if !source_provider.models.iter().any(|model| model == &agent.model_id) {
+                tracing::warn!(
+                    agent_id = %agent.id,
+                    provider_id = %source_provider.id,
+                    model_id = %agent.model_id,
+                    "cannot migrate image-only agent because its image model no longer exists"
+                );
+                continue;
+            }
+            migrations.push((
+                agent.id,
+                source_provider.id,
+                agent.model_id.clone(),
+            ));
+            agent.model_provider_id = chat_provider_id;
+            agent.model_id = chat_model_id.clone();
+            agent.updated_at = Utc::now();
+        }
+        if migrations.is_empty() {
+            return Ok(());
+        }
+        let agents_for_write = agents.clone();
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                for (agent_id, provider_id, model_id) in migrations {
+                    let mut overrides = read_agent_overrides_conn(&tx, agent_id)?.unwrap_or_default();
+                    overrides.image_generation.enabled = Some(true);
+                    overrides.image_generation.provider_id = Some(provider_id);
+                    overrides.image_generation.model_id = Some(model_id);
+                    write_agent_overrides_conn(&tx, agent_id, &overrides)?;
+                }
+                crate::storage::agents::write_agents_tx(&tx, &agents_for_write)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
     pub async fn read_tool_defaults(&self) -> AppResult<AgentToolsConfig> {
         let _guard = self.tool_settings_lock.lock().await;
         self.read_tool_defaults_unlocked().await
@@ -386,6 +477,7 @@ fn compact_default_exists(conn: &Connection) -> AppResult<bool> {
 }
 
 fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> AppResult<()> {
+    validate_image_generation_binding_conn(conn, &config.image_generation)?;
     let now = now_rfc3339();
     let roots_json = serde_json::to_string(&config.terminal.allowed_cwd_roots)?;
     conn.execute(
@@ -397,9 +489,10 @@ fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> 
             web_extract_max_remote_attempts,
             evidence_storage_enabled, evidence_retention_days, evidence_max_total_mb,
             task_planning_enabled, task_planning_progress_interval,
+            image_generation_enabled, image_generation_provider_id, image_generation_model_id,
             created_at, updated_at
          ) VALUES (
-            'default', 'default', 1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17
+            'default', 'default', 1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?20
          )
          ON CONFLICT(scope_type, scope_id) DO UPDATE SET
             config_version = 1,
@@ -419,6 +512,9 @@ fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> 
              evidence_max_total_mb = excluded.evidence_max_total_mb,
              task_planning_enabled = excluded.task_planning_enabled,
              task_planning_progress_interval = excluded.task_planning_progress_interval,
+             image_generation_enabled = excluded.image_generation_enabled,
+             image_generation_provider_id = excluded.image_generation_provider_id,
+             image_generation_model_id = excluded.image_generation_model_id,
              updated_at = excluded.updated_at",
         params![
             i64::from(config.max_llm_iterations),
@@ -446,6 +542,9 @@ fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> 
                 1,
                 MAX_TASK_PLAN_PROGRESS_INTERVAL,
             )),
+            bool_to_i64(config.image_generation.enabled),
+            config.image_generation.provider_id.map(|id| id.to_string()),
+            config.image_generation.model_id,
             now,
         ],
     )?;
@@ -543,6 +642,16 @@ fn write_agent_overrides_conn(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    if overrides.image_generation.provider_id.is_some()
+        || overrides.image_generation.model_id.is_some()
+    {
+        let binding = crate::domain::ImageGenerationToolConfig {
+            enabled: overrides.image_generation.enabled.unwrap_or(false),
+            provider_id: overrides.image_generation.provider_id,
+            model_id: overrides.image_generation.model_id.clone(),
+        };
+        validate_image_generation_binding_conn(conn, &binding)?;
+    }
     let now = now_rfc3339();
     conn.execute(
         "INSERT INTO tool_settings (
@@ -552,10 +661,11 @@ fn write_agent_overrides_conn(
             web_search_timeout_ms, web_search_key_selection, evidence_storage_enabled,
             evidence_retention_days, evidence_max_total_mb,
             task_planning_enabled, task_planning_progress_interval,
+            image_generation_enabled, image_generation_provider_id, image_generation_model_id,
             created_at, updated_at
          ) VALUES (
              'agent', ?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-             NULL, NULL, NULL, NULL, NULL, ?9, ?10, ?11, ?11
+             NULL, NULL, NULL, NULL, NULL, ?9, ?10, ?11, ?12, ?13, ?14, ?14
          )
          ON CONFLICT(scope_type, scope_id) DO UPDATE SET
             config_version = 1,
@@ -573,6 +683,9 @@ fn write_agent_overrides_conn(
              evidence_max_total_mb = NULL,
              task_planning_enabled = excluded.task_planning_enabled,
              task_planning_progress_interval = excluded.task_planning_progress_interval,
+             image_generation_enabled = excluded.image_generation_enabled,
+             image_generation_provider_id = excluded.image_generation_provider_id,
+             image_generation_model_id = excluded.image_generation_model_id,
              updated_at = excluded.updated_at",
         params![
             agent_id,
@@ -596,6 +709,9 @@ fn write_agent_overrides_conn(
                 .task_planning
                 .progress_interval
                 .map(|value| i64::from(value.clamp(1, MAX_TASK_PLAN_PROGRESS_INTERVAL))),
+            overrides.image_generation.enabled.map(bool_to_i64),
+            overrides.image_generation.provider_id.map(|id| id.to_string()),
+            overrides.image_generation.model_id,
             now,
         ],
     )?;
@@ -672,6 +788,9 @@ struct DefaultSettingsRow {
     evidence_max_total_mb: i64,
     task_planning_enabled: i64,
     task_planning_progress_interval: i64,
+    image_generation_enabled: i64,
+    image_generation_provider_id: Option<String>,
+    image_generation_model_id: Option<String>,
 }
 
 fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsConfig>> {
@@ -683,7 +802,9 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
                     web_search_key_selection, web_extract_remote_enabled,
                     web_extract_max_remote_attempts,
                     evidence_storage_enabled, evidence_retention_days, evidence_max_total_mb,
-                    task_planning_enabled, task_planning_progress_interval
+                    task_planning_enabled, task_planning_progress_interval,
+                    image_generation_enabled, image_generation_provider_id,
+                    image_generation_model_id
              FROM tool_settings
              WHERE scope_type = 'default' AND scope_id = 'default'",
             [],
@@ -705,6 +826,9 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
                     evidence_max_total_mb: row.get(13)?,
                     task_planning_enabled: row.get(14)?,
                     task_planning_progress_interval: row.get(15)?,
+                    image_generation_enabled: row.get(16)?,
+                    image_generation_provider_id: row.get(17)?,
+                    image_generation_model_id: row.get(18)?,
                 })
             },
         )
@@ -754,6 +878,21 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
                 "task_planning_progress_interval",
             )?,
         },
+        image_generation: crate::domain::ImageGenerationToolConfig {
+            enabled: i64_to_bool(
+                row.image_generation_enabled,
+                "image_generation_enabled",
+            )?,
+            provider_id: row
+                .image_generation_provider_id
+                .as_deref()
+                .map(Uuid::parse_str)
+                .transpose()
+                .map_err(|error| {
+                    AppError::Database(format!("invalid image generation provider id: {error}"))
+                })?,
+            model_id: row.image_generation_model_id,
+        },
     }))
 }
 
@@ -767,6 +906,9 @@ struct AgentSettingsRow {
     web_search_max_results: Option<i64>,
     task_planning_enabled: Option<i64>,
     task_planning_progress_interval: Option<i64>,
+    image_generation_enabled: Option<i64>,
+    image_generation_provider_id: Option<String>,
+    image_generation_model_id: Option<String>,
 }
 
 fn read_agent_overrides_conn(
@@ -779,7 +921,9 @@ fn read_agent_overrides_conn(
             "SELECT max_llm_iterations, terminal_enabled, terminal_permission_mode,
                     terminal_default_timeout_ms, terminal_allowed_cwd_roots_json,
                     web_search_enabled, web_search_max_results,
-                    task_planning_enabled, task_planning_progress_interval
+                    task_planning_enabled, task_planning_progress_interval,
+                    image_generation_enabled, image_generation_provider_id,
+                    image_generation_model_id
              FROM tool_settings
              WHERE scope_type = 'agent' AND scope_id = ?1",
             [&agent_id],
@@ -794,6 +938,9 @@ fn read_agent_overrides_conn(
                     web_search_max_results: row.get(6)?,
                     task_planning_enabled: row.get(7)?,
                     task_planning_progress_interval: row.get(8)?,
+                    image_generation_enabled: row.get(9)?,
+                    image_generation_provider_id: row.get(10)?,
+                    image_generation_model_id: row.get(11)?,
                 })
             },
         )
@@ -849,6 +996,21 @@ fn read_agent_overrides_conn(
                 .task_planning_progress_interval
                 .map(|value| i64_to_u32(value, "task_planning_progress_interval"))
                 .transpose()?,
+        },
+        image_generation: crate::domain::ImageGenerationToolOverrides {
+            enabled: row
+                .image_generation_enabled
+                .map(|value| i64_to_bool(value, "image_generation_enabled"))
+                .transpose()?,
+            provider_id: row
+                .image_generation_provider_id
+                .as_deref()
+                .map(Uuid::parse_str)
+                .transpose()
+                .map_err(|error| {
+                    AppError::Database(format!("invalid image generation provider id: {error}"))
+                })?,
+            model_id: row.image_generation_model_id,
         },
     }))
 }
@@ -1085,6 +1247,9 @@ fn agent_overrides_are_empty(overrides: &AgentToolsOverrides) -> bool {
         && overrides.web_search.source_overrides.is_empty()
         && overrides.task_planning.enabled.is_none()
         && overrides.task_planning.progress_interval.is_none()
+        && overrides.image_generation.enabled.is_none()
+        && overrides.image_generation.provider_id.is_none()
+        && overrides.image_generation.model_id.is_none()
 }
 
 fn source_override_is_empty(source_override: &WebSearchSourceOverrides) -> bool {
@@ -1168,6 +1333,7 @@ fn validate_tools_config(config: &AgentToolsConfig) -> AppResult<()> {
             "at most {MAX_ALLOWED_ROOTS} terminal workspace roots may be configured"
         )));
     }
+    validate_image_generation_config(&config.image_generation)?;
     let home = crate::fsutil::home_dir().and_then(|path| std::fs::canonicalize(path).ok());
     let mut canonical_roots = HashSet::new();
     for root in &config.terminal.allowed_cwd_roots {
@@ -1337,6 +1503,13 @@ fn validate_tools_overrides(
             overrides.version
         )));
     }
+    if overrides.image_generation.provider_id.is_some()
+        != overrides.image_generation.model_id.is_some()
+    {
+        return Err(AppError::BadRequest(
+            "image generation provider and model overrides must be set together".to_string(),
+        ));
+    }
     if overrides.terminal.approval_grants.len() > MAX_APPROVAL_GRANTS {
         return Err(AppError::BadRequest(format!(
             "at most {MAX_APPROVAL_GRANTS} terminal approval grants may be stored per agent"
@@ -1420,4 +1593,81 @@ fn validate_tools_overrides(
         }
     }
     validate_tools_config(&overrides.apply_to(defaults))
+}
+
+fn validate_image_generation_config(
+    config: &crate::domain::ImageGenerationToolConfig,
+) -> AppResult<()> {
+    if config.provider_id.is_some() != config.model_id.is_some() {
+        return Err(AppError::BadRequest(
+            "image generation provider and model must be selected together".to_string(),
+        ));
+    }
+    if let Some(model_id) = config.model_id.as_deref() {
+        let model_id = model_id.trim();
+        if model_id.is_empty() || model_id.chars().count() > 512 {
+            return Err(AppError::BadRequest(
+                "image generation model must contain 1 to 512 characters".to_string(),
+            ));
+        }
+    }
+    if config.enabled && config.provider_id.is_none() {
+        return Err(AppError::BadRequest(
+            "image generation requires a provider and model before it can be enabled".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_image_generation_binding_conn(
+    conn: &Connection,
+    config: &crate::domain::ImageGenerationToolConfig,
+) -> AppResult<()> {
+    validate_image_generation_config(config)?;
+    let Some(provider_id) = config.provider_id else {
+        return Ok(());
+    };
+    let provider = super::providers::get_provider_conn(conn, provider_id)?;
+    if provider.provider_type != crate::domain::ProviderType::OpenAiImages {
+        return Err(AppError::BadRequest(
+            "image generation requires an OpenAI Images provider".to_string(),
+        ));
+    }
+    let model_id = config.model_id.as_deref().unwrap_or_default().trim();
+    if !provider.models.iter().any(|model| model == model_id) {
+        return Err(AppError::BadRequest(
+            "image generation model does not exist on the selected provider".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn clear_image_generation_bindings_conn(
+    conn: &Connection,
+    provider_id: Uuid,
+    model_id: Option<&str>,
+) -> AppResult<()> {
+    let provider_id = provider_id.to_string();
+    let Some(model_id) = model_id else {
+        conn.execute(
+            "UPDATE tool_settings
+             SET image_generation_enabled = 0,
+                 image_generation_provider_id = NULL,
+                 image_generation_model_id = NULL,
+                 updated_at = ?2
+             WHERE image_generation_provider_id = ?1",
+            params![provider_id, now_rfc3339()],
+        )?;
+        return Ok(());
+    };
+    conn.execute(
+        "UPDATE tool_settings
+         SET image_generation_enabled = 0,
+             image_generation_provider_id = NULL,
+             image_generation_model_id = NULL,
+             updated_at = ?3
+         WHERE image_generation_provider_id = ?1 AND image_generation_model_id = ?2",
+        params![provider_id, model_id, now_rfc3339()],
+    )?;
+    Ok(())
 }

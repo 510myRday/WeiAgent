@@ -15,16 +15,13 @@ export function getTaskPlanSyncKey(messages: UiMessageItem[]): string {
 export function shouldShowTaskPlanPanel({
   hasActiveConversation,
   taskPlanningEnabled,
-  supportsImageGeneration,
   planMode,
 }: {
   hasActiveConversation: boolean;
   taskPlanningEnabled: boolean;
-  supportsImageGeneration: boolean;
   planMode: boolean;
 }): boolean {
   return hasActiveConversation
     && taskPlanningEnabled
-    && !supportsImageGeneration
     && !planMode;
 }

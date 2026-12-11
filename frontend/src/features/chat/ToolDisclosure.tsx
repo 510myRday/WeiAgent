@@ -145,7 +145,9 @@ export function ToolDisclosure({
   );
   const stoppedProcess = process?.status === 'stopped';
   const isActive = displayStatus === 'running' || displayStatus === 'pending_approval';
-  const [isOpen, setIsOpen] = useState(isActive);
+  const hasGeneratedImages = displayStatus === 'completed'
+    && displayResult?.runtime === 'builtin_generate_image';
+  const [isOpen, setIsOpen] = useState(isActive || hasGeneratedImages);
   const [userToggled, setUserToggled] = useState(false);
   const now = useNow(isActive && Boolean(tool.started_at_ms));
   const elapsedSeconds = isActive && tool.started_at_ms ? Math.max(0, Math.floor((now - tool.started_at_ms) / 1000)) : 0;
@@ -154,9 +156,9 @@ export function ToolDisclosure({
 
   useEffect(() => {
     setUserToggled(false);
-    setIsOpen(isActive);
+    setIsOpen(isActive || hasGeneratedImages);
     setApprovalDecision(null);
-  }, [isActive, tool.call_id]);
+  }, [hasGeneratedImages, isActive, tool.call_id]);
 
 
   useEffect(() => {
@@ -169,8 +171,8 @@ export function ToolDisclosure({
 
   useEffect(() => {
     if (userToggled) return;
-    setIsOpen(isActive);
-  }, [isActive, userToggled]);
+    setIsOpen(isActive || hasGeneratedImages);
+  }, [hasGeneratedImages, isActive, userToggled]);
 
   const label = checkingProcess
     ? t('toolCard.processStatus.checking')

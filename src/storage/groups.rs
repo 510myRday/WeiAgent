@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -34,6 +36,96 @@ pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
         child_conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         PRIMARY KEY(conversation_id, agent_id));")?;
     conn.execute("INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at) VALUES(29, 'group_chat_v1', ?1)", [Utc::now().to_rfc3339()])?;
+    ensure_group_membership_sync(conn)?;
+    Ok(())
+}
+
+const GROUP_MEMBERSHIP_SYNC_SCHEMA_VERSION: i64 = 38;
+
+/// Groups store their members inside a JSON payload, so deleting an agent used
+/// to leave stale UUIDs behind. Repair databases written before deletion-time
+/// cleanup existed, then mark the migration so this only runs once.
+fn ensure_group_membership_sync(conn: &mut Connection) -> AppResult<()> {
+    let applied = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version=?1)",
+        [GROUP_MEMBERSHIP_SYNC_SCHEMA_VERSION],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM group_direct_sessions WHERE agent_id NOT IN (SELECT id FROM agents)",
+        [],
+    )?;
+    prune_missing_group_members(&tx)?;
+    tx.execute(
+        "INSERT INTO app_schema_migrations(version, name, applied_at) VALUES(?1, 'group_agent_membership_sync_v38', ?2)",
+        params![
+            GROUP_MEMBERSHIP_SYNC_SCHEMA_VERSION,
+            Utc::now().to_rfc3339()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn read_all_groups(conn: &Connection) -> AppResult<Vec<ChatGroup>> {
+    let mut statement = conn.prepare("SELECT payload FROM chat_groups")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+}
+
+fn write_group(conn: &Connection, group: &ChatGroup) -> AppResult<()> {
+    conn.execute(
+        "UPDATE chat_groups SET payload=?2 WHERE id=?1",
+        params![
+            group.id.to_string(),
+            serde_json::to_string(group)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Remove an agent from every group payload and drop its cached direct
+/// sessions. Called inside the same transaction that deletes the agent so a
+/// group can never reference a member that no longer exists.
+pub(super) fn remove_agent_from_groups_conn(
+    conn: &Connection,
+    agent_id: Uuid,
+) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM group_direct_sessions WHERE agent_id=?1",
+        [agent_id.to_string()],
+    )?;
+    for mut group in read_all_groups(conn)? {
+        let before = group.member_ids.len();
+        group.member_ids.retain(|member| *member != agent_id);
+        if group.member_ids.len() != before {
+            group.updated_at = Utc::now();
+            write_group(conn, &group)?;
+        }
+    }
+    Ok(())
+}
+
+fn prune_missing_group_members(conn: &Connection) -> AppResult<()> {
+    let existing: HashSet<String> = {
+        let mut statement = conn.prepare("SELECT id FROM agents")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<HashSet<_>, _>>()?
+    };
+    for mut group in read_all_groups(conn)? {
+        let before = group.member_ids.len();
+        group
+            .member_ids
+            .retain(|member| existing.contains(&member.to_string()));
+        if group.member_ids.len() != before {
+            group.updated_at = Utc::now();
+            write_group(conn, &group)?;
+        }
+    }
     Ok(())
 }
 
@@ -419,5 +511,109 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    async fn test_agent(
+        store: &Store,
+        provider_id: Uuid,
+        name: &str,
+        avatar_icon: &str,
+        avatar_color: &str,
+    ) -> Uuid {
+        store
+            .create_agent(crate::domain::CreateAgentRequest {
+                name: name.into(),
+                description: "Group member".into(),
+                model_provider_id: provider_id,
+                model_id: "test-model".into(),
+                avatar_icon: Some(avatar_icon.into()),
+                avatar_color: Some(avatar_color.into()),
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn deleting_agent_prunes_group_membership() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path()).await.unwrap();
+        let provider = store
+            .create_model_provider(crate::test_support::provider_request("test", "test-model"))
+            .await
+            .unwrap();
+        let removed = test_agent(&store, provider.id, "Removed", "sparkles", "#3b82f6").await;
+        let kept = test_agent(&store, provider.id, "Kept", "bot", "#22c55e").await;
+        let group = store
+            .save_group(
+                None,
+                SaveGroupRequest {
+                    name: "Team".into(),
+                    member_ids: vec![removed, kept],
+                },
+            )
+            .await
+            .unwrap();
+
+        store.delete_agent(removed).await.unwrap();
+
+        let groups = store.list_groups().await.unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].member_ids, vec![kept]);
+        // The settings dialog must be able to save the cleaned membership.
+        store
+            .save_group(
+                Some(group.id),
+                SaveGroupRequest {
+                    name: groups[0].name.clone(),
+                    member_ids: groups[0].member_ids.clone(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_repairs_groups_with_stale_members() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path()).await.unwrap();
+        let provider = store
+            .create_model_provider(crate::test_support::provider_request("test", "test-model"))
+            .await
+            .unwrap();
+        let kept = test_agent(&store, provider.id, "Kept", "bot", "#22c55e").await;
+        let group = store
+            .save_group(
+                None,
+                SaveGroupRequest {
+                    name: "Team".into(),
+                    member_ids: vec![kept],
+                },
+            )
+            .await
+            .unwrap();
+        let mut stale = group.clone();
+        stale.member_ids.push(Uuid::new_v4());
+        store
+            .database
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE chat_groups SET payload=?2 WHERE id=?1",
+                    params![stale.id.to_string(), serde_json::to_string(&stale)?],
+                )?;
+                conn.execute(
+                    "DELETE FROM app_schema_migrations WHERE version=?1",
+                    [GROUP_MEMBERSHIP_SYNC_SCHEMA_VERSION],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let reopened = Store::new(directory.path()).await.unwrap();
+        let groups = reopened.list_groups().await.unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].member_ids, vec![kept]);
     }
 }

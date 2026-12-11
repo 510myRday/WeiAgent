@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useContext, FormEvent } from 'react';
-import { ArrowLeft, Brain, FileText, IdCard, Image as ImageIcon, Plus, Sparkles, SlidersHorizontal, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, Brain, FileText, IdCard, Plus, Sparkles, SlidersHorizontal, Trash2, Wrench } from 'lucide-react';
 
 import type {
   Agent,
@@ -168,10 +168,10 @@ export function AgentsPanel({
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
   const sortedAgents = sortAgentsByRecentConversation(agents, latestConversationUpdatedAtByAgent ?? {});
   const filteredAgents = sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agent.description}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const chatProviders = providers.filter((provider) => provider.provider_type !== 'openai_images');
   const activeAgentRef = useRef<Agent | undefined>(activeAgent);
   activeAgentRef.current = activeAgent;
-  const selectedAgentProvider = providers.find((provider) => provider.id === agentForm.model_provider_id);
-  const usesImageGenerationInterface = selectedAgentProvider?.provider_type === 'openai_images';
+  const selectedAgentProvider = chatProviders.find((provider) => provider.id === agentForm.model_provider_id);
   const visibleSections = agentConfigSections.filter((section) => activeAgent || !section.requiresAgent);
   const displayedAgentName = activeAgent?.is_builtin && agentForm.name === activeAgent.name
     ? agentDisplayName(activeAgent, t)
@@ -649,7 +649,7 @@ export function AgentsPanel({
 
                 <div className="form-card agent-model-card">
                   <PaneHeader compact title={t('agentConfig.section.model')} description={t('agentConfig.modelHint')} />
-                  {providers.length === 0 ? (
+                  {chatProviders.length === 0 ? (
                     <div className="agent-inline-notice">
                       <p>{t('agentConfig.noProviders')}</p>
                       <Button variant="primary" type="button" onClick={onOpenProviderSettings} icon={<SlidersHorizontal size={16} />}>
@@ -663,7 +663,7 @@ export function AgentsPanel({
                           id="agent-provider"
                           value={agentForm.model_provider_id}
                           onChange={(e) => {
-                            const provider = providers.find((p) => p.id === e.target.value);
+                            const provider = chatProviders.find((p) => p.id === e.target.value);
                             setAgentForm({ ...agentForm, model_provider_id: e.target.value, model_id: provider?.models[0] ?? '' });
                             setAgentFormDirty(true);
                           }}
@@ -671,7 +671,7 @@ export function AgentsPanel({
                           required
                         >
                           <option value="">{t('agentConfig.placeholder_provider')}</option>
-                          {sortByName(providers).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+                          {sortByName(chatProviders).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
                         </select>
                       </FormField>
                       <FormField
@@ -759,9 +759,7 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-tools"
               >
-                {usesImageGenerationInterface
-                  ? <AgentImageModelNotice model={agentForm.model_id} />
-                  : <AgentToolsOverview scope="agent" agentId={activeAgent.id} onOpenIpProxies={onOpenIpProxies} />}
+                <AgentToolsOverview scope="agent" agentId={activeAgent.id} providers={providers} onOpenIpProxies={onOpenIpProxies} />
               </section>
             ) : null}
 
@@ -772,9 +770,7 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-skills"
               >
-                {usesImageGenerationInterface
-                  ? <AgentImageModelNotice model={agentForm.model_id} />
-                  : <SkillsPanel embedded embeddedAgentId={activeAgent.id} onOpenMain={() => undefined} onBackToList={() => undefined} onOpenIpProxies={onOpenIpProxies} />}
+                <SkillsPanel embedded embeddedAgentId={activeAgent.id} onOpenMain={() => undefined} onBackToList={() => undefined} onOpenIpProxies={onOpenIpProxies} />
               </section>
             ) : null}
 
@@ -790,26 +786,6 @@ export function AgentsPanel({
       )}
     />
   );
-}
-
-function AgentImageModelNotice({ model }: { model: string }) {
-  const { t } = useI18n();
-  return <div className="agent-image-model-notice" role="status">
-    <div className="agent-image-model-notice__copy">
-      <span className="agent-image-model-notice__eyebrow"><Sparkles size={13} aria-hidden="true" />{t('agentConfig.imageModelToolsNoticeEyebrow')}</span>
-      <strong>{t('agentConfig.imageModelToolsNoticeTitle')}</strong>
-      <p>{t('agentConfig.imageModelToolsNoticeDescription', { model })}</p>
-      <div className="agent-image-model-notice__tags" aria-label={t('agentConfig.imageModelToolsNoticeTags')}>
-        <span><Wrench size={12} aria-hidden="true" />{t('agentConfig.section.tools')}<small>{t('agentConfig.imageModelToolsNoticeBypass')}</small></span>
-        <span><Sparkles size={12} aria-hidden="true" />{t('agentConfig.section.skills')}<small>{t('agentConfig.imageModelToolsNoticeBypass')}</small></span>
-      </div>
-    </div>
-    <div className="agent-image-model-notice__visual" aria-hidden="true">
-      <span className="agent-image-model-notice__spark is-one" />
-      <span className="agent-image-model-notice__spark is-two" />
-      <span className="agent-image-model-notice__icon"><ImageIcon size={30} /></span>
-    </div>
-  </div>;
 }
 
 function AgentConfigTabs({

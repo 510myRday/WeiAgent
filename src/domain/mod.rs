@@ -22,8 +22,8 @@ pub use agents::{
 pub use chat::{
     AgentRun, AgentRunStatus, ChatMessage, ChatMessageStatus, ChatRole, ChatShortcutAction,
     ChatShortcutKind, ChatSystemEvent, ContextCompactionEvent, ContextCompactionSource,
-    ConversationUsage, GenerationMode, ImageAttachment, ImageSource, ModelUsage,
-    SendMessageRequest, ThinkingLevel, TokenUsage,
+    ConversationUsage, ImageAttachment, ImageSource, ModelUsage, SendMessageRequest,
+    ThinkingLevel, TokenUsage,
 };
 pub use conversations::{
     ContextCheckpoint, Conversation, ConversationMessagePage, CreateConversationRequest,
@@ -64,7 +64,8 @@ pub use task_planning::{
 };
 pub use tools::{
     AgentToolsConfig, AgentToolsOverrides, AgentToolsSettings, ApprovalDecision, ApprovalRequest,
-    ApprovalResponse, EvidenceStorageConfig, PendingApproval, ProcessInfo, ProcessStatus,
+    ApprovalResponse, EvidenceStorageConfig, ImageGenerationToolConfig,
+    ImageGenerationToolOverrides, PendingApproval, ProcessInfo, ProcessStatus,
     TaskPlanningToolConfig, TerminalApprovalGrant, TerminalPermissionMode, TerminalToolConfig,
     ToolResult, WebSearchCostTier, WebSearchKeySelection, WebSearchKeyStatusRecord,
     WebSearchLatencyTier, WebSearchProviderKind, WebSearchSourceCapabilities,

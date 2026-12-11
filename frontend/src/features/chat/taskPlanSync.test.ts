@@ -61,7 +61,6 @@ describe('shouldShowTaskPlanPanel', () => {
   const visible = {
     hasActiveConversation: true,
     taskPlanningEnabled: true,
-    supportsImageGeneration: false,
     planMode: false,
   };
 
@@ -70,9 +69,8 @@ describe('shouldShowTaskPlanPanel', () => {
     expect(shouldShowTaskPlanPanel({ ...visible, taskPlanningEnabled: false })).toBe(false);
   });
 
-  test('hides the panel without an active conversation, for image models, or in plan mode', () => {
+  test('hides the panel without an active conversation or in plan mode', () => {
     expect(shouldShowTaskPlanPanel({ ...visible, hasActiveConversation: false })).toBe(false);
-    expect(shouldShowTaskPlanPanel({ ...visible, supportsImageGeneration: true })).toBe(false);
     expect(shouldShowTaskPlanPanel({ ...visible, planMode: true })).toBe(false);
   });
 });

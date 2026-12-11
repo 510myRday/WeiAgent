@@ -48,6 +48,11 @@ const toolDefaults = {
     enabled: true,
     progress_interval: 5,
   },
+  image_generation: {
+    enabled: false,
+    provider_id: null,
+    model_id: null,
+  },
 };
 
 const settings: AppSettings = {

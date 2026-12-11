@@ -83,6 +83,7 @@ impl Store {
         store.initialize_mcp_settings().await?;
         store.initialize_skill_settings().await?;
         store.ensure_builtin_agents().await?;
+        store.migrate_image_only_agents_to_chat().await?;
         store.recover_interrupted_executions().await?;
         Ok(store)
     }

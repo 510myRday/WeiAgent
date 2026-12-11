@@ -372,6 +372,7 @@ export function App() {
         {activeNav === 'tools' && (
           <ToolsPanel
             agents={agents}
+            providers={providers}
             onOpenIpProxies={openIpProxySettings}
             onOpenMain={openMainPane}
             onBackToList={openListPane}

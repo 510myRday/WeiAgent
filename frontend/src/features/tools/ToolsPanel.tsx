@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Cable, CircleCheck, CircleOff, Globe, ListChecks, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Cable, CircleCheck, CircleOff, Globe, Image as ImageIcon, ListChecks, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
 
-import type { Agent } from '../../types';
+import type { Agent, ModelProvider } from '../../types';
 import type { McpAuthState, McpServer, McpServerDraft, McpTransport } from '../../toolTypes';
 import { clearMcpAuth, createMcpServer, deleteMcpServer, getMcpAuthState, getMcpServerSecrets, listMcpServers, reauthorizeMcpServer, refreshMcpServer, testMcpServer, updateMcpServer } from '../../api';
 import { usePolling } from '../../hooks/usePolling';
@@ -15,14 +15,16 @@ import { TaskPlanningToolSettings } from '../settings/TaskPlanningToolSettings';
 import { McpServerDialog } from './McpServerDialog';
 import { McpServerIcon } from './McpServerIcon';
 import { McpServerSettings } from './McpServerSettings';
+import { ImageGenerationToolSettings } from '../settings/ImageGenerationToolSettings';
 
 interface ToolsPanelProps {
   agents: Agent[];
+  providers: ModelProvider[];
   onOpenMain: () => void;
   onBackToList: () => void;
   onOpenIpProxies: () => void;
 }
-type BuiltinToolKey = 'terminal' | 'web_search' | 'task_planning';
+type BuiltinToolKey = 'terminal' | 'web_search' | 'task_planning' | 'image_generation';
 type ActiveTool = { kind: 'builtin'; key: BuiltinToolKey } | { kind: 'mcp'; id: string };
 
 const toolDefs: {
@@ -34,9 +36,10 @@ const toolDefs: {
   { key: 'terminal', icon: Terminal, getLabel: (t) => t('tools.terminal.name'), getDesc: (t) => t('tools.terminal.description') },
   { key: 'web_search', icon: Globe, getLabel: (t) => t('tools.webSearch.name'), getDesc: (t) => t('tools.webSearch.description') },
   { key: 'task_planning', icon: ListChecks, getLabel: (t) => t('tools.taskPlanning.name'), getDesc: (t) => t('tools.taskPlanning.description') },
+  { key: 'image_generation', icon: ImageIcon, getLabel: (t) => t('tools.imageGeneration.name'), getDesc: (t) => t('tools.imageGeneration.description') },
 ];
 
-export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }: ToolsPanelProps) {
+export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpenIpProxies }: ToolsPanelProps) {
   const { t } = useI18n();
   const { toast } = useFeedback();
   const [activeTool, setActiveTool] = useSessionState<ActiveTool>('active-tool', { kind: 'builtin', key: 'terminal' });
@@ -284,9 +287,10 @@ export function ToolsPanel({ agents, onOpenMain, onBackToList, onOpenIpProxies }
                   title={builtin?.getLabel(t) ?? t('tools.title')}
                   description={builtin?.getDesc(t) ?? t('tools.description')}
                 />
-                {activeTool.kind === 'builtin' && activeTool.key === 'terminal' ? <AgentToolsOverview scope="defaults" agents={agents} onOpenIpProxies={onOpenIpProxies} /> : null}
+                {activeTool.kind === 'builtin' && activeTool.key === 'terminal' ? <AgentToolsOverview scope="defaults" agents={agents} providers={providers} onOpenIpProxies={onOpenIpProxies} /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'web_search' ? <WebSearchToolSettings scope="defaults" agents={agents} onOpenIpProxies={onOpenIpProxies} /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'task_planning' ? <TaskPlanningToolSettings scope="defaults" agents={agents} /> : null}
+                {activeTool.kind === 'builtin' && activeTool.key === 'image_generation' ? <ImageGenerationToolSettings scope="defaults" providers={providers} /> : null}
               </>
             )}
           </div>

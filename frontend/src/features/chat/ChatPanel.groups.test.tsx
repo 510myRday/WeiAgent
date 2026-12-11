@@ -2,13 +2,12 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { FeedbackProvider } from '../../components/ui';
-import type { Agent, AppSettings, GroupDispatch, ModelProvider } from '../../types';
+import type { Agent, AppSettings, GroupDispatch } from '../../types';
 import * as api from '../../api';
 import { ChatPanel } from './ChatPanel';
 import { Sidebar } from '../../components/layout';
 import type { ComponentProps } from 'react';
 import { writePersistedActiveGroupId, writePersistedConversationId } from '../../utils/navigationState';
-import { writeComposerDraft } from './composerDrafts';
 
 const fixtures = vi.hoisted(() => ({
   group: { id: 'team', name: 'Product team', coordinator_agent_id: 'main', member_ids: ['member'], created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z' },
@@ -43,78 +42,6 @@ const settings: AppSettings = { host: '127.0.0.1', port: 18283, log_level: 'info
 function panel(overrides: Partial<ComponentProps<typeof ChatPanel>> = {}) {
   return <I18nProvider><FeedbackProvider><ChatPanel agents={agents} providers={[]} activeAgentId="" isVisible onAgentChange={vi.fn()} onAgentEdit={vi.fn()} onProviderEdit={vi.fn()} onOpenAgentSettings={vi.fn()} onOpenMain={vi.fn()} onBackToList={vi.fn()} onCreateAgent={vi.fn()} settings={settings} latestConversationUpdatedAtByAgent={{}} onAgentActivity={vi.fn()} onUnreadCountChange={vi.fn()} {...overrides} /></FeedbackProvider></I18nProvider>;
 }
-
-const chatProvider: ModelProvider = {
-  id: 'chat-provider', provider_type: 'openai_compatible', name: 'Chat provider',
-  base_url: 'https://example.com', has_api_key: true, masked_api_keys: [], key_strategy: 'failover',
-  models: ['chat-model'], model_configs: [], extra_body: {}, created_at: '', updated_at: '',
-};
-const imageProvider: ModelProvider = {
-  ...chatProvider, id: 'image-provider', provider_type: 'openai_images', name: 'Image provider', models: ['image-model'],
-};
-const modelAgents = agents.map((agent) => ({
-  ...agent,
-  model_provider_id: agent.id === 'main' ? imageProvider.id : chatProvider.id,
-  model_id: agent.id === 'main' ? 'image-model' : 'chat-model',
-}));
-
-test('ignores a saved image mode when the current agent uses a chat model', async () => {
-  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
-  await writeComposerDraft('member:new', { attachments: [], mentions: [], shortcuts: [], generationMode: 'image', planMode: false });
-  render(panel({ agents: modelAgents, providers: [chatProvider, imageProvider], activeAgentId: 'member' }));
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled());
-  expect(screen.queryByRole('textbox', { name: 'Image prompt' })).not.toBeInTheDocument();
-  const input = screen.getByRole('textbox', { name: 'Message' });
-  fireEvent.change(input, { target: { value: 'Create a single HTML page' } });
-  fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() => expect(api.createMessageRun).toHaveBeenCalled());
-  expect(vi.mocked(api.createMessageRun).mock.lastCall?.[5]).toBe('chat');
-});
-
-test('switching from an image group to a chat agent uses that agent model and chat protocol', async () => {
-  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
-  writePersistedActiveGroupId('team');
-  await writeComposerDraft('member:new', null);
-  const props = { agents: modelAgents, providers: [chatProvider, imageProvider], activeAgentId: 'member' };
-  const { rerender } = render(panel({ ...props, mode: 'groups' }));
-  expect(await screen.findByRole('textbox', { name: 'Image prompt' })).toBeEnabled();
-
-  rerender(panel({ ...props, mode: 'agents' }));
-  const input = await screen.findByRole('textbox', { name: 'Message' });
-  expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(JSON.stringify([chatProvider.id, 'chat-model']));
-  expect(screen.queryByRole('textbox', { name: 'Image prompt' })).not.toBeInTheDocument();
-  fireEvent.change(input, { target: { value: 'Continue normal chat' } });
-  fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() => expect(vi.mocked(api.createMessageRun).mock.lastCall?.[1]).toBe('Continue normal chat'));
-  expect(vi.mocked(api.createMessageRun).mock.lastCall?.[5]).toBe('chat');
-});
-
-test('a pending model change does not affect another agent with the same saved model', async () => {
-  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
-  const chatAgents = modelAgents.map((agent) => ({ ...agent, model_provider_id: chatProvider.id, model_id: 'chat-model' }));
-  const props = { agents: chatAgents, providers: [chatProvider, imageProvider], onAgentEdit: vi.fn().mockResolvedValue(chatAgents[0]) };
-  const { rerender } = render(panel({ ...props, activeAgentId: 'main' }));
-  fireEvent.change(screen.getByRole('combobox', { name: 'Select model' }), { target: { value: JSON.stringify([imageProvider.id, 'image-model']) } });
-  expect(screen.getByRole('textbox', { name: 'Image prompt' })).toBeInTheDocument();
-
-  rerender(panel({ ...props, activeAgentId: 'member' }));
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled();
-  expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(JSON.stringify([chatProvider.id, 'chat-model']));
-  await waitFor(() => expect(props.onAgentEdit).toHaveBeenCalledWith('main', { model_provider_id: imageProvider.id, model_id: 'image-model' }));
-  expect(props.onAgentEdit).not.toHaveBeenCalledWith('member', expect.anything());
-});
-
-test('a saved chat draft cannot change the protocol for an image provider', async () => {
-  localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
-  await writeComposerDraft('main:new', { attachments: [], mentions: [], shortcuts: [], generationMode: 'chat', planMode: false });
-  render(panel({ agents: modelAgents, providers: [chatProvider, imageProvider], activeAgentId: 'main' }));
-  const input = await screen.findByRole('textbox', { name: 'Image prompt' });
-  expect(input).toBeEnabled();
-  fireEvent.change(input, { target: { value: 'Draw an image' } });
-  fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() => expect(vi.mocked(api.createMessageRun).mock.lastCall?.[1]).toBe('Draw an image'));
-  expect(vi.mocked(api.createMessageRun).mock.lastCall?.[5]).toBe('image');
-});
 
 test('keeps the original chat list limited to agents without a create-group button', async () => {
   localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');

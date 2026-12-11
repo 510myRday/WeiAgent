@@ -41,14 +41,14 @@ test('drains queued user messages after an automatically resumed coordinator run
   let running: Promise<void> | undefined;
   act(() => { running = result.current.resumeActiveRun('conversation', 'group:team'); });
   await waitFor(() => expect(result.current.isSending).toBe(true));
-  act(() => result.current.enqueueMessage('Direct question', 'group:team', true, [], 'off', 'chat', [], false, ['member-stable-id']));
+  act(() => result.current.enqueueMessage('Direct question', 'group:team', true, [], 'off', [], false, ['member-stable-id']));
   expect(result.current.pendingMessages).toHaveLength(1);
   await act(async () => { control.release?.(); await running; });
   await waitFor(() => expect(api.createMessageRun).toHaveBeenCalledOnce());
   const call = vi.mocked(api.createMessageRun).mock.calls[0];
   expect(call[0]).toBe('conversation');
   expect(call[1]).toBe('Direct question');
-  expect(call[10]).toEqual(['member-stable-id']);
+  expect(call[9]).toEqual(['member-stable-id']);
   await waitFor(() => expect(result.current.pendingMessages).toHaveLength(0));
 });
 
@@ -130,12 +130,12 @@ test('retries an unsaved user bubble without duplicating it or sending its clien
   expect(original?.clientId).toBeTruthy();
 
   await act(async () => {
-    await result.current.send('Try again', 'member', true, [], 'off', 'chat', original!.clientId);
+    await result.current.send('Try again', 'member', true, [], 'off', original!.clientId);
   });
   const users = result.current.messages.filter((message) => message.role === 'user');
   expect(users).toHaveLength(1);
   expect(users[0].content).toBe('Try again');
   expect(users[0].clientId).not.toBe(original?.clientId);
   expect(api.createMessageRun).toHaveBeenCalledTimes(2);
-  expect(vi.mocked(api.createMessageRun).mock.calls[1][6]).toBeUndefined();
+  expect(vi.mocked(api.createMessageRun).mock.calls[1][5]).toBeUndefined();
 });

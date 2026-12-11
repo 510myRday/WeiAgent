@@ -31,6 +31,18 @@ test('creates a group using existing members and an implicit fixed coordinator',
   expect(saveGroup).toHaveBeenCalledWith({ name: 'Product team', member_ids: ['member'] }, undefined);
 });
 
+test('drops group members that were deleted before saving', async () => {
+  const onSaved = vi.fn();
+  const group: ChatGroup = { id: 'group', name: 'Family', coordinator_agent_id: 'main', member_ids: ['deleted', 'member'], created_at: '', updated_at: '' };
+  vi.mocked(saveGroup).mockResolvedValue(group);
+  wrap(<GroupEditor open group={group} agents={agents} onSaved={onSaved} onClose={vi.fn()} />);
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText('Members \u00b7 2')).toBeVisible();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(saveGroup).toHaveBeenCalledWith({ name: 'Family', member_ids: ['member'] }, 'group');
+});
+
 function task(id: string, status: GroupDispatch['status']): GroupDispatch {
   return { id, group_id: 'g', conversation_id: 'c', child_conversation_id: 'child', agent_id: 'member', prompt: `Assignment ${id}`, direct: false, status, outcome: null, report: null, run_id: null, coordinator_run_id: null, created_at: '', updated_at: '' };
 }

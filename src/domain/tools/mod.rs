@@ -109,6 +109,8 @@ pub struct AgentToolsConfig {
     pub evidence_storage: EvidenceStorageConfig,
     #[serde(default)]
     pub task_planning: TaskPlanningToolConfig,
+    #[serde(default)]
+    pub image_generation: ImageGenerationToolConfig,
 }
 
 impl Default for AgentToolsConfig {
@@ -119,8 +121,20 @@ impl Default for AgentToolsConfig {
             web_search: WebSearchToolConfig::default(),
             evidence_storage: EvidenceStorageConfig::default(),
             task_planning: TaskPlanningToolConfig::default(),
+            image_generation: ImageGenerationToolConfig::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ImageGenerationToolConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -244,6 +258,8 @@ pub struct AgentToolsOverrides {
     pub web_search: WebSearchToolOverrides,
     #[serde(default)]
     pub task_planning: TaskPlanningToolOverrides,
+    #[serde(default)]
+    pub image_generation: ImageGenerationToolOverrides,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -307,6 +323,17 @@ pub struct TaskPlanningToolOverrides {
     pub progress_interval: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ImageGenerationToolOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentToolsSettings {
     pub defaults: AgentToolsConfig,
@@ -326,6 +353,7 @@ impl Default for AgentToolsOverrides {
             terminal: TerminalToolOverrides::default(),
             web_search: WebSearchToolOverrides::default(),
             task_planning: TaskPlanningToolOverrides::default(),
+            image_generation: ImageGenerationToolOverrides::default(),
         }
     }
 }
@@ -390,6 +418,21 @@ impl AgentToolsOverrides {
                     .progress_interval
                     .unwrap_or(defaults.task_planning.progress_interval),
             },
+            image_generation: ImageGenerationToolConfig {
+                enabled: self
+                    .image_generation
+                    .enabled
+                    .unwrap_or(defaults.image_generation.enabled),
+                provider_id: self
+                    .image_generation
+                    .provider_id
+                    .or(defaults.image_generation.provider_id),
+                model_id: self
+                    .image_generation
+                    .model_id
+                    .clone()
+                    .or_else(|| defaults.image_generation.model_id.clone()),
+            },
         }
     }
 
@@ -427,6 +470,11 @@ impl AgentToolsOverrides {
             task_planning: TaskPlanningToolOverrides {
                 enabled: Some(config.task_planning.enabled),
                 progress_interval: Some(config.task_planning.progress_interval),
+            },
+            image_generation: ImageGenerationToolOverrides {
+                enabled: Some(config.image_generation.enabled),
+                provider_id: config.image_generation.provider_id,
+                model_id: config.image_generation.model_id.clone(),
             },
         }
     }

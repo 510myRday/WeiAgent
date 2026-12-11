@@ -1,10 +1,9 @@
-import type { ChatShortcutAction, GenerationMode, ImageAttachment } from '../../types';
+import type { ChatShortcutAction, ImageAttachment } from '../../types';
 
 export type ComposerDraft = {
   attachments: ImageAttachment[];
   mentions: string[];
   shortcuts: ChatShortcutAction[];
-  generationMode: GenerationMode;
   planMode: boolean;
 };
 

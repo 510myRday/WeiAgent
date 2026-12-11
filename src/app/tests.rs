@@ -26,7 +26,6 @@ use crate::{
     error::{AppError, AppResult},
     llm::{
         client::{ChatClient, ChatStream, DynChatClient},
-        image::{GeneratedImage, GeneratedImages, ImageClient, ImageGenerationRequest},
         registry::LlmRegistry,
         types::{ChatCompletionOutput, StreamEvent, ToolDefinition},
     },
@@ -138,48 +137,6 @@ impl ChatClient for GatedChatClient {
 
 struct MockLlmRegistry {
     client: DynChatClient,
-}
-
-#[derive(Default)]
-struct CapturingImageClient {
-    requests: Mutex<Vec<ImageGenerationRequest>>,
-}
-
-#[async_trait]
-impl ImageClient for CapturingImageClient {
-    async fn generate(&self, request: ImageGenerationRequest) -> AppResult<GeneratedImages> {
-        self.requests.lock().unwrap().push(request);
-        Ok(GeneratedImages {
-            images: vec![GeneratedImage {
-                bytes: png_bytes(),
-                media_type: "image/png".into(),
-            }],
-            usage: None,
-        })
-    }
-
-    async fn list_models(&self, _provider: &ModelProvider) -> AppResult<Vec<String>> {
-        Ok(vec!["image-model".into()])
-    }
-}
-
-struct MockImageRegistry {
-    image_client: Arc<CapturingImageClient>,
-}
-
-impl LlmRegistry for MockImageRegistry {
-    fn client_for(&self, _provider: &ModelProvider) -> AppResult<DynChatClient> {
-        Err(AppError::BadRequest(
-            "chat client is not used in this test".into(),
-        ))
-    }
-
-    fn image_client_for(
-        &self,
-        _provider: &ModelProvider,
-    ) -> AppResult<crate::llm::image::DynImageClient> {
-        Ok(self.image_client.clone())
-    }
 }
 
 fn png_bytes() -> Vec<u8> {
@@ -2807,8 +2764,8 @@ async fn cancelling_one_group_task_notifies_coordinator_without_starting_the_mem
 }
 
 #[tokio::test]
-async fn group_delegate_materializes_workspace_images_as_image_model_references() {
-    let (_, mut state, child_conversation_id, _, _) = scripted_test_app(vec![]).await;
+async fn group_delegate_materializes_workspace_images_for_chat_members() {
+    let (_, state, child_conversation_id, _, _) = scripted_test_app(vec![]).await;
     let member_id = state
         .store
         .get_conversation(child_conversation_id)
@@ -2839,16 +2796,6 @@ async fn group_delegate_materializes_workspace_images_as_image_model_references(
         )
         .await
         .unwrap();
-    let tools_config = state
-        .store
-        .read_agent_tools_config(member_id)
-        .await
-        .unwrap();
-    state
-        .store
-        .update_agent_tools_config(coordinator.id, tools_config)
-        .await
-        .unwrap();
     let image_provider = state
         .store
         .create_model_provider(CreateModelProviderRequest {
@@ -2869,19 +2816,22 @@ async fn group_delegate_materializes_workspace_images_as_image_model_references(
         })
         .await
         .unwrap();
+    let mut tools_config = state
+        .store
+        .read_agent_tools_config(member_id)
+        .await
+        .unwrap();
+    tools_config.image_generation.enabled = true;
+    tools_config.image_generation.provider_id = Some(image_provider.id);
+    tools_config.image_generation.model_id = Some("image-model".into());
     state
         .store
-        .update_agent(
-            member_id,
-            UpdateAgentRequest {
-                name: None,
-                description: None,
-                model_provider_id: Some(image_provider.id),
-                model_id: Some("image-model".into()),
-                avatar_icon: None,
-                avatar_color: None,
-            },
-        )
+        .update_agent_tools_config(member_id, tools_config.clone())
+        .await
+        .unwrap();
+    state
+        .store
+        .update_agent_tools_config(coordinator.id, tools_config)
         .await
         .unwrap();
     let group = state
@@ -2944,39 +2894,7 @@ async fn group_delegate_materializes_workspace_images_as_image_model_references(
         crate::domain::ImageSource::Local { .. }
     ));
 
-    let image_client = Arc::new(CapturingImageClient::default());
-    state.llm_registry = Arc::new(MockImageRegistry {
-        image_client: image_client.clone(),
-    });
-    let worker = crate::app::groups::start(state.clone());
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if !image_client.requests.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("image member should receive the delegation");
-    worker.abort();
-
-    let requests = image_client.requests.lock().unwrap();
-    let request = &requests[0];
-    assert_eq!(request.model, "image-model");
-    assert_eq!(request.prompt, "Refine the existing poster");
-    assert_eq!(request.references.len(), 1);
-    assert_eq!(request.references[0].name, "poster-v1.png");
-    let crate::domain::ImageSource::Base64 { data } = &request.references[0].source else {
-        panic!("local image path must be materialized before reaching the image model");
-    };
-    use base64::Engine as _;
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap(),
-        expected_bytes
-    );
+    assert_eq!(expected_bytes, tokio::fs::read(&image_path).await.unwrap());
 }
 
 fn completed_call(

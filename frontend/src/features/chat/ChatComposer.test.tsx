@@ -1,10 +1,9 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { useState, type ComponentProps } from 'react';
 
 import { FeedbackProvider } from '../../components/ui';
 import { I18nProvider } from '../../i18n';
-import { CUSTOM_IMAGE_SIZE } from '../../components/ImageSizeControl';
 import { ChatComposer, QueuedMessages, type QueuedChatMessage } from './ChatComposer';
 
 const usage = {
@@ -48,15 +47,10 @@ function getComposerDefaults(): ComponentProps<typeof ChatComposer> {
     isModelSavePending: false,
     draftKey: `chat-composer-test-${composerTestKey}`,
     supportsImages: true,
-    supportsImageGeneration: false,
-    generationMode: 'chat',
-    imageOptions: {},
-    isSavingImageOptions: false,
     supportsThinking: true,
     thinkingLevel: 'medium',
     usage,
     contextSize: 128000,
-    onImageOptionsChange: vi.fn(),
     onThinkingLevelChange: vi.fn(),
     onUnsupportedImage: vi.fn(),
     onSend: vi.fn(),
@@ -65,117 +59,10 @@ function getComposerDefaults(): ComponentProps<typeof ChatComposer> {
   };
 }
 
-test('locks image mode on and hides streaming configuration for an image provider', () => {
-  renderComposer({
-    inputLabel: '图片提示词',
-    placeholder: '描述你想生成的画面，可添加参考图进行图生图',
-    supportsImages: false,
-    supportsImageGeneration: true,
-    generationMode: 'image',
-  });
-
-  const imageMode = screen.getByRole('button', { name: '图片模式' });
-  expect(imageMode).toHaveAttribute('aria-pressed', 'true');
-  expect(imageMode).toBeDisabled();
-
-  expect(screen.queryByRole('switch', { name: '流式' })).not.toBeInTheDocument();
-  expect(screen.getByRole('textbox', { name: '图片提示词' })).toHaveAttribute(
-    'placeholder',
-    '描述你想生成的画面，可添加参考图进行图生图',
-  );
-});
-
 test('shows the thinking prefix beside the brain icon', () => {
   renderComposer();
 
   expect(screen.getByRole('button', { name: '思考' })).toHaveTextContent('思考·中');
-});
-
-test('shows and updates persisted image settings for an image provider', () => {
-  const onImageOptionsChange = vi.fn();
-  renderComposer({
-    supportsImageGeneration: true,
-    generationMode: 'image',
-    imageOptions: { size: '1024x1024', quality: 'high', n: 2 },
-    onImageOptionsChange,
-  });
-
-  expect(screen.getByRole('combobox', { name: '尺寸' })).toHaveValue('1024x1024');
-  expect(screen.getByRole('combobox', { name: '质量' })).toHaveValue('high');
-  expect(screen.getByRole('combobox', { name: '数量' })).toHaveValue('2');
-
-  fireEvent.change(screen.getByRole('combobox', { name: '质量' }), {
-    target: { value: 'medium' },
-  });
-  expect(onImageOptionsChange).toHaveBeenCalledWith({ quality: 'medium' });
-});
-
-test('accepts a custom image size in the size control and persists valid dimensions', () => {
-  const onImageOptionsChange = vi.fn();
-  renderComposer({
-    supportsImageGeneration: true,
-    generationMode: 'image',
-    imageOptions: { size: '1024x1024' },
-    onImageOptionsChange,
-  });
-
-  const size = screen.getByRole('combobox', { name: '尺寸' });
-  fireEvent.change(size, { target: { value: CUSTOM_IMAGE_SIZE } });
-  const dialog = screen.getByRole('dialog', { name: '自定义尺寸' });
-  const customSize = within(dialog).getByRole('textbox', { name: '像素尺寸' });
-  fireEvent.change(customSize, { target: { value: '2048x1536' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: '确认' }));
-
-  expect(onImageOptionsChange).toHaveBeenLastCalledWith({ size: '2048x1536' });
-  expect(screen.queryByRole('dialog', { name: '自定义尺寸' })).not.toBeInTheDocument();
-});
-
-test('accepts a custom aspect ratio in the size control', () => {
-  const onImageOptionsChange = vi.fn();
-  renderComposer({
-    supportsImageGeneration: true,
-    generationMode: 'image',
-    onImageOptionsChange,
-  });
-
-  const size = screen.getByRole('combobox', { name: '尺寸' });
-  fireEvent.change(size, { target: { value: CUSTOM_IMAGE_SIZE } });
-  const dialog = screen.getByRole('dialog', { name: '自定义尺寸' });
-  fireEvent.click(within(dialog).getByRole('tab', { name: '宽高比' }));
-  const customRatio = within(dialog).getByRole('textbox', { name: '宽高比' });
-  fireEvent.change(customRatio, { target: { value: '5:4' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: '确认' }));
-
-  expect(onImageOptionsChange).toHaveBeenLastCalledWith({ size: '5:4' });
-});
-
-test('keeps no-value and custom entries in the native image size select', () => {
-  const onImageOptionsChange = vi.fn();
-  renderComposer({
-    supportsImageGeneration: true,
-    generationMode: 'image',
-    imageOptions: { size: '1024x1024' },
-    onImageOptionsChange,
-  });
-
-  const size = screen.getByRole('combobox', { name: '尺寸' });
-  expect(within(size).getByRole('option', { name: '无' })).toBeInTheDocument();
-  expect(within(size).getByRole('option', { name: '自定义' })).toBeInTheDocument();
-
-  fireEvent.change(size, { target: { value: '' } });
-  expect(onImageOptionsChange).toHaveBeenLastCalledWith({ size: undefined });
-});
-
-test('shows common aspect ratio presets in the image size select', () => {
-  renderComposer({
-    supportsImageGeneration: true,
-    generationMode: 'image',
-  });
-
-  const size = screen.getByRole('combobox', { name: '尺寸' });
-  for (const ratio of ['1:1', '3:4', '4:3', '16:9', '9:16']) {
-    expect(within(size).getByRole('option', { name: ratio })).toBeInTheDocument();
-  }
 });
 
 test('adds an image dropped onto the composer', async () => {
@@ -263,7 +150,7 @@ test('queues Enter submissions while a run is active', () => {
   expect(screen.getByRole('button', { name: '排队发送' })).toBeInTheDocument();
   fireEvent.keyDown(input, { key: 'Enter' });
 
-  expect(onSend).toHaveBeenCalledWith('排队的下一条消息', [], 'chat', []);
+  expect(onSend).toHaveBeenCalledWith('排队的下一条消息', [], []);
 });
 
 test('adds shortcut instructions and metadata when sending', () => {
@@ -290,7 +177,6 @@ test('adds shortcut instructions and metadata when sending', () => {
   expect(onSend).toHaveBeenCalledWith(
     '请优先帮我使用「research」技能。\n请优先帮我使用「网页搜索」工具。\n\n查资料',
     [],
-    'chat',
     [
       { kind: 'skill', id: 'research', name: 'research' },
       { kind: 'builtin_tool', id: 'web_search', name: '网页搜索' },
@@ -335,7 +221,6 @@ test('toggles goal mode from the command menu and sends the goal flag', () => {
   expect(onSend).toHaveBeenCalledWith(
     '把项目做完',
     [],
-    'chat',
     [],
     undefined,
     undefined,
@@ -359,7 +244,7 @@ test('submits a custom answer as a plan-mode turn', () => {
   fireEvent.change(input, { target: { value: '我希望使用云端部署' } });
   fireEvent.keyDown(input, { key: 'Enter' });
 
-  expect(onSend).toHaveBeenCalledWith('我希望使用云端部署', [], 'chat', [], true);
+  expect(onSend).toHaveBeenCalledWith('我希望使用云端部署', [], [], true);
 });
 
 test('hides the queue button while the active run has no draft', () => {
@@ -377,25 +262,6 @@ test('steers the active run with Ctrl+Enter', () => {
   fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
 
   expect(onSteer).toHaveBeenCalledWith('请把当前方向调整为这个', []);
-});
-
-test('queues instead of steering while an image run is active', () => {
-  const onSend = vi.fn();
-  const onSteer = vi.fn();
-  renderComposer({
-    isSending: true,
-    supportsImageGeneration: true,
-    generationMode: 'image',
-    onSend,
-    onSteer,
-  });
-  const input = screen.getByRole('textbox', { name: '消息' });
-
-  fireEvent.change(input, { target: { value: '再画一张' } });
-  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
-
-  expect(onSteer).not.toHaveBeenCalled();
-  expect(onSend).toHaveBeenCalledWith('再画一张', [], 'image', []);
 });
 
 test('steers the active run with an attached image', async () => {
@@ -544,7 +410,6 @@ test('selects multiple group members and sends one direct mention batch', () => 
   expect(onSend).toHaveBeenCalledWith(
     'Please review this',
     [],
-    'chat',
     [],
     false,
     ['member-stable-id', 'member-second-id'],

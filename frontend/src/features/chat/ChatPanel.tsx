@@ -13,9 +13,7 @@ import type {
   Conversation,
   ChatGroup,
   GroupDispatch,
-  ImageModelConfig,
   ImageAttachment,
-  GenerationMode,
   ModelProvider,
   ModelProviderPayload,
   ThinkingLevel,
@@ -98,15 +96,6 @@ type PendingModelSave = {
   previousValue: string;
 };
 
-type PendingImageOptionsSave = {
-  requestId: number;
-  providerId: string;
-  modelId: string;
-  options: ComposerImageOptions;
-};
-
-type ComposerImageOptions = Pick<ImageModelConfig, 'size' | 'quality' | 'n'>;
-
 const EMPTY_MESSAGES: UiMessageItem[] = [];
 const EMPTY_PROVIDER_ID = '00000000-0000-0000-0000-000000000000';
 const THINKING_LEVEL_STORAGE_KEY = 'weiagent-thinking-levels';
@@ -148,7 +137,6 @@ export function ChatPanel({
   activeAgentId,
   onAgentChange,
   onAgentEdit,
-  onProviderEdit,
   onOpenAgentSettings,
   onOpenMain,
   onBackToList,
@@ -269,8 +257,6 @@ export function ChatPanel({
   const [modelSelection, setModelSelection] = useState({ agentId: '', value: '' });
   const [isModelSavePending, setIsModelSavePending] = useState(false);
   const [isSavingModel, setIsSavingModel] = useState(false);
-  const [imageOptionsDraft, setImageOptionsDraft] = useState<ComposerImageOptions>({});
-  const [isSavingImageOptions, setIsSavingImageOptions] = useState(false);
   const [conversationFilter, setConversationFilter] = useState('');
   const [pinningConversationIds, setPinningConversationIds] = useState<Set<string>>(() => new Set());
   const [activeTimelineMessageIndex, setActiveTimelineMessageIndex] = useState<number | null>(null);
@@ -332,11 +318,6 @@ export function ChatPanel({
   const modelSaveTimerRef = useRef<number | undefined>(undefined);
   const modelSaveRequestRef = useRef(0);
   const pendingModelSaveRef = useRef<PendingModelSave | null>(null);
-  const imageOptionsDraftRef = useRef<ComposerImageOptions>({});
-  const imageOptionsSaveTimerRef = useRef<number | undefined>(undefined);
-  const imageOptionsSaveRequestRef = useRef(0);
-  const pendingImageOptionsSaveRef = useRef<PendingImageOptionsSave | null>(null);
-  const imageOptionsSaveInFlightRef = useRef(false);
   const autoModelSelectionKeyRef = useRef<string | null>(null);
   const onAgentEditRef = useRef(onAgentEdit);
   const taskPlanRequestRef = useRef(0);
@@ -346,7 +327,6 @@ export function ChatPanel({
   ), [activeScopeId]);
 
   onAgentEditRef.current = onAgentEdit;
-  imageOptionsDraftRef.current = imageOptionsDraft;
   groupIsSendingRef.current = isSending;
 
   const activeAgent = isGroupMode ? coordinator : agents.find((agent) => agent.id === activeAgentId);
@@ -377,55 +357,13 @@ export function ChatPanel({
   const activeModelConfig = activeProvider?.model_configs.find(
     (config) => config.model_id === targetModelId,
   );
-  const supportsImages = activeModelConfig?.multimodal === true;
-  const supportsImageGeneration = activeProvider?.provider_type === 'openai_images';
+  const imageGenerationEnabled = Boolean(agentTools?.effective.image_generation.enabled);
+  const supportsImages = activeModelConfig?.multimodal === true || imageGenerationEnabled;
   const supportsThinking = activeModelConfig?.thinking === true;
   const preferredThinkingLevel = activeScopeId
     ? thinkingLevelsByAgent[activeScopeId] ?? DEFAULT_THINKING_LEVEL
     : DEFAULT_THINKING_LEVEL;
   const thinkingLevel = supportsThinking ? preferredThinkingLevel : 'off';
-  // The provider determines the protocol. Drafts and previous chats cannot override it.
-  const effectiveGenerationMode: GenerationMode = supportsImageGeneration ? 'image' : 'chat';
-  const imageOptionSize = activeModelConfig?.image_options?.size;
-  const imageOptionQuality = activeModelConfig?.image_options?.quality;
-  const imageOptionCount = activeModelConfig?.image_options?.n;
-  useEffect(() => {
-    const pending = pendingImageOptionsSaveRef.current;
-    if (
-      pending
-      && pending.providerId === activeProvider?.id
-      && pending.modelId === targetModelId
-    ) return;
-    if (pending) {
-      pendingImageOptionsSaveRef.current = null;
-      imageOptionsSaveRequestRef.current += 1;
-      if (imageOptionsSaveTimerRef.current !== undefined) {
-        window.clearTimeout(imageOptionsSaveTimerRef.current);
-        imageOptionsSaveTimerRef.current = undefined;
-      }
-    }
-    const next = {
-      size: imageOptionSize,
-      quality: imageOptionQuality,
-      n: imageOptionCount,
-    };
-    imageOptionsDraftRef.current = next;
-    setImageOptionsDraft({
-      ...next,
-    });
-    setIsSavingImageOptions(false);
-  }, [
-    imageOptionCount,
-    imageOptionQuality,
-    imageOptionSize,
-    activeProvider?.id,
-    targetModelId,
-  ]);
-  useEffect(() => () => {
-    if (imageOptionsSaveTimerRef.current !== undefined) {
-      window.clearTimeout(imageOptionsSaveTimerRef.current);
-    }
-  }, []);
   useEffect(() => {
     const conversationKey = planModeStorageKey(activeConversationId);
     const newConversationKey = planModeStorageKey('');
@@ -441,10 +379,8 @@ export function ChatPanel({
     window.sessionStorage.removeItem(`${conversationKey}:interaction-dismissed`);
     window.sessionStorage.removeItem(`${conversationKey}:submitted-answer`);
   }, [activeConversationId, planModeStorageKey]);
-  useEffect(() => {
-    if (effectiveGenerationMode === 'image') setPlanMode(false);
-  }, [effectiveGenerationMode]);
   const modelOptions = useMemo<ModelOption[]>(() => sortByName(providers).flatMap((provider) =>
+    provider.provider_type === 'openai_images' ? [] :
     [...provider.models].sort(compareNames).map((model) => ({
       value: JSON.stringify([provider.id, model]),
       providerId: provider.id,
@@ -473,12 +409,8 @@ export function ChatPanel({
       ? t('chat.placeholderNoProvider')
       : !hasModel
         ? t('chat.placeholderNoModel')
-        : effectiveGenerationMode === 'image'
-          ? t('chat.imagePromptPlaceholder')
-          : activeGroup ? t('group.placeholder') : t('chat.placeholder');
-  const composerInputLabel = effectiveGenerationMode === 'image'
-    ? t('chat.imagePromptLabel')
-    : t('chat.messageLabel');
+        : activeGroup ? t('group.placeholder') : t('chat.placeholder');
+  const composerInputLabel = t('chat.messageLabel');
   const visibleMessages = activeAgent ? messages : EMPTY_MESSAGES;
   const persistedPlanInteraction = useMemo(
     () => findPendingPlanInteraction(visibleMessages),
@@ -509,7 +441,6 @@ export function ChatPanel({
   const showTaskPlanPanel = shouldShowTaskPlanPanel({
     hasActiveConversation: Boolean(activeConversationId),
     taskPlanningEnabled: isTaskPlanningEnabled,
-    supportsImageGeneration,
     planMode,
   });
   const activeConversation = activeAgent
@@ -790,7 +721,6 @@ export function ChatPanel({
       !soleModelOption
       || !modelTargetAgent
       || isSavingModel
-      || isSavingImageOptions
       || isSending
       || activeModelValue === soleModelOption.value
       || selectedModelValue === soleModelOption.value
@@ -823,7 +753,6 @@ export function ChatPanel({
   }, [
     activeModelValue,
     conversationActionError,
-    isSavingImageOptions,
     isSavingModel,
     isSending,
     modelTargetAgent,
@@ -1070,10 +999,9 @@ export function ChatPanel({
     void send(
       content.trim(),
       activeScopeId,
-      !supportsImageGeneration,
+      true,
       attachments,
       supportsThinking ? thinkingLevel : 'off',
-      effectiveGenerationMode,
       messageId,
       shortcutActions,
       planMode,
@@ -1081,17 +1009,15 @@ export function ChatPanel({
   }, [
     activeAgent,
     activeScopeId,
-    effectiveGenerationMode,
     isSending,
     planMode,
     send,
-    supportsImageGeneration,
     supportsThinking,
     thinkingLevel,
   ]);
 
   async function handleModelChange(value: string) {
-    if (!modelTargetAgent || isSavingModel || isSavingImageOptions || isSending) return;
+    if (!modelTargetAgent || isSavingModel || isSending) return;
     const selection = modelOptions.find((option) => option.value === value);
     if (!selection) return;
 
@@ -1122,86 +1048,6 @@ export function ChatPanel({
       modelSaveTimerRef.current = undefined;
       void persistPendingModelSelection(requestId);
     }, AUTO_SAVE_DELAY_MS);
-  }
-
-  function handleImageOptionsChange(patch: Partial<ComposerImageOptions>) {
-    if (
-      !activeProvider
-      || !activeModelConfig
-      || !supportsImageGeneration
-      || isSending
-    ) return;
-    const next = { ...imageOptionsDraftRef.current, ...patch };
-    imageOptionsDraftRef.current = next;
-    setImageOptionsDraft(next);
-    setIsSavingImageOptions(true);
-    const requestId = imageOptionsSaveRequestRef.current + 1;
-    imageOptionsSaveRequestRef.current = requestId;
-    pendingImageOptionsSaveRef.current = {
-      requestId,
-      providerId: activeProvider.id,
-      modelId: activeModelConfig.model_id,
-      options: next,
-    };
-    if (imageOptionsSaveTimerRef.current !== undefined) {
-      window.clearTimeout(imageOptionsSaveTimerRef.current);
-    }
-    imageOptionsSaveTimerRef.current = window.setTimeout(() => {
-      imageOptionsSaveTimerRef.current = undefined;
-      void flushPendingImageOptionsSave();
-    }, AUTO_SAVE_DELAY_MS);
-  }
-
-  async function flushPendingImageOptionsSave() {
-    if (imageOptionsSaveInFlightRef.current) return;
-    const pending = pendingImageOptionsSaveRef.current;
-    if (!pending) return;
-    pendingImageOptionsSaveRef.current = null;
-    imageOptionsSaveInFlightRef.current = true;
-    try {
-      const provider = providers.find((item) => item.id === pending.providerId);
-      const modelConfig = provider?.model_configs.find((config) => config.model_id === pending.modelId);
-      if (!provider || !modelConfig) return;
-      await onProviderEdit(provider.id, {
-        model_configs: provider.model_configs.map((config) => (
-          config.model_id === pending.modelId
-            ? {
-              ...config,
-              image_options: {
-                ...config.image_options,
-                size: pending.options.size,
-                quality: pending.options.quality,
-                n: pending.options.n,
-              },
-            }
-            : config
-        )),
-      });
-    } catch (cause) {
-      if (pending.requestId === imageOptionsSaveRequestRef.current) {
-        const restored = {
-          size: imageOptionSize,
-          quality: imageOptionQuality,
-          n: imageOptionCount,
-        };
-        imageOptionsDraftRef.current = restored;
-        setImageOptionsDraft(restored);
-        toast.error(userErrorMessage(cause, {
-          summary: t('chat.imageOptionsSaveFailed'),
-          recovery: t('error.retryConnection'),
-        }));
-      }
-    } finally {
-      imageOptionsSaveInFlightRef.current = false;
-      if (pendingImageOptionsSaveRef.current) {
-        imageOptionsSaveTimerRef.current = window.setTimeout(() => {
-          imageOptionsSaveTimerRef.current = undefined;
-          void flushPendingImageOptionsSave();
-        }, 0);
-      } else if (pending.requestId === imageOptionsSaveRequestRef.current) {
-        setIsSavingImageOptions(false);
-      }
-    }
   }
 
   async function persistPendingModelSelection(requestId: number) {
@@ -1296,7 +1142,6 @@ export function ChatPanel({
   const handleSendMessage = useCallback((
     content: string,
     attachments: ImageAttachment[],
-    _imageMode: GenerationMode,
     shortcutActions: ChatShortcutAction[],
     requestedPlanMode = false,
     mentionAgentIds?: string[],
@@ -1306,30 +1151,24 @@ export function ChatPanel({
       !activeAgent
       || isModelSavePending
       || isSavingModel
-      || isSavingImageOptions
     ) return;
-    const isStreamMode = !supportsImageGeneration;
     const thinking = supportsThinking ? thinkingLevel : 'off';
-    const mode = effectiveGenerationMode;
     if (isSending) {
-      enqueueMessage(content, activeScopeId, isStreamMode, attachments, thinking, mode, shortcutActions, requestedPlanMode, mentionAgentIds, requestedGoalMode || goalMode);
+      enqueueMessage(content, activeScopeId, true, attachments, thinking, shortcutActions, requestedPlanMode, mentionAgentIds, requestedGoalMode || goalMode);
     } else {
-      void send(content, activeScopeId, isStreamMode, attachments, thinking, mode, undefined, shortcutActions, requestedPlanMode, mentionAgentIds, requestedGoalMode || goalMode);
+      void send(content, activeScopeId, true, attachments, thinking, undefined, shortcutActions, requestedPlanMode, mentionAgentIds, requestedGoalMode || goalMode);
     }
     onAgentActivity(activeScopeId);
   }, [
     activeAgent,
     activeScopeId,
-    effectiveGenerationMode,
     isModelSavePending,
-    isSavingImageOptions,
     isSavingModel,
     isSending,
     enqueueMessage,
     goalMode,
     onAgentActivity,
     send,
-    supportsImageGeneration,
     supportsThinking,
     thinkingLevel,
   ]);
@@ -1359,11 +1198,11 @@ export function ChatPanel({
     // While the initial run request is still in flight there is no run id to
     // steer yet. Queue the message instead of dropping it.
     if (!hasActiveRun()) {
-      handleSendMessage(content, attachments, effectiveGenerationMode, []);
+      handleSendMessage(content, attachments, []);
       return;
     }
     void steerActiveRun(content, attachments);
-  }, [effectiveGenerationMode, handleSendMessage, hasActiveRun, steerActiveRun]);
+  }, [handleSendMessage, hasActiveRun, steerActiveRun]);
 
   const answerPlanModeQuestion = useCallback((answer: string) => {
     if (!answer.trim()) return;
@@ -1381,7 +1220,6 @@ export function ChatPanel({
     composerRef.current?.restoreQueuedMessage({
       id: 'plan-answer',
       content,
-      generationMode: 'chat',
       planMode: true,
     });
     window.setTimeout(() => {
@@ -1404,7 +1242,6 @@ export function ChatPanel({
     composerRef.current?.restoreQueuedMessage({
       id: 'plan-execute',
       content,
-      generationMode: 'chat',
       planMode: false,
     });
     window.setTimeout(() => {
@@ -1417,7 +1254,6 @@ export function ChatPanel({
     composerRef.current?.restoreQueuedMessage({
       id: 'plan-revise',
       content: t('chat.planModeReviseMessage'),
-      generationMode: 'chat',
       planMode: true,
     });
     window.setTimeout(() => {
@@ -1681,7 +1517,6 @@ export function ChatPanel({
                   disabled={
                     modelOptions.length === 0
                     || isSavingModel
-                    || isSavingImageOptions
                     || isSending
                   }
                   title={t('chat.selectModel')}
@@ -1723,8 +1558,8 @@ export function ChatPanel({
             isLoadingOlderMessages={isLoadingOlderMessages}
             isSending={isSending}
             isCompressing={isCompressing}
-            supportsImages={supportsImages || supportsImageGeneration}
-            supportsImageMasks={supportsImageGeneration}
+            supportsImages={supportsImages}
+            supportsImageMasks={false}
             runPhase={runPhase}
             retryStatus={retryStatus}
             planModeEvent={planModeEvent}
@@ -1780,14 +1615,8 @@ export function ChatPanel({
             mentionMembers={activeGroup ? agents.filter((agent) => activeGroup.member_ids.includes(agent.id)) : undefined}
             isSending={isSending}
             isSavingModel={isSavingModel}
-            isModelSavePending={isModelSavePending || isSavingImageOptions}
+            isModelSavePending={isModelSavePending}
             supportsImages={supportsImages}
-            supportsImageGeneration={supportsImageGeneration}
-            generationMode={effectiveGenerationMode}
-            imageOptions={imageOptionsDraft}
-            imageSizeControlKey={targetModelId ?? ''}
-            isSavingImageOptions={isSavingImageOptions}
-            onImageOptionsChange={handleImageOptionsChange}
             supportsThinking={supportsThinking}
             thinkingLevel={thinkingLevel}
             onThinkingLevelChange={handleThinkingLevelChange}

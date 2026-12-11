@@ -64,6 +64,11 @@ const toolDefaults = {
     enabled: true,
     progress_interval: 5,
   },
+  image_generation: {
+    enabled: false,
+    provider_id: null,
+    model_id: null,
+  },
 };
 
 function renderSettings() {
@@ -138,6 +143,7 @@ test('agent overview follows global enabled state and locks local controls', asy
       terminal: { approval_grants: [] },
       web_search: { source_overrides: [] },
       task_planning: {},
+      image_generation: {},
     },
     effective: structuredClone(agentDefaults),
   };

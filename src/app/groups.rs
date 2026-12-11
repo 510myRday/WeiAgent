@@ -13,9 +13,9 @@ use uuid::Uuid;
 use crate::{
     app::{AppState, agent_executor::AgentRunEvent, handlers::conversations::start_agent_run},
     domain::{
-        Agent, AgentRun, AgentRunStatus, ChatMessage, ChatMessageStatus, ChatRole,
-        CreateConversationRequest, GenerationMode, ImageAttachment, ImageSource,
-        SendMessageRequest, ThinkingLevel, ToolResult,
+        AgentRun, AgentRunStatus, ChatMessage, ChatMessageStatus, ChatRole,
+        CreateConversationRequest, ImageAttachment, ImageSource, SendMessageRequest,
+        ThinkingLevel, ToolResult,
         groups::{GroupDispatch, GroupRunContext},
     },
     error::{AppError, AppResult},
@@ -102,7 +102,7 @@ pub async fn prompt(
             "name": member.name,
             "description": member.description,
             "model_id": member.model_id,
-            "supports_image_input": supports_image_input_for(state, member.model_provider_id, &member.model_id).await.unwrap_or(false),
+            "supports_image_input": agent_supports_image_input(state, member.id).await.unwrap_or(false),
         }));
     }
     let image_inputs =
@@ -177,24 +177,26 @@ fn describe_image_input(image: &ImageAttachment, origin: &str) -> String {
     )
 }
 
-async fn agent_supports_image_input(state: &AppState, agent: &Agent) -> AppResult<bool> {
-    supports_image_input_for(state, agent.model_provider_id, &agent.model_id).await
-}
-
-async fn supports_image_input_for(
-    state: &AppState,
-    provider_id: Uuid,
-    model_id: &str,
-) -> AppResult<bool> {
-    let provider = state.store.get_model_provider(provider_id).await?;
-    if provider.provider_type == crate::domain::ProviderType::OpenAiImages {
-        return Ok(true);
-    }
-    Ok(provider
+async fn agent_supports_image_input(state: &AppState, agent_id: Uuid) -> AppResult<bool> {
+    let agent = state.store.get_agent(agent_id).await?;
+    let provider = state
+        .store
+        .get_model_provider(agent.model_provider_id)
+        .await?;
+    let multimodal = provider
         .model_configs
         .iter()
-        .find(|config| config.model_id == model_id)
-        .is_some_and(|config| config.multimodal))
+        .find(|config| config.model_id == agent.model_id)
+        .is_some_and(|config| config.multimodal);
+    if multimodal {
+        return Ok(true);
+    }
+    Ok(state
+        .store
+        .read_agent_tools_config(agent.id)
+        .await?
+        .image_generation
+        .enabled)
 }
 
 fn requested_image_values(arguments: &Value) -> AppResult<Vec<String>> {
@@ -238,7 +240,7 @@ async fn delegate_attachments(
 ) -> AppResult<Vec<ImageAttachment>> {
     let requested = requested_image_values(arguments)?;
     let agent = state.store.get_agent(agent_id).await?;
-    let supports_images = agent_supports_image_input(state, &agent).await?;
+    let supports_images = agent_supports_image_input(state, agent.id).await?;
     if requested.is_empty() {
         // User images attached to the message that triggered coordination are
         // inherited only when the selected member can actually consume them.
@@ -658,7 +660,6 @@ fn request_with_attachments(
         attachments,
         thinking_level: ThinkingLevel::Off,
         stream: true,
-        generation_mode: GenerationMode::Chat,
         restart_from_message_id: None,
         shortcut_actions: vec![],
         plan_mode: false,
@@ -898,16 +899,6 @@ pub async fn start_direct(
     let mut prepared = Vec::with_capacity(targets.len());
     for (index, agent_id) in targets.into_iter().enumerate() {
         let member = state.store.get_agent(agent_id).await?;
-        let provider = state
-            .store
-            .get_model_provider(member.model_provider_id)
-            .await?;
-        let generation_mode = if provider.provider_type == crate::domain::ProviderType::OpenAiImages
-        {
-            GenerationMode::Image
-        } else {
-            GenerationMode::Chat
-        };
         let child = state
             .store
             .direct_group_session(conversation_id, agent_id)
@@ -945,7 +936,6 @@ pub async fn start_direct(
             .record_event(proxy_id, AgentRunEvent::User(user));
 
         let mut child_input = input.clone();
-        child_input.generation_mode = generation_mode;
         child_input.mention_agent_id = None;
         child_input.mention_agent_ids.clear();
         prepared.push((dispatch, child_input));
@@ -1250,15 +1240,6 @@ async fn tick(state: &AppState) -> AppResult<()> {
                     continue;
                 }
                 let mut input = request_with_attachments(d.prompt.clone(), d.attachments.clone());
-                if let Ok(agent) = state.store.get_agent(d.agent_id).await
-                    && let Ok(provider) = state
-                        .store
-                        .get_model_provider(agent.model_provider_id)
-                        .await
-                    && provider.provider_type == crate::domain::ProviderType::OpenAiImages
-                {
-                    input.generation_mode = GenerationMode::Image;
-                }
                 if let Err(error) = materialize_local_attachments(&mut input.attachments).await {
                     let error = format!("Reference images could not be prepared: {error}");
                     state

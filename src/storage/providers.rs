@@ -88,6 +88,16 @@ impl Store {
             .iter_mut()
             .find(|provider| provider.id == id)
             .ok_or(AppError::NotFound)?;
+        if request.provider_type == Some(crate::domain::ProviderType::OpenAiImages)
+            && agents
+                .iter()
+                .any(|agent| agent.model_provider_id == provider.id)
+        {
+            return Err(AppError::BadRequest(
+                "cannot convert a provider used by agent chat models into an image provider".to_string(),
+            ));
+        }
+        let previous_models = provider.models.clone();
 
         if let Some(provider_type) = request.provider_type {
             provider.provider_type = provider_type;
@@ -160,11 +170,29 @@ impl Store {
         }
 
         provider.updated_at = Utc::now();
+        let removed_models = previous_models
+            .into_iter()
+            .filter(|model| !provider.models.contains(model))
+            .collect::<Vec<_>>();
+        let clear_all_bindings = provider.provider_type != ProviderType::OpenAiImages;
         let updated = provider.clone();
         let stored = updated.clone();
         self.database
             .call(move |connection| {
                 let tx = connection.transaction()?;
+                if clear_all_bindings {
+                    crate::storage::tool_settings::clear_image_generation_bindings_conn(
+                        &tx, id, None,
+                    )?;
+                } else {
+                    for model_id in &removed_models {
+                        crate::storage::tool_settings::clear_image_generation_bindings_conn(
+                            &tx,
+                            id,
+                            Some(model_id),
+                        )?;
+                    }
+                }
                 if agents_changed {
                     crate::storage::agents::write_agents_tx(&tx, &agents)?;
                 }
@@ -195,6 +223,9 @@ impl Store {
             .database
             .call(move |connection| {
                 let tx = connection.transaction()?;
+                crate::storage::tool_settings::clear_image_generation_bindings_conn(
+                    &tx, id, None,
+                )?;
                 let deleted = delete_provider_conn(&tx, id)?;
                 if !deleted {
                     return Err(AppError::NotFound);

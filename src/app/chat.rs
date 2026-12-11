@@ -158,11 +158,6 @@ async fn prepare_chat_inner(
         .model_configs
         .iter()
         .find(|config| config.model_id == agent.model_id);
-    if !attachments.is_empty() && !model_config.is_some_and(|config| config.multimodal) {
-        return Err(AppError::BadRequest(
-            "the selected model is not configured for multimodal image input".to_string(),
-        ));
-    }
     // Off means "do not enable thinking": omit all thinking params, same as models
     // that do not support thinking. Only non-Off levels are forwarded.
     let thinking_level = if model_config.is_some_and(|config| config.thinking)
@@ -173,6 +168,14 @@ async fn prepare_chat_inner(
         None
     };
     let tools_config = effective_tools_config(state, agent.id).await?;
+    if !attachments.is_empty()
+        && !model_config.is_some_and(|config| config.multimodal)
+        && !tools_config.image_generation.enabled
+    {
+        return Err(AppError::BadRequest(
+            "the selected model is not configured for multimodal image input".to_string(),
+        ));
+    }
     state.mcp_manager.prepare_agent(agent.id).await?;
     let skill_settings = state.skill_manager.settings(Some(agent.id)).await?;
     let mut tools_config = tools_config;
@@ -319,7 +322,12 @@ async fn prepare_chat_inner(
     let mut llm_attachments = attachments.to_vec();
     normalize_attachments_for_llm(&mut llm_attachments).await?;
     let mut llm_user_message = user_message.clone();
-    llm_user_message.attachments = llm_attachments;
+    if model_config.is_some_and(|config| config.multimodal) {
+        llm_user_message.attachments = llm_attachments;
+    } else {
+        append_text_only_attachment_references(&mut llm_user_message.content, &llm_attachments);
+        llm_user_message.attachments.clear();
+    }
     let mut messages_for_llm = history_for_llm;
     if let Some((skill_name, task)) = parse_skill_command(content)
         && skill_settings
@@ -411,20 +419,14 @@ async fn normalize_history_for_llm(
     history: Vec<ChatMessage>,
     supports_multimodal: bool,
 ) -> AppResult<Vec<ChatMessage>> {
-    if history
-        .iter()
-        .any(|message| !message.attachments.is_empty())
-        && !supports_multimodal
-    {
-        return Err(AppError::BadRequest(
-            "the selected model is not configured for multimodal image context".to_string(),
-        ));
-    }
-
     let mut normalized = Vec::with_capacity(history.len());
     for mut message in history {
         if message.role == ChatRole::Tool {
             message.content = normalize_stored_tool_result_for_llm(&message.content);
+        }
+        if !supports_multimodal && !message.attachments.is_empty() {
+            append_text_only_attachment_references(&mut message.content, &message.attachments);
+            message.attachments.clear();
         }
         normalize_attachments_for_llm(&mut message.attachments).await?;
 
@@ -466,6 +468,26 @@ async fn normalize_history_for_llm(
         }
     }
     Ok(normalized)
+}
+
+pub(crate) fn append_text_only_attachment_references(
+    content: &mut String,
+    attachments: &[ImageAttachment],
+) {
+    if attachments.is_empty() {
+        return;
+    }
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    content.push_str("Image references available to tools (the selected chat model cannot view them directly):");
+    for attachment in attachments {
+        content.push_str(&format!(
+            "\n- id={} name={:?} type={}",
+            attachment.id, attachment.name, attachment.media_type
+        ));
+    }
+    content.push_str("\nUse generate_image with these attachment IDs when image editing or generation is requested.");
 }
 
 /// Normalize tool messages written by older runs before they enter a new
@@ -703,15 +725,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_image_history_for_text_only_model() {
+    async fn text_only_model_receives_attachment_references_without_image_payloads() {
         let history = vec![assistant_with_attachment(image_attachment(
             ImageSource::Base64 { data: png_data() },
         ))];
 
-        let error = normalize_history_for_llm(history, false)
+        let normalized = normalize_history_for_llm(history, false)
             .await
-            .expect_err("text-only model should reject image context");
+            .expect("text-only model should keep image context as text references");
 
-        assert!(error.to_string().contains("multimodal image context"));
+        assert_eq!(normalized.len(), 1);
+        assert!(normalized[0].attachments.is_empty());
+        assert!(normalized[0].content.contains("id=generated-image"));
+        assert!(normalized[0].content.contains("generated.png"));
     }
 }

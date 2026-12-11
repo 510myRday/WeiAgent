@@ -18,7 +18,7 @@ import {
   updateToolDefaults,
   writeTerminalSession,
 } from '../../api';
-import type { Agent } from '../../types';
+import type { Agent, ModelProvider } from '../../types';
 import { useI18n } from '../../i18n';
 import { userErrorMessage } from '../../utils/userError';
 import { displayPath } from '../../utils/displayPath';
@@ -27,6 +27,7 @@ import { AutoSaveIndicator, Button, IconButton, InheritToggle, useFeedback } fro
 import { PermissionModeControl, type PermissionMode } from './PermissionModeControl';
 import { WebSearchToolSettings } from './WebSearchToolSettings';
 import { TaskPlanningToolSettings } from './TaskPlanningToolSettings';
+import { ImageGenerationToolSettings } from './ImageGenerationToolSettings';
 import { McpAgentToolSettings, type McpServerSelection } from '../tools/McpAgentToolSettings';
 import { mergeToolsConfig } from './web-search/utils';
 import {
@@ -42,11 +43,12 @@ interface TerminalToolSettingsProps {
   scope: 'defaults' | 'agent';
   agentId?: string;
   agents?: Agent[];
+  providers?: ModelProvider[];
   onOpenIpProxies?: () => void;
 }
 
 type OverrideField = 'permission_mode' | 'default_timeout_ms' | 'allowed_cwd_roots';
-type AgentToolView = 'list' | 'terminal' | 'web_search' | 'task_planning' | 'mcp';
+type AgentToolView = 'list' | 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'mcp';
 type PendingSave =
   | {
     contextKey: string;
@@ -71,6 +73,7 @@ export function TerminalToolSettings({
   scope,
   agentId,
   agents = [],
+  providers = [],
   onOpenIpProxies,
 }: TerminalToolSettingsProps) {
   const { t } = useI18n();
@@ -541,6 +544,14 @@ export function TerminalToolSettings({
     updateOverrides({ ...overrides, web_search: webSearchOverrides });
   }
 
+  function setImageEnabledInherited(inherited: boolean) {
+    if (!overrides || !config) return;
+    const imageGeneration = { ...overrides.image_generation };
+    if (inherited) delete imageGeneration.enabled;
+    else imageGeneration.enabled = config.image_generation.enabled;
+    updateOverrides({ ...overrides, image_generation: imageGeneration });
+  }
+
   function setMaxIterationsInherited(inherited: boolean) {
     if (!overrides || !config) return;
     const next = { ...overrides };
@@ -634,6 +645,16 @@ export function TerminalToolSettings({
   const terminalPermissionInherited = isAgentScope && overrides?.terminal.permission_mode === undefined;
   const webSearchEnabledInherited = isAgentScope && overrides?.web_search?.enabled === undefined;
   const taskPlanningEnabledInherited = isAgentScope && overrides?.task_planning.enabled === undefined;
+  const imageEnabledInherited = isAgentScope && overrides?.image_generation?.enabled === undefined;
+  const imageProviderId = config?.image_generation.provider_id;
+  const imageModelId = config?.image_generation.model_id;
+  const selectedImageProvider = providers.find((provider) => provider.id === imageProviderId);
+  const imageBindingValid = Boolean(
+    imageProviderId
+    && imageModelId
+    && selectedImageProvider?.provider_type === 'openai_images'
+    && selectedImageProvider.models.includes(imageModelId),
+  );
   const fieldInherited = (field: OverrideField) => isAgentScope && overrides?.terminal[field] === undefined;
   const environmentDetected = runtime?.available === true;
   const runtimeComponents = normalizeRuntimeComponents(runtime);
@@ -773,6 +794,50 @@ export function TerminalToolSettings({
               </IconButton>
             </div>
           </div>
+          <div className="agent-tool-row">
+            <div className="agent-tool-row__body">
+              <div className="agent-tool-row__title">
+                <strong>{t('tools.imageGeneration.name')}</strong>
+                <span className="mini-status-badge">
+                  <ShieldCheck size={12} />
+                  {t('tools.builtinBadge')}
+                </span>
+              </div>
+              <small>{t('tools.imageGeneration.description')}</small>
+              <span className="agent-tool-row__source">{imageEnabledInherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
+            </div>
+            <div className="agent-tool-row__actions">
+              <InheritToggle inherited={Boolean(imageEnabledInherited)} onChange={setImageEnabledInherited} label={t('tools.terminal.inheritDefault')} />
+              <label className={`toggle-switch${imageEnabledInherited ? ' is-disabled' : ''}`} title={config.image_generation.enabled ? t('tools.enabled') : t('tools.disabled')}>
+                <input
+                  type="checkbox"
+                  aria-label={t('tools.imageGeneration.enabled')}
+                  checked={config.image_generation.enabled}
+                  disabled={Boolean(imageEnabledInherited) || (!imageBindingValid && !config.image_generation.enabled)}
+                  onChange={(event) => {
+                    if (!overrides) return;
+                    updateOverrides({
+                      ...overrides,
+                      image_generation: {
+                        ...overrides.image_generation,
+                        enabled: event.target.checked,
+                      },
+                    });
+                  }}
+                />
+                <span className="toggle-slider" />
+              </label>
+              <IconButton
+                type="button"
+                variant="ghost"
+                className="agent-tool-edit"
+                onClick={() => setAgentToolView('image_generation')}
+                label={t('tools.editTool')}
+              >
+                <Pencil size={17} />
+              </IconButton>
+            </div>
+          </div>
           <McpAgentToolSettings
             agentId={agentId!}
             view="summary"
@@ -802,6 +867,17 @@ export function TerminalToolSettings({
       <TaskPlanningToolSettings
         scope="agent"
         agentId={agentId}
+        onBack={() => setAgentToolView('list')}
+      />
+    );
+  }
+
+  if (isAgentScope && agentToolView === 'image_generation') {
+    return (
+      <ImageGenerationToolSettings
+        scope="agent"
+        agentId={agentId}
+        providers={providers}
         onBack={() => setAgentToolView('list')}
       />
     );

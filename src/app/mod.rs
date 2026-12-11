@@ -5,7 +5,6 @@ mod chat;
 pub(crate) mod context_compress;
 pub(crate) mod groups;
 pub mod handlers;
-mod image;
 mod router;
 mod run_manager;
 pub(crate) mod scheduler;

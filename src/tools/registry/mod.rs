@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{AgentToolsConfig, ApprovalDecision, PendingApproval, ToolResult},
+    llm::registry::DynLlmRegistry,
     llm::types::{FunctionDefinition, ToolDefinition},
     storage::Store,
     tools::{
@@ -45,6 +46,7 @@ pub struct ToolExecutionContext {
     pub event_sender: Option<mpsc::Sender<ToolExecutionEvent>>,
     pub web_search_provenance: WebSearchProvenanceCache,
     pub supports_multimodal: bool,
+    pub llm_registry: DynLlmRegistry,
 }
 
 #[async_trait]
@@ -75,6 +77,7 @@ impl ToolRegistry {
         registry.register(WebSearchTool);
         registry.register(WebSearchSourcesTool);
         registry.register(TaskPlanningTool);
+        registry.register(GenerateImageTool);
         registry
     }
 
@@ -210,11 +213,13 @@ impl ToolRegistry {
     }
 }
 
+mod generate_image;
 mod image;
 mod multi_edit;
 mod terminal;
 mod web_search;
 
+use generate_image::GenerateImageTool;
 use image::{READ_IMAGES_TOOL_NAME, ReadImagesTool};
 use multi_edit::MultiEditFileTool;
 use terminal::{ExecuteTerminalTool, TerminalSessionTool};
@@ -805,6 +810,51 @@ mod tests {
     }
 
     #[test]
+    fn generate_image_requires_an_enabled_complete_image_binding() {
+        let registry = ToolRegistry::with_builtin_tools();
+        let mut config = AgentToolsConfig::default();
+        assert!(
+            registry
+                .definitions(&config)
+                .is_none_or(|definitions| definitions
+                    .iter()
+                    .all(|definition| definition.function.name != "generate_image"))
+        );
+
+        config.image_generation.enabled = true;
+        assert!(
+            registry
+                .definitions(&config)
+                .is_none_or(|definitions| definitions
+                    .iter()
+                    .all(|definition| definition.function.name != "generate_image"))
+        );
+
+        config.image_generation.provider_id = Some(Uuid::new_v4());
+        config.image_generation.model_id = Some("image-model".to_string());
+        let definition = registry
+            .definitions(&config)
+            .unwrap()
+            .into_iter()
+            .find(|definition| definition.function.name == "generate_image")
+            .expect("complete image binding should expose the tool");
+        let properties = definition.function.parameters["properties"]
+            .as_object()
+            .unwrap();
+        for key in ["prompt", "reference_images", "mask_image", "size", "quality", "n"] {
+            assert!(properties.contains_key(key), "missing parameter {key}");
+        }
+        let required = definition.function.parameters["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|value| value.as_str())
+            .filter(|name| *name != "planning_id")
+            .collect::<Vec<_>>();
+        assert_eq!(required, vec!["prompt"]);
+    }
+
+    #[test]
     fn tool_definitions_are_sorted_by_name() {
         let mut config = AgentToolsConfig::default();
         config.terminal.enabled = true;
@@ -948,6 +998,9 @@ mod tests {
             event_sender: None,
             web_search_provenance: Default::default(),
             supports_multimodal: false,
+            llm_registry: Arc::new(crate::llm::registry::DefaultLlmRegistry::new(Arc::new(
+                crate::storage::LlmLogger::new(temp_dir.path(), false).unwrap(),
+            ))),
         };
         let registry = ToolRegistry::with_builtin_tools();
         let conversation_id = Uuid::new_v4();
