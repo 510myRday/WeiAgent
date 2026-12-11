@@ -868,6 +868,7 @@ export function createMessageRun(
   planMode = false,
   signal?: AbortSignal,
   mentionAgentIds?: string[],
+  goalMode?: boolean,
 ): Promise<AgentRun> {
   return request(`/api/conversations/${encodeURIComponent(conversationId)}/runs`, {
     method: 'POST',
@@ -881,6 +882,7 @@ export function createMessageRun(
       plan_mode: planMode,
       ...(mentionAgentIds?.length ? { mention_agent_ids: mentionAgentIds } : {}),
       ...(restartFromMessageId ? { restart_from_message_id: restartFromMessageId } : {}),
+      ...(goalMode !== undefined ? { goal_mode: goalMode } : {}),
     }),
     signal,
   }, agentRunRuntimeSchema);

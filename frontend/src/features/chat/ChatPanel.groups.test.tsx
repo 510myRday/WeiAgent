@@ -38,7 +38,7 @@ const agents: Agent[] = [
   { id: 'main', name: 'Coordinator', description: '', is_builtin: true, avatar_icon: 'crown', avatar_color: '#2563eb', model_provider_id: '', model_id: '', created_at: '', updated_at: '' },
   { id: 'member', name: 'Specialist', description: '', is_builtin: false, avatar_icon: 'bot', avatar_color: '#22c55e', model_provider_id: '', model_id: '', created_at: '', updated_at: '' },
 ];
-const settings: AppSettings = { host: '127.0.0.1', port: 18283, log_level: 'info', avatar_icon: 'bot', avatar_color: '#22c55e', language: 'en', request_timeout_seconds: 30, request_retry_attempts: 1, context_compress_threshold_percent: 80, llm_log_enabled: false, conversation_title_provider_id: null, conversation_title_model_id: null };
+const settings: AppSettings = { host: '127.0.0.1', port: 18283, log_level: 'info', avatar_icon: 'bot', avatar_color: '#22c55e', language: 'en', request_timeout_seconds: 30, request_retry_attempts: 1, context_compress_threshold_percent: 80, goal_loop_iterations: 10000, llm_log_enabled: false, conversation_title_provider_id: null, conversation_title_model_id: null };
 
 function panel(overrides: Partial<ComponentProps<typeof ChatPanel>> = {}) {
   return <I18nProvider><FeedbackProvider><ChatPanel agents={agents} providers={[]} activeAgentId="" isVisible onAgentChange={vi.fn()} onAgentEdit={vi.fn()} onProviderEdit={vi.fn()} onOpenAgentSettings={vi.fn()} onOpenMain={vi.fn()} onBackToList={vi.fn()} onCreateAgent={vi.fn()} settings={settings} latestConversationUpdatedAtByAgent={{}} onAgentActivity={vi.fn()} onUnreadCountChange={vi.fn()} {...overrides} /></FeedbackProvider></I18nProvider>;

@@ -24,6 +24,7 @@ const settings: AppSettings = {
   request_timeout_seconds: 30,
   request_retry_attempts: 2,
   context_compress_threshold_percent: 80,
+  goal_loop_iterations: 10000,
   llm_log_enabled: true,
   conversation_title_provider_id: null,
   conversation_title_model_id: null,

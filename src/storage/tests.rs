@@ -1515,11 +1515,13 @@ async fn pinned_conversations_sort_first_and_persist() {
             UpdateConversationRequest {
                 is_pinned: true,
                 title: None,
+                goal_mode: Some(true),
             },
         )
         .await
         .unwrap();
     assert!(updated.is_pinned);
+    assert!(updated.goal_mode);
 
     let listed = store.list_conversations(agent.id).await.unwrap();
     assert_eq!(listed[0].id, pinned.id);

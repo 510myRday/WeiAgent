@@ -587,6 +587,13 @@
   font-size: var(--font-size-caption);
 }
 
+.composer-goal-chip {
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-weight: var(--font-weight-emphasis);
+}
+
 .composer-shortcut-chip button {
   display: inline-flex;
   width: 18px;
@@ -2565,10 +2572,12 @@
 }
 
 .shortcut-menu-kind {
+  flex: 0 0 42px;
   min-width: 42px;
   color: var(--color-placeholder);
   font-size: var(--font-size-micro);
   font-weight: var(--font-weight-emphasis);
+  text-align: left;
   text-transform: uppercase;
 }
 
@@ -2582,13 +2591,6 @@
   height: 1px;
   margin: 6px 4px;
   background: var(--border-subtle);
-}
-
-.shortcut-menu button[role="menuitemcheckbox"] .shortcut-menu-kind {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 42px;
 }
 
 .thinking-control {

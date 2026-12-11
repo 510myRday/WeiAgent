@@ -30,6 +30,9 @@ pub struct Conversation {
     pub message_count: usize,
     #[serde(default)]
     pub is_pinned: bool,
+    /// Keep the agent working toward the current goal with the larger configured budget.
+    #[serde(default)]
+    pub goal_mode: bool,
     /// Latest compaction checkpoint. Omitted in legacy conversation files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_checkpoint: Option<ContextCheckpoint>,
@@ -47,6 +50,8 @@ pub struct UpdateConversationRequest {
     pub is_pinned: bool,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub goal_mode: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -73,6 +78,7 @@ mod tests {
         let conversation: Conversation = serde_json::from_value(raw).unwrap();
         assert!(conversation.context_checkpoint.is_none());
         assert!(!conversation.is_pinned);
+        assert!(!conversation.goal_mode);
         assert_eq!(conversation.message_count, 0);
     }
 }

@@ -9,6 +9,8 @@ export type AppSettings = {
   request_retry_attempts: number;
   /** Global auto-compact threshold shared by every model and agent. */
   context_compress_threshold_percent: number;
+  /** Tool loop budget used while a conversation is in goal mode. */
+  goal_loop_iterations: number;
   llm_log_enabled: boolean;
   conversation_title_provider_id: string | null;
   conversation_title_model_id: string | null;
@@ -155,6 +157,8 @@ export type Conversation = {
   title: string;
   message_count: number;
   is_pinned: boolean;
+  /** Keep working toward the current goal with the larger configured loop budget. */
+  goal_mode?: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -408,6 +412,7 @@ export type CreateConversationPayload = {
 export type UpdateConversationPayload = {
   is_pinned: boolean;
   title?: string;
+  goal_mode?: boolean;
 };
 
 export type ToolCallStatus = 'running' | 'pending_approval' | 'completed' | 'blocked' | 'rejected' | 'interrupted' | 'error';

@@ -25,6 +25,7 @@ import {
   Send,
   ShieldAlert,
   Square,
+  Target,
   Wrench,
   X,
   SlidersHorizontal,
@@ -118,12 +119,16 @@ interface ChatComposerProps {
     shortcutActions: ChatShortcutAction[],
     planMode?: boolean,
     mentionAgentIds?: string[],
+    goalMode?: boolean,
   ) => void;
   onSteer: (content: string, attachments: ImageAttachment[]) => void;
   onStop: () => void;
   shortcutItems?: ComposerShortcutItem[];
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
+  goalMode?: boolean;
+  goalLoopIterations?: number;
+  onGoalModeChange?: (enabled: boolean) => void;
   terminalPermissionMode?: 'request_approval' | 'full_access';
   terminalPermissionIsInherited?: boolean;
   isSavingTerminalPermission?: boolean;
@@ -165,6 +170,9 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   shortcutItems = [],
   planMode = false,
   onPlanModeChange,
+  goalMode = false,
+  goalLoopIterations = 10000,
+  onGoalModeChange,
   terminalPermissionMode,
   terminalPermissionIsInherited = false,
   isSavingTerminalPermission = false,
@@ -319,7 +327,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   useLayoutEffect(() => {
     const strip = shortcutStripRef.current;
     setShortcutIndent(strip ? strip.offsetWidth + 8 : 0);
-  }, [shortcutActions]);
+  }, [goalMode, shortcutActions]);
 
   function submitMessage(mode: 'send' | 'steer') {
     if (isModelSavePending || isSavingModel) return;
@@ -344,6 +352,16 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
       if (content || submittedAttachments.length > 0) {
         onSteer(submittedContent, submittedAttachments);
       }
+    } else if (goalMode) {
+      onSend(
+        submittedContent,
+        submittedAttachments,
+        generationMode,
+        shortcutActions,
+        planMode || undefined,
+        mentionAgentIds.length > 0 ? mentionAgentIds : undefined,
+        true,
+      );
     } else {
       if (mentionAgentIds.length > 0) {
         onSend(submittedContent, submittedAttachments, generationMode, shortcutActions, planMode, mentionAgentIds);
@@ -471,8 +489,22 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
           </div>
         ) : null}
         <div className="composer-input-line">
-          {shortcutActions.length > 0 ? (
+          {goalMode || shortcutActions.length > 0 ? (
             <div ref={shortcutStripRef} className="composer-shortcut-strip" aria-label={t('chat.selectedShortcuts')}>
+              {goalMode ? (
+                <span className="composer-shortcut-chip composer-goal-chip" title={t('chat.goalModeHint', { count: goalLoopIterations })}>
+                  <Target size={12} aria-hidden="true" />
+                  <span>{t('chat.goalModeChip', { count: goalLoopIterations })}</span>
+                  <button
+                    type="button"
+                    onClick={() => onGoalModeChange?.(false)}
+                    aria-label={t('chat.disableGoalMode')}
+                    title={t('chat.disableGoalMode')}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ) : null}
               {shortcutActions.map((action) => (
                 <span className="composer-shortcut-chip" key={`${action.kind}:${action.id}`}>
                   <span>{action.name}</span>
@@ -586,6 +618,20 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                         </button>
                       );
                     }) : <div className="shortcut-menu-empty">{t('chat.noEnabledShortcuts')}</div>}
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={goalMode}
+                      onClick={() => {
+                        onGoalModeChange?.(!goalMode);
+                        setShortcutOpen(false);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      <span className="shortcut-menu-kind">{t('chat.command')}</span>
+                      <span>{t('chat.goalCommand')}</span>
+                      {goalMode ? <Check size={15} aria-hidden="true" /> : null}
+                    </button>
                     <button type="button" onClick={() => { setShortcutOpen(false); onCompress(); }} disabled={isCompressing}>
                       <span className="shortcut-menu-kind">{t('chat.command')}</span>
                       <span>{t('chat.compressCommand')}</span>

@@ -25,7 +25,8 @@ beforeEach(() => {
 
 test('binds an existing conversation without altering history or starting login', async () => {
   const user = userEvent.setup(); mount();
-  await user.click((await screen.findAllByRole('button', { name: '添加微信渠道' }))[0]);
+  await user.click(await screen.findByRole('button', { name: '新增渠道' }));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '配置绑定' }));
   const dialog = screen.getByRole('dialog');
   await user.selectOptions(within(dialog).getByLabelText(/绑定群聊/), group.id);
   await waitFor(() => expect(listConversations).toHaveBeenCalledWith('group:group-1'));
@@ -40,7 +41,9 @@ test('failed saves reuse a newly created conversation on retry', async () => {
   const user = userEvent.setup();
   vi.mocked(createConversation).mockResolvedValue({ ...conversation, id: 'new-session', title: '旅行计划' });
   vi.mocked(saveChannel).mockRejectedValueOnce(new Error('connection lost')).mockResolvedValueOnce(channel);
-  mount(); await user.click((await screen.findAllByRole('button', { name: '添加微信渠道' }))[0]);
+  mount();
+  await user.click(await screen.findByRole('button', { name: '新增渠道' }));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '配置绑定' }));
   const dialog = screen.getByRole('dialog');
   await user.selectOptions(within(dialog).getByLabelText(/绑定群聊/), group.id);
   await waitFor(() => expect(within(dialog).getByLabelText(/绑定会话/)).toBeEnabled());
@@ -65,8 +68,8 @@ test('shows QR login and confirms before disconnecting', async () => {
   expect(await screen.findByAltText('微信连接二维码')).toBeVisible();
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
   vi.mocked(listChannels).mockResolvedValue([{ ...channel, connected: true, status: 'connected', login_status: 'connected' }]);
-  await user.click(screen.getByRole('button', { name: '刷新' }));
-  await user.click(await screen.findByRole('button', { name: '断开连接' }));
+  // The channel page refreshes by polling instead of exposing a manual refresh button.
+  await user.click(await screen.findByRole('button', { name: '断开连接' }, { timeout: 4000 }));
   expect(disconnectChannel).not.toHaveBeenCalled();
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '断开连接' }));
   await waitFor(() => expect(disconnectChannel).toHaveBeenCalledWith(channel.id));
@@ -96,6 +99,7 @@ test('shows the bilingual command guide and English-only extension commands', as
   expect(await screen.findByText('/help · /帮助')).toBeInTheDocument();
   expect(screen.getByText('/queue · /排队')).toBeInTheDocument();
   expect(screen.getByText('/guide · /引导 [内容|#N]')).toBeInTheDocument();
+  expect(screen.getByText('/goal · /目标 内容')).toBeInTheDocument();
   expect(screen.getByText('/skill #编号|名称 内容')).toBeInTheDocument();
   expect(screen.getByText('/mcp #编号|名称 内容')).toBeInTheDocument();
   expect(screen.getByText('/tool #编号|名称 内容')).toBeInTheDocument();
@@ -118,7 +122,7 @@ test('shows ordered inbound messages in the channel queue', async () => {
   mount();
 
   expect(await screen.findByText(/可引导正在执行的任务/)).toBeInTheDocument();
-  const queue = await screen.findByRole('region', { name: '微信消息队列' });
+  const queue = await screen.findByRole('region', { name: '消息队列' });
   expect(within(queue).getByText('共 3 条')).toBeVisible();
   expect(within(queue).getByText('先检查登录流程')).toBeVisible();
   expect(within(queue).getByText('[附件消息]')).toBeVisible();

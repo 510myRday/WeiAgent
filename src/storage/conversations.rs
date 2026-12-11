@@ -59,6 +59,7 @@ impl Store {
                 .to_string(),
             message_count: 0,
             is_pinned: false,
+            goal_mode: false,
             context_checkpoint: None,
             created_at: now,
             updated_at: now,
@@ -82,8 +83,19 @@ impl Store {
                     id,
                     request.is_pinned,
                     request.title,
+                    request.goal_mode,
                 )
             })
+            .await
+    }
+
+    pub async fn set_conversation_goal_mode(
+        &self,
+        id: Uuid,
+        goal_mode: bool,
+    ) -> AppResult<Conversation> {
+        self.database
+            .call(move |conn| conversation_db::set_conversation_goal_mode_conn(conn, id, goal_mode))
             .await
     }
 

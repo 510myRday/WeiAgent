@@ -60,6 +60,7 @@ const settings: AppSettings = {
   request_timeout_seconds: 60,
   request_retry_attempts: 5,
   context_compress_threshold_percent: 85,
+  goal_loop_iterations: 10000,
   llm_log_enabled: false,
   conversation_title_provider_id: null,
   conversation_title_model_id: null,
@@ -101,6 +102,23 @@ test('agent settings exposes and saves the tool LOOP limit', async () => {
 
   await waitFor(() => expect(updateToolDefaults).toHaveBeenCalledWith(expect.objectContaining({
     max_llm_iterations: 12,
+  })));
+});
+
+test('agent settings exposes the configurable goal-mode LOOP limit', async () => {
+  const user = userEvent.setup();
+  const onSettingsFormChange = vi.fn();
+  render(panelTree({ initialSection: 'agent', onSettingsFormChange }));
+
+  const input = await screen.findByLabelText(/^目标模式 LOOP 次数/);
+  expect(input).toHaveValue(10000);
+  expect(screen.getByText(/默认 10000 次，范围 1–1000000/)).toBeInTheDocument();
+
+  await user.clear(input);
+  await user.type(input, '20000');
+
+  await waitFor(() => expect(onSettingsFormChange).toHaveBeenLastCalledWith(expect.objectContaining({
+    goal_loop_iterations: 20000,
   })));
 });
 

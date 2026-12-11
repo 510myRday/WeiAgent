@@ -1253,16 +1253,25 @@
   grid-area: right-control;
 }
 
-.settings-context-policy .setting-info label {
+.settings-context-policy .setting-info label,
+.settings-loop-policy .setting-info label,
+.settings-goal-loop .setting-info label {
   margin-bottom: 6px;
   color: var(--color-text-soft);
   font-size: var(--font-size-label);
 }
 
-.settings-context-policy .setting-desc {
+.settings-context-policy .setting-desc,
+.settings-loop-policy .setting-desc,
+.settings-goal-loop .setting-desc {
   max-width: none;
   font-size: var(--font-size-label);
   line-height: var(--line-height-normal);
+}
+
+.settings-loop-policy,
+.settings-goal-loop {
+  min-height: 78px;
 }
 
 .settings-percent-input {

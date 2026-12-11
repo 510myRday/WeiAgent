@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, Check, ChevronDown, CircleAlert, LoaderCircle, MessageSquare, Pencil, PlugZap, Plus, QrCode, RefreshCw, Slash, Trash2, Unplug, Users } from 'lucide-react';
+import { ChevronDown, LoaderCircle, Plus, QrCode, RefreshCw } from 'lucide-react';
 import QRCode from 'qrcode';
 import { connectChannel, createConversation, deleteChannel, disconnectChannel, listChannels, listConversations, listGroups, retryChannelMessages, saveChannel, submitChannelPin } from '../../api';
 import type { ChatChannel, ChatChannelPayload, ChatGroup, Conversation } from '../../types';
-import { Button, Dialog, EmptyState, FormField, IconButton, useFeedback } from '../../components/ui';
+import { Button, Dialog, EmptyState, FormField, useFeedback } from '../../components/ui';
 import { usePolling } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useConfirmClose } from '../../hooks/useConfirmClose';
 import { useI18n } from '../../i18n';
 import { userErrorMessage } from '../../utils/userError';
+import { CHANNEL_TYPES } from './channelTypes';
 
 const EMPTY_FORM: ChatChannelPayload = { name: '', group_id: '', conversation_id: '', enabled: true };
 const COMMANDS = [
@@ -16,7 +17,7 @@ const COMMANDS = [
   ['/new · /新建 [名称]', 'new'], ['/sessions · /会话列表', 'sessions'], ['/switch · /切换 ID/名称', 'switch'],
   ['/status · /状态', 'status'], ['/members · /成员', 'members'], ['/stop · /停止', 'stop'],
   ['/queue · /排队', 'queue'], ['/guide · /引导 [内容|#N]', 'guide'], ['/remove · /删除 #N', 'remove'],
-  ['/compress · /压缩', 'compress'], ['/plan · /规划 内容', 'plan'], ['/shortcuts · /快捷指令', 'shortcuts'],
+  ['/compress · /压缩', 'compress'], ['/plan · /规划 内容', 'plan'], ['/goal · /目标 内容', 'goal'], ['/shortcuts · /快捷指令', 'shortcuts'],
   ['/skill #编号|名称 内容', 'skill'], ['/mcp #编号|名称 内容', 'mcp'], ['/tool #编号|名称 内容', 'tool'],
   ['/approvals · /待审批', 'approvals'], ['/approve · /批准 ID', 'approve'], ['/reject · /拒绝 ID', 'reject'],
 ] as const;
@@ -29,6 +30,8 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState('');
+  const [typePickerOpen, setTypePickerOpen] = useState(false);
+  const [selectedKind, setSelectedKind] = useState<ChatChannel['kind']>('weixin');
   const [editor, setEditor] = useSessionState<{ id?: string } | null>('channel-editor', null);
   const [form, setForm] = useSessionState<ChatChannelPayload>('channel-form', EMPTY_FORM);
   const [sessions, setSessions] = useState<Conversation[]>([]);
@@ -102,6 +105,7 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
   useEffect(() => { setPin(''); setPinSubmitted(false); }, [loginId, loginChannel?.login_status]);
 
   function openEditor(channel?: ChatChannel) {
+    setTypePickerOpen(false);
     setForm(channel ? { name: channel.name, group_id: channel.group_id, conversation_id: channel.conversation_id, enabled: channel.enabled } : { ...EMPTY_FORM, name: t('channels.defaultName') });
     setNewTitle(''); setFormError(''); setEditor(channel ? { id: channel.id } : {});
   }
@@ -164,27 +168,38 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
   const canSave = Boolean(form.name.trim() && form.group_id && form.conversation_id && !sessionsLoading && !sessionsError && !busy);
   return (
     <div className="channel-page">
-      <div className="channel-toolbar">
-        <div className="channel-toolbar-copy"><span className="mini-status-badge">{t('channels.count', { count: channels.length })}</span><span>{t('channels.toolbarHint')}</span></div>
-        <div className="channel-actions">
-          <IconButton label={t('channels.refresh')} disabled={Boolean(busy) || loading} onClick={() => void refresh(true)}><RefreshCw size={16} /></IconButton>
-          <Button variant="primary" icon={<Plus size={16} />} onClick={() => openEditor()} disabled={loading || Boolean(busy)}>{t('channels.add')}</Button>
-        </div>
+      <details className="form-card channel-guide">
+        <summary><span>{t('channels.guideTitle')}<span className="channel-scope-badge">{t('channels.allChannels')}</span></span><ChevronDown size={16} /></summary>
+        <p>{t('channels.guideDescription')}</p>
+        <div className="channel-command-list">{COMMANDS.map(([command, key]) => <div key={key}><code>{command}</code><span>{t(`channels.commands.${key}`)}</span></div>)}</div>
+        <p className="channel-guide-note">{t('channels.guideNote')}</p>
+      </details>
+
+      <div className="channel-section-heading">
+        <h3>{t('channels.listTitle')}</h3>
+        <Button variant="primary" icon={<Plus size={16} />} onClick={() => setTypePickerOpen(true)} disabled={loading || Boolean(busy) || Boolean(loadError)}>{t('channels.add')}</Button>
       </div>
       {loading ? <div className="channel-loading" role="status"><LoaderCircle size={20} className="is-spinning" />{t('channels.loading')}</div>
-        : loadError ? <div className="form-card channel-error" role="alert"><CircleAlert size={18} /><p>{loadError}</p><Button onClick={() => void refresh(true)}>{t('common.retry')}</Button></div>
-          : channels.length === 0 ? <div className="form-card"><EmptyState icon={<MessageSquare size={28} />} title={t('channels.emptyTitle')} description={t('channels.emptyDescription')} action={<Button variant="primary" icon={<Plus size={16} />} onClick={() => openEditor()}>{t('channels.add')}</Button>} /></div>
-            : <div className="channel-list">{channels.map((channel) => (
-              <article className="form-card channel-card" key={channel.id}>
+        : loadError ? <div className="form-card channel-error" role="alert"><p>{loadError}</p><Button onClick={() => void refresh(true)}>{t('common.retry')}</Button></div>
+          : channels.length === 0 ? <div className="form-card channel-empty"><EmptyState title={t('channels.emptyTitle')} description={t('channels.emptyDescription')} action={<Button variant="primary" icon={<Plus size={16} />} onClick={() => setTypePickerOpen(true)}>{t('channels.add')}</Button>} /></div>
+            : <div className="channel-groups">{CHANNEL_TYPES.map((type) => {
+              const typeChannels = channels.filter((channel) => channel.kind === type.kind);
+              if (!typeChannels.length) return null;
+              return <section className="channel-group" key={type.kind} aria-label={t(type.label)}>
+                <div className="channel-group-heading"><div><img className="channel-brand-icon" src={type.iconSrc} alt="" /><h3>{t(type.label)}</h3><span>{t('channels.connectionCount', { count: typeChannels.length })}</span></div></div>
+                <div className="channel-list">{typeChannels.map((channel) => (
+              <article className="form-card channel-card" key={channel.id} aria-label={channel.name}>
                 <div className="channel-card-heading">
-                  <div className="channel-identity"><div className="channel-icon"><MessageSquare size={22} /></div><div><h3>{channel.name}</h3><span>{t('channels.wechat')}</span></div></div>
-                  <span className={`channel-status channel-status-${channel.status}`}><span aria-hidden="true" />{t(`channels.states.${channel.status}`)}</span>
+                  <h4 className="channel-identity">{channel.name}</h4>
+                  <span className={`channel-status channel-status-${channel.status}`}>{t(`channels.states.${channel.status}`)}</span>
                 </div>
                 <div className={`channel-binding${channel.binding_valid ? '' : ' is-invalid'}`}>
-                  <Users size={16} /><span>{channel.group_name ?? t('channels.deletedGroup')}</span><ArrowRight size={14} /><strong>{channel.conversation_title ?? t('channels.deletedSession')}</strong>
+                  <div className="channel-binding-target"><span>{t('channels.group')}</span><strong>{channel.group_name ?? t('channels.deletedGroup')}</strong></div>
+                  <span className="channel-binding-arrow" aria-hidden="true">→</span>
+                  <div className="channel-binding-target"><span>{t('channels.session')}</span><strong>{channel.conversation_title ?? t('channels.deletedSession')}</strong></div>
                 </div>
-                {channel.last_error ? <p className="channel-inline-error" role="status"><CircleAlert size={15} />{channel.last_error}</p> : null}
-                <dl className="channel-activity"><div><dt>{t('channels.lastReceived')}</dt><dd>{timestamp(channel.last_received_at)}</dd></div><div><dt>{t('channels.lastSent')}</dt><dd>{timestamp(channel.last_sent_at)}</dd></div><div><dt>{t('channels.pending')}</dt><dd>{channel.pending_messages}</dd></div><div><dt>{t('channels.queuedInputs')}</dt><dd>{channel.inbound_queue.total}</dd></div></dl>
+                {channel.last_error ? <p className="channel-inline-error" role="status">{channel.last_error}</p> : null}
+                <details className="channel-details"><summary>{t('channels.activityTitle')}<ChevronDown size={15} /></summary><dl className="channel-activity"><div><dt>{t('channels.lastReceived')}</dt><dd>{timestamp(channel.last_received_at)}</dd></div><div><dt>{t('channels.lastSent')}</dt><dd>{timestamp(channel.last_sent_at)}</dd></div><div><dt>{t('channels.pending')}</dt><dd>{channel.pending_messages}</dd></div><div><dt>{t('channels.queuedInputs')}</dt><dd>{channel.inbound_queue.total}</dd></div></dl></details>
                 {channel.inbound_queue.total > 0 ? <section className="channel-queue" aria-label={t('channels.queueTitle')}>
                   <div className="channel-queue-heading"><strong>{t('channels.queueTitle')}</strong><span>{t('channels.queueTotal', { count: channel.inbound_queue.total })}</span></div>
                   <ol className="channel-queue-list">
@@ -198,39 +213,40 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
                 </section> : null}
                 <div className="channel-card-footer">
                   <div className="channel-actions">
-                    <Button icon={<Pencil size={15} />} onClick={() => openEditor(channel)} disabled={Boolean(busy)}>{t('channels.editBinding')}</Button>
-                    {channel.connected ? <Button icon={channel.enabled ? <Unplug size={15} /> : <PlugZap size={15} />} disabled={Boolean(busy)} onClick={() => void action(channel.id, () => saveChannel({ name: channel.name, group_id: channel.group_id, conversation_id: channel.conversation_id, enabled: !channel.enabled }, channel.id))}>{t(channel.enabled ? 'channels.pause' : 'channels.resume')}</Button> : null}
-                    {channel.failed_messages > 0 ? <Button icon={<RefreshCw size={15} />} disabled={Boolean(busy)} onClick={() => void action(channel.id, () => retryChannelMessages(channel.id))}>{t('channels.retryMessages', { count: channel.failed_messages })}</Button> : null}
+                    <Button onClick={() => openEditor(channel)} disabled={Boolean(busy)}>{t('channels.editBinding')}</Button>
+                    {channel.connected ? <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void action(channel.id, () => saveChannel({ name: channel.name, group_id: channel.group_id, conversation_id: channel.conversation_id, enabled: !channel.enabled }, channel.id))}>{t(channel.enabled ? 'channels.pause' : 'channels.resume')}</Button> : null}
+                    {channel.failed_messages > 0 ? <Button disabled={Boolean(busy)} onClick={() => void action(channel.id, () => retryChannelMessages(channel.id))}>{t('channels.retryMessages', { count: channel.failed_messages })}</Button> : null}
                   </div>
                   <div className="channel-actions">
                     {channel.connected ? <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.disconnectTitle'), message: t('channels.disconnectDescription'), confirmLabel: t('channels.disconnect'), tone: 'danger' })) await action(channel.id, () => disconnectChannel(channel.id)); })()}>{t('channels.disconnect')}</Button> : null}
-                    <Button variant={channel.connected && channel.status !== 'expired' ? 'secondary' : 'primary'} icon={busy === channel.id ? <LoaderCircle size={15} className="is-spinning" /> : <QrCode size={15} />} disabled={Boolean(busy) || !channel.binding_valid} onClick={() => openLogin(channel)}>{t(channel.connected ? 'channels.reconnect' : 'channels.connect')}</Button>
-                    <IconButton label={t('channels.delete')} variant="danger" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.deleteTitle'), message: t('channels.deleteDescription'), confirmLabel: t('common.delete'), tone: 'danger' })) await action(channel.id, () => deleteChannel(channel.id)); })()}><Trash2 size={16} /></IconButton>
+                    <Button variant={channel.connected && channel.status !== 'expired' ? 'secondary' : 'primary'} icon={busy === channel.id ? <LoaderCircle size={15} className="is-spinning" /> : null} disabled={Boolean(busy) || !channel.binding_valid} onClick={() => openLogin(channel)}>{t(channel.connected ? 'channels.reconnect' : 'channels.connect')}</Button>
+                    <Button variant="danger" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.deleteTitle'), message: t('channels.deleteDescription'), confirmLabel: t('common.delete'), tone: 'danger' })) await action(channel.id, () => deleteChannel(channel.id)); })()}>{t('channels.delete')}</Button>
                   </div>
                 </div>
               </article>
-            ))}</div>}
-      <details className="form-card channel-guide" open={channels.length === 0 || undefined}>
-        <summary><span><Slash size={17} />{t('channels.guideTitle')}</span><ChevronDown size={16} /></summary>
-        <p>{t('channels.guideDescription')}</p>
-        <div className="channel-command-list">{COMMANDS.map(([command, key]) => <div key={key}><code>{command}</code><span>{t(`channels.commands.${key}`)}</span></div>)}</div>
-        <p className="channel-guide-note">{t('channels.guideNote')}</p>
-      </details>
-      <Dialog open={editor !== null} title={t(editor?.id ? 'channels.editTitle' : 'channels.add')} description={t('channels.editorDescription')} icon={<MessageSquare size={20} />} closeLabel={t('common.close')} onClose={editorBusy ? undefined : () => void requestEditorClose()} closeOnBackdrop={false} busy={editorBusy} footer={<><Button disabled={editorBusy} onClick={() => void requestEditorClose()}>{t('common.cancel')}</Button><Button variant="primary" form="channel-form" type="submit" disabled={!canSave} icon={editorBusy ? <LoaderCircle size={15} className="is-spinning" /> : <Check size={15} />}>{t('common.save')}</Button></>}>
+            ))}</div></section>;
+            })}</div>}
+      <Dialog open={typePickerOpen} title={t('channels.add')} description={t('channels.chooseType')} closeLabel={t('common.close')} onClose={() => setTypePickerOpen(false)} footer={<><Button onClick={() => setTypePickerOpen(false)}>{t('common.cancel')}</Button><Button variant="primary" onClick={() => openEditor()}>{t('channels.configureBinding')}</Button></>}>
+        <fieldset className="channel-type-picker"><legend>{t('channels.type')}</legend>{CHANNEL_TYPES.map((type) => <label className={`channel-type-option${selectedKind === type.kind ? ' is-selected' : ''}`} key={type.kind}>
+          <input type="radio" name="channel-type" value={type.kind} aria-label={t(type.label)} checked={selectedKind === type.kind} onChange={() => setSelectedKind(type.kind)} />
+          <img className="channel-brand-icon" src={type.iconSrc} alt="" /><span className="channel-type-copy"><strong>{t(type.label)}</strong><span>{t(type.description)}</span></span>
+        </label>)}</fieldset>
+      </Dialog>
+      <Dialog open={editor !== null} title={t(editor?.id ? 'channels.editTitle' : 'channels.addWechat')} description={t('channels.editorDescription')} closeLabel={t('common.close')} onClose={editorBusy ? undefined : () => void requestEditorClose()} closeOnBackdrop={false} busy={editorBusy} footer={<><Button disabled={editorBusy} onClick={() => void requestEditorClose()}>{t('common.cancel')}</Button><Button variant="primary" form="channel-form" type="submit" disabled={!canSave} icon={editorBusy ? <LoaderCircle size={15} className="is-spinning" /> : null}>{t('common.save')}</Button></>}>
         <form id="channel-form" className="form-grid" onSubmit={(event) => void save(event)}>
           <FormField label={t('channels.name')} htmlFor="channel-name" required><input id="channel-name" value={form.name} maxLength={80} required disabled={editorBusy} onChange={(event) => setForm({ ...form, name: event.target.value })} /></FormField>
           <FormField label={t('channels.group')} htmlFor="channel-group" required><select id="channel-group" value={form.group_id} required disabled={editorBusy} onChange={(event) => setForm({ ...form, group_id: event.target.value, conversation_id: '' })}><option value="">{t('channels.selectGroup')}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></FormField>
           {groups.length === 0 ? <div className="inline-status"><p>{t('channels.noGroups')}</p>{onCreateGroup ? <Button onClick={onCreateGroup}>{t('group.create')}</Button> : null}</div> : null}
-          <FormField label={t('channels.session')} htmlFor="channel-session" required hint={t('channels.sessionHint')}><select id="channel-session" value={form.conversation_id} required disabled={!form.group_id || sessionsLoading || editorBusy} onChange={(event) => setForm({ ...form, conversation_id: event.target.value })}><option value="">{t(sessionsLoading ? 'channels.loading' : 'channels.selectSession')}</option>{sessions.map((session) => <option key={session.id} value={session.id}>{session.title} · {session.id.slice(0, 8)}</option>)}<option value="__new__">{t('channels.newSession')}</option></select></FormField>
+          <FormField label={t('channels.session')} htmlFor="channel-session" required hint={t('channels.sessionHint')}><select id="channel-session" value={form.conversation_id} required disabled={!form.group_id || sessionsLoading || editorBusy} onChange={(event) => setForm({ ...form, conversation_id: event.target.value })}><option value="">{t(sessionsLoading ? 'channels.loading' : 'channels.selectSession')}</option>{sessions.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}<option value="__new__">{t('channels.newSession')}</option></select></FormField>
           {sessionsError ? <div className="page-recovery" role="alert"><span>{sessionsError}</span><Button type="button" onClick={() => setSessionsRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {form.conversation_id === '__new__' ? <FormField label={t('channels.sessionName')} htmlFor="channel-session-name"><input id="channel-session-name" value={newTitle} maxLength={80} placeholder={t('channels.defaultSession')} disabled={editorBusy} onChange={(event) => setNewTitle(event.target.value)} /></FormField> : null}
           {formError ? <p className="channel-inline-error" role="alert">{formError}</p> : null}
         </form>
       </Dialog>
-      <Dialog open={Boolean(loginId && loginChannel)} title={t('channels.loginTitle')} description={t('channels.loginDescription')} icon={<QrCode size={20} />} closeLabel={t('common.close')} onClose={() => setLoginId('')} size="sm">
-        {loginChannel?.connected && loginStatus === 'connected' && !freshLogin ? <div className="channel-login-result" role="status"><span className="channel-success-icon"><Check size={26} /></span><h3>{t('channels.loginSuccess')}</h3><p>{t('channels.loginSuccessHint')}</p><Button variant="primary" onClick={() => setLoginId('')}>{t('common.close')}</Button></div>
+      <Dialog open={Boolean(loginId && loginChannel)} title={t('channels.loginTitle')} description={t('channels.loginDescription')} closeLabel={t('common.close')} onClose={() => setLoginId('')} size="sm">
+        {loginChannel?.connected && loginStatus === 'connected' && !freshLogin ? <div className="channel-login-result" role="status"><h3>{t('channels.loginSuccess')}</h3><p>{t('channels.loginSuccessHint')}</p><Button variant="primary" onClick={() => setLoginId('')}>{t('common.close')}</Button></div>
           : loginSetup || loginRejected || alreadyBound ? <div className="channel-login">
-            {alreadyBound ? <div className="channel-login-result" role="status"><span className="channel-success-icon"><Check size={26} /></span><h3>{t('channels.alreadyBoundTitle')}</h3><p>{t('channels.alreadyBoundHint')}</p></div> : null}
+            {alreadyBound ? <div className="channel-login-result" role="status"><h3>{t('channels.alreadyBoundTitle')}</h3><p>{t('channels.alreadyBoundHint')}</p></div> : null}
             {loginRejected ? <p className="channel-inline-error" role="alert">{t(loginStatus === 'auth_invalid' ? 'channels.authInvalid' : 'channels.authRejected')}</p> : null}
             <div className="form-grid">
               <FormField label={t('channels.bindMode')} htmlFor="channel-bind-mode" hint={t(loginMode === 'other' ? 'channels.bindOtherHint' : 'channels.bindSelfHint')}>

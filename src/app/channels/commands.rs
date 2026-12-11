@@ -25,6 +25,8 @@ pub const HELP: &str = r#"╭━ 🧭 WeiAgent 指令卡 ━╮
 ┃
 ┣━ 🛠 任务与队列
 ┃ 「/plan」「/规划」内容 → 先规划再执行
+┃ 「/goal」「/目标」内容 → 目标模式（最多 10000 次循环）
+┃ 「/goal」off → 关闭目标模式
 ┃ 「/queue」「/排队」 → 查看排队消息
 ┃ 「/guide」「/引导」[内容|#N] → 引导任务
 ┃ 「/remove」「/删除」#N → 移除排队消息
@@ -90,6 +92,7 @@ pub(super) fn canonical_command(command: &str) -> Option<&'static str> {
         }
         _ if english("/shortcuts") || command == "/快捷指令" => Some("/shortcuts"),
         _ if english("/plan") || command == "/规划" => Some("/plan"),
+        _ if english("/goal") || command == "/目标" => Some("/goal"),
         // Extension commands are intentionally English-only. Chinese aliases
         // such as /技能、/MCP服务、/工具 are not registered.
         _ if english("/skill") => Some("/skill"),
@@ -99,9 +102,21 @@ pub(super) fn canonical_command(command: &str) -> Option<&'static str> {
     }
 }
 
+fn is_goal_off(args: &str) -> bool {
+    matches!(args.trim().to_ascii_lowercase().as_str(), "off" | "关闭" | "停止")
+}
+
+fn is_goal_on(args: &str) -> bool {
+    matches!(args.trim().to_ascii_lowercase().as_str(), "on" | "开启")
+}
+
 pub(super) fn is_request_command(command: &str, args: &str) -> bool {
     match canonical_command(command) {
         Some("/plan") => true,
+        // Bare /goal and /goal on|off are channel controls; content starts a goal turn.
+        Some("/goal") => {
+            !args.trim().is_empty() && !is_goal_off(args) && !is_goal_on(args)
+        }
         // A bare extension command is a listing request handled by control();
         // adding a selector and content turns it into a message request.
         Some("/skill" | "/mcp" | "/tool") => !args.trim().is_empty(),
@@ -375,6 +390,14 @@ pub async fn request(
             }
             request.content = args.into();
             request.plan_mode = true;
+        } else if command == "/goal" {
+            if args.is_empty() {
+                return Err(AppError::BadRequest(
+                    "用法：「/goal」「/目标」 内容；发送「/goal」off 可关闭目标模式".into(),
+                ));
+            }
+            request.content = args.into();
+            request.goal_mode = Some(true);
         } else if matches!(command, "/skill" | "/mcp" | "/tool") {
             let (selector, content) = args.split_once(char::is_whitespace).ok_or_else(|| {
                 AppError::BadRequest(format!(
@@ -801,6 +824,32 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
             }
             format!("✅ 已移除排队消息 #{index}：{preview}")
         }
+        "/goal" => {
+            let goal_mode = if is_goal_off(args) {
+                Some(false)
+            } else if is_goal_on(args) {
+                Some(true)
+            } else {
+                None
+            };
+            if let Some(enabled) = goal_mode {
+                state
+                    .store
+                    .set_conversation_goal_mode(channel.conversation_id, enabled)
+                    .await?;
+                if enabled {
+                    "🎯 已开启目标模式\n\n直接发送目标内容，智能体会持续推进直到完成。\n关闭 → 「/goal」off".into()
+                } else {
+                    "⏹ 已关闭目标模式\n\n当前会话恢复为普通 LOOP 限制。".into()
+                }
+            } else {
+                let conversation = state.store.get_conversation(channel.conversation_id).await?;
+                format!(
+                    "🎯 目标模式：{}\n\n开启 → 「/goal」内容 或 「/goal」on\n关闭 → 「/goal」off\n目标模式下单轮最多使用设置中的目标 LOOP 次数。",
+                    if conversation.goal_mode { "已开启" } else { "未开启" }
+                )
+            }
+        }
         "/stop" => {
             crate::app::groups::stop(state, channel.conversation_id).await?;
             "⏹ 已停止当前会话的任务。".into()
@@ -887,6 +936,7 @@ mod tests {
             ("/compress", "/压缩", "/compress"),
             ("/shortcuts", "/快捷指令", "/shortcuts"),
             ("/plan", "/规划", "/plan"),
+            ("/goal", "/目标", "/goal"),
         ];
         for (english, chinese, canonical) in pairs {
             assert_eq!(canonical_command(english), Some(canonical), "{english}");
@@ -916,6 +966,10 @@ mod tests {
         assert!(is_request_command("/mcp", "name 内容"));
         assert!(is_request_command("/tool", "web_search 内容"));
         assert!(is_request_command("/plan", "内容"));
+        assert!(is_request_command("/goal", "完成这个项目"));
+        assert!(!is_request_command("/goal", ""));
+        assert!(!is_request_command("/goal", "off"));
+        assert!(!is_request_command("/goal", "开启"));
     }
 
     #[test]
@@ -935,7 +989,7 @@ mod tests {
     #[test]
     fn help_is_a_readable_command_card() {
         assert!(HELP.starts_with("╭━"));
-        assert!(HELP.ends_with("╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯"));
+        assert!(HELP.ends_with("╰━━━━━━━━╯"));
         for pair in [
             "「/help」「/帮助」",
             "「/new」「/新建」",

@@ -662,6 +662,7 @@ fn request_with_attachments(
         restart_from_message_id: None,
         shortcut_actions: vec![],
         plan_mode: false,
+        goal_mode: None,
         mention_agent_id: None,
         mention_agent_ids: Vec::new(),
     }

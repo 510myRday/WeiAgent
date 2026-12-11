@@ -99,6 +99,8 @@ projects.
   License
 - Model provider marks: `@lobehub/icons-static-svg` 1.94.0, Copyright (c)
   2023 LobeHub, MIT License
+- WeChat mark: `simple-icons` 15.0.0, CC0-1.0. WeChat is a trademark of
+  Tencent.
 - Node.js mark: official Node.js branding asset
 - Python mark: official Python community logo asset
 - uv mark: official Astral uv documentation asset
@@ -106,4 +108,5 @@ projects.
 - FFmpeg mark: FFmpeg project branding asset
 
 The complete Lobe Icons MIT License is distributed with the provider assets at
-`frontend/public/model-providers/LICENSE.txt`.
+`frontend/public/model-providers/LICENSE.txt`. The Simple Icons CC0 license is
+distributed at `frontend/public/licenses/simple-icons-CC0-1.0.txt`.

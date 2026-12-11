@@ -558,6 +558,12 @@ pub(crate) async fn start_agent_run(
     if request.generation_mode == GenerationMode::Image {
         return create_image_run(state, conversation_id, request).await;
     }
+    if let Some(goal_mode) = request.goal_mode {
+        state
+            .store
+            .set_conversation_goal_mode(conversation_id, goal_mode)
+            .await?;
+    }
     let settings = state.store.read_settings().await?;
     let mut registration = state.run_manager.create(conversation_id)?;
     let steer_receiver = state.run_manager.take_steer_receiver(&mut registration);

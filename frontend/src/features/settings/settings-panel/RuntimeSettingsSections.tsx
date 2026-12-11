@@ -85,10 +85,15 @@ export const AgentSection = memo(function AgentSection({
 }: AgentSectionProps) {
   const { t } = useI18n();
   const [maxLlmIterationsInput, setMaxLlmIterationsInput] = useState(String(maxLlmIterations));
+  const [goalLoopIterationsInput, setGoalLoopIterationsInput] = useState(String(settingsForm.goal_loop_iterations ?? 10000));
 
   useEffect(() => {
     setMaxLlmIterationsInput(String(maxLlmIterations));
   }, [maxLlmIterations]);
+
+  useEffect(() => {
+    setGoalLoopIterationsInput(String(settingsForm.goal_loop_iterations ?? 10000));
+  }, [settingsForm.goal_loop_iterations]);
 
   return (
     <div className="form-card entity-form narrow-form model-agent-settings-card">
@@ -189,6 +194,40 @@ export const AgentSection = memo(function AgentSection({
             }}
             onBlur={() => {
               if (!maxLlmIterationsInput.trim()) setMaxLlmIterationsInput(String(maxLlmIterations));
+            }}
+            required
+          />
+        </div>
+      </div>
+      <div className="setting-row settings-goal-loop">
+        <div className="setting-info">
+          <label htmlFor="settings-goal-loop-iterations">
+            {t('settings.goalLoopIterations')}
+            <span className="required-marker" aria-hidden="true">*</span>
+          </label>
+          <p className="setting-desc">{t('settings.goalLoopIterationsHint')}</p>
+        </div>
+        <div className="timeout-input">
+          <input
+            id="settings-goal-loop-iterations"
+            type="number"
+            min={1}
+            max={1000000}
+            step={1}
+            value={goalLoopIterationsInput}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setGoalLoopIterationsInput(nextValue);
+              if (nextValue.trim()) {
+                onPatch({
+                  goal_loop_iterations: Math.min(1_000_000, Math.max(1, Math.floor(Number(nextValue)) || 1)),
+                });
+              }
+            }}
+            onBlur={() => {
+              if (!goalLoopIterationsInput.trim()) {
+                setGoalLoopIterationsInput(String(settingsForm.goal_loop_iterations ?? 10000));
+              }
             }}
             required
           />

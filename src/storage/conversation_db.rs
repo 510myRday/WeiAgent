@@ -23,6 +23,7 @@ const CONVERSATIONS_SCHEMA_VERSION: i64 = 3;
 const RESPONSES_ITEMS_SCHEMA_VERSION: i64 = 4;
 const CONVERSATION_METADATA_SCHEMA_VERSION: i64 = 27;
 const LEGACY_SHORTCUT_METADATA_SCHEMA_VERSION: i64 = 28;
+const CONVERSATION_GOAL_MODE_SCHEMA_VERSION: i64 = 36;
 const CONVERSATION_TITLE_CHAR_LIMIT: usize = 80;
 
 pub(super) const INTERRUPTED_TOOL_REASON: &str = "Tool execution was interrupted before a result was received. Do not assume it completed; retry the tool if needed.";
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     title TEXT NOT NULL,
     message_count INTEGER NOT NULL DEFAULT 0 CHECK (message_count >= 0),
     is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
+    goal_mode INTEGER NOT NULL DEFAULT 0 CHECK (goal_mode IN (0, 1)),
     context_checkpoint_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -180,6 +182,37 @@ pub(super) fn migrate_conversations(conn: &mut Connection) -> AppResult<()> {
         ],
     )?;
     tx.commit()?;
+
+    let goal_mode_applied = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+        [CONVERSATION_GOAL_MODE_SCHEMA_VERSION],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !goal_mode_applied {
+        let tx = conn.transaction()?;
+        let has_conversations = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if has_conversations && !column_exists(&tx, "conversations", "goal_mode")? {
+            tx.execute(
+                "ALTER TABLE conversations
+                 ADD COLUMN goal_mode INTEGER NOT NULL DEFAULT 0 CHECK (goal_mode IN (0, 1))",
+                [],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO app_schema_migrations (version, name, applied_at)
+             VALUES (?1, ?2, ?3)",
+            params![
+                CONVERSATION_GOAL_MODE_SCHEMA_VERSION,
+                "conversation_goal_mode_sqlite_v36",
+                now_rfc3339()
+            ],
+        )?;
+        tx.commit()?;
+    }
     migrate_legacy_shortcut_metadata(conn)?;
     Ok(())
 }
@@ -321,12 +354,13 @@ struct ConversationRow {
     title: String,
     message_count: i64,
     is_pinned: i64,
+    goal_mode: i64,
     context_checkpoint_json: Option<String>,
     created_at: String,
     updated_at: String,
 }
 
-const CONVERSATION_COLUMNS: &str = "id, agent_id, title, message_count, is_pinned,
+const CONVERSATION_COLUMNS: &str = "id, agent_id, title, message_count, is_pinned, goal_mode,
     context_checkpoint_json, created_at, updated_at";
 
 fn map_conversation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRow> {
@@ -336,9 +370,10 @@ fn map_conversation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversatio
         title: row.get(2)?,
         message_count: row.get(3)?,
         is_pinned: row.get(4)?,
-        context_checkpoint_json: row.get(5)?,
-        created_at: row.get(6)?,
-        updated_at: row.get(7)?,
+        goal_mode: row.get(5)?,
+        context_checkpoint_json: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
@@ -354,6 +389,7 @@ fn row_to_conversation(row: ConversationRow) -> AppResult<Conversation> {
         title: row.title,
         message_count: usize::try_from(row.message_count).unwrap_or(0),
         is_pinned: row.is_pinned != 0,
+        goal_mode: row.goal_mode != 0,
         context_checkpoint,
         created_at: parse_datetime(&row.created_at, "created_at")?,
         updated_at: parse_datetime(&row.updated_at, "updated_at")?,
@@ -669,6 +705,7 @@ pub(super) fn update_conversation_conn(
     id: Uuid,
     is_pinned: bool,
     title: Option<String>,
+    goal_mode: Option<bool>,
 ) -> AppResult<Conversation> {
     let tx = conn.transaction()?;
     let mut conversation = load_conversation(&tx, id)?;
@@ -680,12 +717,37 @@ pub(super) fn update_conversation_conn(
             conversation.title = title.to_string();
         }
     }
+    if let Some(goal_mode) = goal_mode {
+        conversation.goal_mode = goal_mode;
+    }
     tx.execute(
-        "UPDATE conversations SET is_pinned = ?2, title = ?3, updated_at = ?4 WHERE id = ?1",
+        "UPDATE conversations SET is_pinned = ?2, title = ?3, goal_mode = ?4, updated_at = ?5 WHERE id = ?1",
         params![
             id.to_string(),
             i64::from(conversation.is_pinned),
             conversation.title,
+            i64::from(conversation.goal_mode),
+            conversation.updated_at.to_rfc3339()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(conversation)
+}
+
+pub(super) fn set_conversation_goal_mode_conn(
+    conn: &mut Connection,
+    id: Uuid,
+    goal_mode: bool,
+) -> AppResult<Conversation> {
+    let tx = conn.transaction()?;
+    let mut conversation = load_conversation(&tx, id)?;
+    conversation.goal_mode = goal_mode;
+    conversation.updated_at = Utc::now();
+    tx.execute(
+        "UPDATE conversations SET goal_mode = ?2, updated_at = ?3 WHERE id = ?1",
+        params![
+            id.to_string(),
+            i64::from(conversation.goal_mode),
             conversation.updated_at.to_rfc3339()
         ],
     )?;
@@ -1229,6 +1291,7 @@ mod tests {
                 title: "Page test".into(),
                 message_count: 0,
                 is_pinned: false,
+                goal_mode: false,
                 context_checkpoint: None,
                 created_at: now,
                 updated_at: now,
@@ -1300,6 +1363,62 @@ mod tests {
         assert!(is_generated_conversation_title("New Conversation"));
         assert!(is_generated_conversation_title("新会话"));
         assert!(!is_generated_conversation_title("用户输入的标题"));
+    }
+
+    #[test]
+    fn goal_mode_migration_does_not_reuse_the_group_chat_version() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_schema_migrations (
+                version INTEGER PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+             );
+             INSERT INTO app_schema_migrations (version, name, applied_at) VALUES
+                (3, 'conversations_sqlite_v3', '2026-01-01T00:00:00Z'),
+                (28, 'legacy_shortcut_metadata_v28', '2026-01-01T00:00:00Z'),
+                (29, 'group_chat_v1', '2026-01-01T00:00:00Z');
+             CREATE TABLE conversations (
+                id TEXT PRIMARY KEY NOT NULL,
+                agent_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                context_checkpoint_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+             );
+             CREATE TABLE conversation_messages (
+                id TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                openai_response_items_json TEXT NOT NULL DEFAULT '[]',
+                shortcut_actions_json TEXT NOT NULL DEFAULT '[]',
+                system_event_json TEXT
+             );",
+        )
+        .unwrap();
+
+        migrate_conversations(&mut conn).unwrap();
+
+        let goal_mode_column: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('conversations')
+                    WHERE name = 'goal_mode'
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(goal_mode_column);
+        let marker: String = conn
+            .query_row(
+                "SELECT name FROM app_schema_migrations WHERE version = 36",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(marker, "conversation_goal_mode_sqlite_v36");
     }
 
     #[test]

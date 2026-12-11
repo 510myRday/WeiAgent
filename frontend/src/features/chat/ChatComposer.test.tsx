@@ -298,6 +298,51 @@ test('adds shortcut instructions and metadata when sending', () => {
   );
 });
 
+test('toggles goal mode from the command menu and sends the goal flag', () => {
+  const onSend = vi.fn();
+  function GoalComposer() {
+    const [goalMode, setGoalMode] = useState(false);
+    return (
+      <ChatComposer
+        {...getComposerDefaults()}
+        goalMode={goalMode}
+        goalLoopIterations={10000}
+        onGoalModeChange={setGoalMode}
+        onSend={onSend}
+      />
+    );
+  }
+
+  render(
+    <I18nProvider>
+      <FeedbackProvider>
+        <GoalComposer />
+      </FeedbackProvider>
+    </I18nProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: '快捷命令与工具' }));
+  const goalCommand = screen.getByRole('menuitemcheckbox', { name: /目标模式/ });
+  expect(goalCommand).toHaveTextContent('目标模式（/goal）');
+  expect(goalCommand).not.toHaveTextContent('10000');
+  fireEvent.click(goalCommand);
+
+  expect(screen.getByText('目标模式 · 最多 10000 次')).toBeInTheDocument();
+  const input = screen.getByRole('textbox', { name: '消息' });
+  fireEvent.change(input, { target: { value: '把项目做完' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+
+  expect(onSend).toHaveBeenCalledWith(
+    '把项目做完',
+    [],
+    'chat',
+    [],
+    undefined,
+    undefined,
+    true,
+  );
+});
+
 test('offers plan mode below a divider and marks plan turns when sending', () => {
   const onPlanModeChange = vi.fn();
   const onSend = vi.fn();

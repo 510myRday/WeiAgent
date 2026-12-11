@@ -94,6 +94,7 @@ export type PendingChatMessage = {
   shortcutActions: ChatShortcutAction[];
   planMode: boolean;
   mentionAgentIds?: string[];
+  goalMode?: boolean;
 };
 
 export type PendingMessageMoveDirection = 'up' | 'down';
@@ -211,6 +212,7 @@ export function useConversations({
     shortcutActions?: ChatShortcutAction[],
     planMode?: boolean,
     mentionAgentIds?: string[],
+    goalMode?: boolean,
   ) => Promise<void>)>();
 
   const updateUnreadConversationIds = useCallback(
@@ -1047,7 +1049,7 @@ export function useConversations({
         const remaining = pendingMessagesRef.current.slice(1);
         pendingMessagesRef.current = remaining;
         setPendingMessages(remaining);
-        void sendRef.current?.(next.content, next.agentId, next.isStreamMode, next.attachments, next.thinkingLevel, next.generationMode, undefined, next.shortcutActions, next.planMode, next.mentionAgentIds);
+        void sendRef.current?.(next.content, next.agentId, next.isStreamMode, next.attachments, next.thinkingLevel, next.generationMode, undefined, next.shortcutActions, next.planMode, next.mentionAgentIds, next.goalMode);
       }
     }
   }, [followRun]);
@@ -1077,6 +1079,7 @@ export function useConversations({
       shortcutActions: ChatShortcutAction[] = [],
       planMode = false,
       mentionAgentIds?: string[],
+      goalMode?: boolean,
     ) => {
       const requestId = ++sendRequestIdRef.current;
       const controller = new AbortController();
@@ -1147,7 +1150,10 @@ export function useConversations({
               ? imageOnlyConversationTitle
               : newConversationTitle),
           });
-          setConversations((current) => [created, ...current]);
+          setConversations((current) => [
+            goalMode !== undefined ? { ...created, goal_mode: goalMode } : created,
+            ...current,
+          ]);
           suppressNextLoadConversationIdRef.current = created.id;
           setActiveConversationId(created.id);
           writePersistedConversationId(agentId, created.id);
@@ -1188,6 +1194,7 @@ export function useConversations({
           planMode,
           controller.signal,
           mentionAgentIds,
+          goalMode,
         );
         if (isFirstUserMessage && content.trim()) {
           const titleInput = attachments.length > 0
@@ -1244,7 +1251,8 @@ export function useConversations({
                 undefined,
                 next.shortcutActions,
                 next.planMode,
-      next.mentionAgentIds,
+                next.mentionAgentIds,
+                next.goalMode,
               );
             });
           }
@@ -1324,6 +1332,7 @@ export function useConversations({
     shortcutActions: ChatShortcutAction[] = [],
     planMode = false,
     mentionAgentIds?: string[],
+    goalMode?: boolean,
   ) => {
     const message: PendingChatMessage = {
       id: genClientId(),
@@ -1336,6 +1345,7 @@ export function useConversations({
       shortcutActions,
       planMode,
       mentionAgentIds,
+      goalMode,
     };
     setPendingMessages((current) => {
       const next = [...current, message];
@@ -1479,6 +1489,24 @@ export function useConversations({
     [],
   );
 
+  const setConversationGoalMode = useCallback(
+    async (conversationId: string, goalMode: boolean) => {
+      const current = conversationsRef.current.find((conversation) => conversation.id === conversationId);
+      if (!current) return null;
+      const updated = await updateConversation(conversationId, {
+        is_pinned: current.is_pinned,
+        title: current.title,
+        goal_mode: goalMode,
+      });
+      setConversations((list) => list.map((conversation) => (
+        conversation.id === updated.id ? updated : conversation
+      )));
+      return updated;
+    },
+    [],
+  );
+
+
   return {
     conversations,
     conversationsScopeId,
@@ -1521,5 +1549,6 @@ export function useConversations({
     createNewConversation,
     removeConversation,
     setConversationPinned,
+    setConversationGoalMode,
   };
 }

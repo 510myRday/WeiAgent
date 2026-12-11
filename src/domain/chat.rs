@@ -230,6 +230,9 @@ pub struct SendMessageRequest {
     /// Keep the model in a clarification-and-plan workflow without executing changes.
     #[serde(default)]
     pub plan_mode: bool,
+    /// Persist and apply goal mode for this conversation. Omitted leaves it unchanged.
+    #[serde(default)]
+    pub goal_mode: Option<bool>,
 }
 
 fn default_stream_response() -> bool {

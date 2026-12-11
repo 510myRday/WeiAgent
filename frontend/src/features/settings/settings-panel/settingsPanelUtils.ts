@@ -259,6 +259,13 @@ export function isValidRuntimeSettings(settings: AppSettings): boolean {
   ) {
     return false;
   }
+  if (
+    !Number.isInteger(settings.goal_loop_iterations)
+    || settings.goal_loop_iterations < 1
+    || settings.goal_loop_iterations > 1_000_000
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -270,6 +277,7 @@ export function serializeRuntimeSettings(settings: AppSettings): string {
     request_timeout_seconds: settings.request_timeout_seconds,
     request_retry_attempts: settings.request_retry_attempts,
     context_compress_threshold_percent: settings.context_compress_threshold_percent,
+    goal_loop_iterations: settings.goal_loop_iterations,
     llm_log_enabled: settings.llm_log_enabled,
     conversation_title_provider_id: settings.conversation_title_provider_id,
     conversation_title_model_id: settings.conversation_title_model_id,

@@ -188,6 +188,7 @@ async fn execute_heartbeat(state: &AppState, heartbeat: ConversationHeartbeat) -
         restart_from_message_id: None,
         shortcut_actions: Vec::new(),
         plan_mode: false,
+        goal_mode: None,
     };
     let result = start_message_run(state.clone(), heartbeat.conversation_id, request).await;
     match result {
@@ -371,6 +372,7 @@ async fn execute_cron_task(
         restart_from_message_id: None,
         shortcut_actions: Vec::new(),
         plan_mode: false,
+        goal_mode: None,
     };
     let run = match start_message_run(state.clone(), conversation.id, request).await {
         Ok(run) => run,

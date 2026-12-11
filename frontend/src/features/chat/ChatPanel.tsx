@@ -173,6 +173,7 @@ export function ChatPanel({
   const [activeGroupId, setActiveGroupId] = useState(readPersistedActiveGroupId);
   const [groupEditorOpen, setGroupEditorOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ChatGroup | undefined>();
+  const [pendingGoalMode, setPendingGoalMode] = useState(false);
   const [groupTasks, setGroupTasks] = useState<GroupDispatch[]>([]);
   const [inspectedTask, setInspectedTask] = useState<GroupDispatch | null>(null);
   const [pendingChildConversationId, setPendingChildConversationId] = useState('');
@@ -250,6 +251,7 @@ export function ChatPanel({
     createNewConversation,
     removeConversation,
     setConversationPinned,
+    setConversationGoalMode,
   } = useConversations({
     activeAgentId: activeScopeId,
     newConversationTitle: t('conversation.newTitle'),
@@ -513,6 +515,7 @@ export function ChatPanel({
   const activeConversation = activeAgent
     ? conversations.find((conversation) => conversation.id === activeConversationId)
     : undefined;
+  const goalMode = activeConversation?.goal_mode ?? (activeConversationId ? false : pendingGoalMode);
   const conversationBelongsToActiveScope = Boolean(activeConversationId)
     && conversationsScopeId === activeScopeId
     && conversations.some((conversation) => conversation.id === activeConversationId);
@@ -523,6 +526,20 @@ export function ChatPanel({
       recovery: t('error.retryConnection'),
     });
   }, [t]);
+
+  useEffect(() => {
+    setPendingGoalMode(false);
+  }, [activeScopeId]);
+
+  const handleGoalModeChange = useCallback((enabled: boolean) => {
+    if (!activeConversationId) {
+      setPendingGoalMode(enabled);
+      return;
+    }
+    void setConversationGoalMode(activeConversationId, enabled).catch((error: unknown) => {
+      toast.error(conversationActionError(error));
+    });
+  }, [activeConversationId, conversationActionError, setConversationGoalMode, toast]);
 
   const refreshTaskPlan = useCallback(async (silent = false) => {
     const requestId = ++taskPlanRequestRef.current;
@@ -1283,6 +1300,7 @@ export function ChatPanel({
     shortcutActions: ChatShortcutAction[],
     requestedPlanMode = false,
     mentionAgentIds?: string[],
+    requestedGoalMode = false,
   ) => {
     if (
       !activeAgent
@@ -1294,9 +1312,9 @@ export function ChatPanel({
     const thinking = supportsThinking ? thinkingLevel : 'off';
     const mode = effectiveGenerationMode;
     if (isSending) {
-      enqueueMessage(content, activeScopeId, isStreamMode, attachments, thinking, mode, shortcutActions, requestedPlanMode, mentionAgentIds);
+      enqueueMessage(content, activeScopeId, isStreamMode, attachments, thinking, mode, shortcutActions, requestedPlanMode, mentionAgentIds, requestedGoalMode || goalMode);
     } else {
-      void send(content, activeScopeId, isStreamMode, attachments, thinking, mode, undefined, shortcutActions, requestedPlanMode, mentionAgentIds);
+      void send(content, activeScopeId, isStreamMode, attachments, thinking, mode, undefined, shortcutActions, requestedPlanMode, mentionAgentIds, requestedGoalMode || goalMode);
     }
     onAgentActivity(activeScopeId);
   }, [
@@ -1308,6 +1326,7 @@ export function ChatPanel({
     isSavingModel,
     isSending,
     enqueueMessage,
+    goalMode,
     onAgentActivity,
     send,
     supportsImageGeneration,
@@ -1781,6 +1800,9 @@ export function ChatPanel({
             shortcutItems={shortcutItems}
             planMode={planMode}
             onPlanModeChange={handlePlanModeChange}
+            goalMode={goalMode}
+            goalLoopIterations={settings.goal_loop_iterations ?? 10000}
+            onGoalModeChange={handleGoalModeChange}
             terminalPermissionMode={agentTools?.effective.terminal.permission_mode}
             terminalPermissionIsInherited={agentTools?.overrides.terminal.permission_mode === undefined}
             isSavingTerminalPermission={isSavingTerminalPermission}

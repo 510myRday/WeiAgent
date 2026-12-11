@@ -32,6 +32,9 @@ pub struct PreparedChat {
     pub skill_snapshot: Vec<SkillManifest>,
     pub thinking_level: Option<ThinkingLevel>,
     pub plan_mode: bool,
+    pub goal_mode: bool,
+    /// Configured goal-mode tool loop budget for this turn.
+    pub goal_loop_iterations: u32,
 }
 
 /// Agent tools config loaded from the persisted defaults and agent overrides.
@@ -135,6 +138,16 @@ async fn prepare_chat_inner(
     }
 
     let conversation = state.store.get_conversation(conversation_id).await?;
+    let goal_mode = conversation.goal_mode && !plan_mode;
+    let goal_loop_iterations = state
+        .store
+        .read_settings()
+        .await?
+        .goal_loop_iterations
+        .clamp(
+            1,
+            crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS,
+        );
     let agent = state.store.get_agent(conversation.agent_id).await?;
     let provider = state
         .store
@@ -212,6 +225,11 @@ async fn prepare_chat_inner(
         system_prompt.push_str(
             "\n\n## Plan Mode\n\nUse the plan_mode_interaction function for this independent interactive planning workflow. This is separate from task_planning; never create, update, or rely on a task_planning plan. You MUST ask at least two focused clarification questions before producing a plan. Ask them in one function call containing a questions array; each question must include an id, question text, selection_mode (single or multiple), and 2 to 5 ordered options with id, title, and short description, plus allow_custom=true. Use single for mutually exclusive choices and multiple when the user may choose several options. You may call tools to inspect context, but do not make changes. When requirements are clear, call the same function with status=ready and a complete plan (title, summary, steps, assumptions). Never emit XML or JSON protocol text in your assistant message. Wait for the user's explicit approval through the UI before execution. Execution begins only after the UI sends a new normal-mode message.",
         );
+    }
+    if goal_mode {
+        system_prompt.push_str(&format!(
+            "\n\n## Goal Mode\n\nGoal mode is active for this conversation. Keep working autonomously toward the user's objective until it is complete or you are truly blocked. Do not stop early, do not ask for confirmation merely to pause, and prefer concrete tool use over describing future work. This turn allows up to {goal_loop_iterations} tool-capable iterations. If that budget is reached, summarize completed work, remaining work, and the exact next step."
+        ));
     }
     let group_context = state.store.group_run_context(conversation_id).await?;
     if let Some(context) = &group_context {
@@ -354,6 +372,8 @@ async fn prepare_chat_inner(
         skill_snapshot: skill_settings.effective,
         thinking_level,
         plan_mode,
+        goal_mode,
+        goal_loop_iterations,
     })
 }
 

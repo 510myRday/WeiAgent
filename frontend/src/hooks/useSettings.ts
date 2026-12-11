@@ -13,6 +13,7 @@ const defaultSettings: AppSettings = {
   request_timeout_seconds: 60,
   request_retry_attempts: 5,
   context_compress_threshold_percent: 85,
+  goal_loop_iterations: 10000,
   llm_log_enabled: false,
   conversation_title_provider_id: null,
   conversation_title_model_id: null,
@@ -20,6 +21,7 @@ const defaultSettings: AppSettings = {
 
 function normalizeSettings(settings: AppSettings): AppSettings {
   const threshold = Number(settings.context_compress_threshold_percent);
+  const goalLoops = Number(settings.goal_loop_iterations);
   return {
     ...defaultSettings,
     ...settings,
@@ -28,6 +30,11 @@ function normalizeSettings(settings: AppSettings): AppSettings {
       && threshold <= 99
       ? threshold
       : 85,
+    goal_loop_iterations: Number.isInteger(goalLoops)
+      && goalLoops >= 1
+      && goalLoops <= 1_000_000
+      ? goalLoops
+      : 10000,
   };
 }
 

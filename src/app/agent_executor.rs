@@ -289,7 +289,14 @@ pub async fn run_agent(
         }));
     }
     let frozen_tools = freeze_run_tools(&state, &prepared).await;
-    let max_llm_iterations = prepared.tools_config.max_llm_iterations();
+    let max_llm_iterations = if prepared.goal_mode {
+        prepared.goal_loop_iterations.clamp(
+            1,
+            crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS,
+        ) as usize
+    } else {
+        prepared.tools_config.max_llm_iterations()
+    };
     let mut compaction = init_compaction_state(
         &state,
         &prepared,

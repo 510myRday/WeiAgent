@@ -287,6 +287,8 @@ pub fn validate_settings(settings: &AppSettings) -> AppResult<()> {
         settings.context_compress_threshold_percent,
     )
     .map_err(AppError::BadRequest)?;
+    crate::domain::settings::normalize_goal_loop_iterations(settings.goal_loop_iterations)
+        .map_err(AppError::BadRequest)?;
     Ok(())
 }
 
@@ -388,6 +390,19 @@ mod tests {
         assert!(validate_settings(&settings).is_err());
         settings.context_compress_threshold_percent = 100;
         assert!(validate_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn settings_reject_invalid_goal_loop_budget() {
+        let mut settings = AppSettings {
+            goal_loop_iterations: 0,
+            ..AppSettings::default()
+        };
+        assert!(validate_settings(&settings).is_err());
+        settings.goal_loop_iterations = crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS + 1;
+        assert!(validate_settings(&settings).is_err());
+        settings.goal_loop_iterations = 10_000;
+        assert!(validate_settings(&settings).is_ok());
     }
 
     #[tokio::test]
