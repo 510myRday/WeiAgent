@@ -79,6 +79,10 @@ impl ToolRegistry {
         registry.register(WebSearchTool);
         registry.register(WebSearchSourcesTool);
         registry.register(TaskPlanningTool);
+        registry.register(crate::tools::tasks::TaskCreateTool);
+        registry.register(crate::tools::tasks::TaskListTool);
+        registry.register(crate::tools::tasks::TaskGetTool);
+        registry.register(crate::tools::tasks::TaskUpdateTool);
         registry.register(GenerateImageTool);
         registry.register(T3CodeDelegateTool);
         registry.register(T3CodeConfigTool);
@@ -716,7 +720,7 @@ mod tests {
         assert!(names.contains(&"terminal_session"));
         assert!(names.contains(&"multi_file_operation"));
         assert!(names.contains(&"task_planning"));
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 12);
         assert!(names.contains(&"read_images"));
 
         config.terminal.enabled = false;
@@ -730,7 +734,11 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "task_create",
+                "task_get",
+                "task_list",
                 "task_planning",
+                "task_update",
                 "web_extract",
                 "web_search",
                 "web_search_sources"
@@ -933,7 +941,11 @@ mod tests {
                 "execute_terminal",
                 "multi_file_operation",
                 "read_images",
+                "task_create",
+                "task_get",
+                "task_list",
                 "task_planning",
+                "task_update",
                 "terminal_session",
                 "web_extract",
                 "web_search",

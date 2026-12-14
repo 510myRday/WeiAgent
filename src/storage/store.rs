@@ -85,6 +85,7 @@ impl Store {
         store.ensure_builtin_agents().await?;
         store.migrate_image_only_agents_to_chat().await?;
         store.recover_interrupted_executions().await?;
+        store.recover_interrupted_task_runs().await?;
         Ok(store)
     }
 

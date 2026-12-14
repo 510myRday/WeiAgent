@@ -1,0 +1,959 @@
+use chrono::{DateTime, Datelike, Duration, Local, Utc};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
+use uuid::Uuid;
+
+use super::store::Store;
+use crate::{
+    domain::{
+        AssistantTask, AssistantTaskRun, AssistantTaskSettings, AssistantTaskSource,
+        AssistantTaskStatus, AssistantTaskSummary, AssistantTaskView, NewAssistantTask,
+        UpdateTaskRequest, UpdateTaskSettingsRequest, task_public_id_candidate,
+    },
+    error::{AppError, AppResult},
+};
+
+pub(super) const TASKS_SCHEMA_VERSION: i64 = 40;
+
+const TASK_COLUMNS: &str = "id, public_id, title, notes, status, source, source_conversation_id, source_channel_id, due_at, remind_at, reminder_queued_at, executor_agent_id, default_instruction, completed_at, created_at, updated_at";
+
+const RUN_COLUMNS: &str = "id, task_id, agent_id, conversation_id, status, instruction, output_preview, notify_channel_id, started_at, finished_at, error";
+
+pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
+    let applied = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+        [TASKS_SCHEMA_VERSION],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS assistant_tasks (
+            id TEXT PRIMARY KEY NOT NULL,
+            public_id TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'doing', 'done')),
+            source TEXT NOT NULL DEFAULT 'web' CHECK (source IN ('web', 'wechat', 'agent', 'api')),
+            source_conversation_id TEXT,
+            source_channel_id TEXT,
+            due_at TEXT,
+            remind_at TEXT,
+            reminder_queued_at TEXT,
+            executor_agent_id TEXT,
+            default_instruction TEXT NOT NULL DEFAULT '',
+            completed_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(source_conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
+            FOREIGN KEY(source_channel_id) REFERENCES channels(id) ON DELETE SET NULL,
+            FOREIGN KEY(executor_agent_id) REFERENCES agents(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assistant_tasks_status_due
+            ON assistant_tasks(status, due_at, created_at);
+        CREATE INDEX IF NOT EXISTS idx_assistant_tasks_reminders
+            ON assistant_tasks(status, remind_at, reminder_queued_at);
+        CREATE INDEX IF NOT EXISTS idx_assistant_tasks_completed
+            ON assistant_tasks(completed_at DESC);
+
+        CREATE TABLE IF NOT EXISTS assistant_task_runs (
+            id TEXT PRIMARY KEY NOT NULL,
+            task_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            instruction TEXT NOT NULL DEFAULT '',
+            output_preview TEXT,
+            notify_channel_id TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            error TEXT,
+            FOREIGN KEY(task_id) REFERENCES assistant_tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE CASCADE,
+            FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+            FOREIGN KEY(notify_channel_id) REFERENCES channels(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assistant_task_runs_task
+            ON assistant_task_runs(task_id, started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS assistant_task_settings (
+            id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+            daily_digest_enabled INTEGER NOT NULL DEFAULT 1 CHECK (daily_digest_enabled IN (0, 1)),
+            daily_digest_time TEXT NOT NULL DEFAULT '21:30',
+            reminders_enabled INTEGER NOT NULL DEFAULT 1 CHECK (reminders_enabled IN (0, 1)),
+            default_executor_agent_id TEXT,
+            last_digest_date TEXT,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(default_executor_agent_id) REFERENCES agents(id) ON DELETE SET NULL
+        );
+        INSERT OR IGNORE INTO assistant_task_settings (
+            id, daily_digest_enabled, daily_digest_time, reminders_enabled,
+            default_executor_agent_id, last_digest_date, updated_at
+        ) VALUES (1, 1, '21:30', 1, NULL, NULL, '1970-01-01T00:00:00+00:00');",
+    )?;
+    tx.execute(
+        "INSERT INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+        params![
+            TASKS_SCHEMA_VERSION,
+            "assistant_tasks_v1",
+            Utc::now().to_rfc3339()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn parse_datetime(value: &str, field: &str) -> rusqlite::Result<DateTime<Utc>> {
+    crate::storage::sql_util::parse_datetime(value, field)
+        .map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn parse_optional_datetime(
+    value: Option<String>,
+    field: &str,
+) -> rusqlite::Result<Option<DateTime<Utc>>> {
+    value
+        .as_deref()
+        .map(|value| parse_datetime(value, field))
+        .transpose()
+}
+
+fn parse_optional_uuid(value: Option<String>) -> rusqlite::Result<Option<Uuid>> {
+    value
+        .as_deref()
+        .map(|value| Uuid::parse_str(value).map_err(|_| rusqlite::Error::InvalidQuery))
+        .transpose()
+}
+
+fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantTask> {
+    let id: String = row.get("id")?;
+    let status: String = row.get("status")?;
+    let source: String = row.get("source")?;
+    Ok(AssistantTask {
+        id: Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        public_id: row.get("public_id")?,
+        title: row.get("title")?,
+        notes: row.get("notes")?,
+        status: AssistantTaskStatus::parse(&status).ok_or(rusqlite::Error::InvalidQuery)?,
+        source: AssistantTaskSource::parse(&source).ok_or(rusqlite::Error::InvalidQuery)?,
+        source_conversation_id: parse_optional_uuid(row.get("source_conversation_id")?)?,
+        source_channel_id: parse_optional_uuid(row.get("source_channel_id")?)?,
+        due_at: parse_optional_datetime(row.get("due_at")?, "due_at")?,
+        remind_at: parse_optional_datetime(row.get("remind_at")?, "remind_at")?,
+        reminder_queued_at: parse_optional_datetime(
+            row.get("reminder_queued_at")?,
+            "reminder_queued_at",
+        )?,
+        executor_agent_id: parse_optional_uuid(row.get("executor_agent_id")?)?,
+        default_instruction: row.get("default_instruction")?,
+        completed_at: parse_optional_datetime(row.get("completed_at")?, "completed_at")?,
+        created_at: parse_datetime(&row.get::<_, String>("created_at")?, "created_at")?,
+        updated_at: parse_datetime(&row.get::<_, String>("updated_at")?, "updated_at")?,
+    })
+}
+
+fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantTaskRun> {
+    let id: String = row.get("id")?;
+    let task_id: String = row.get("task_id")?;
+    let agent_id: String = row.get("agent_id")?;
+    let conversation_id: String = row.get("conversation_id")?;
+    Ok(AssistantTaskRun {
+        id: Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        task_id: Uuid::parse_str(&task_id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        agent_id: Uuid::parse_str(&agent_id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        conversation_id: Uuid::parse_str(&conversation_id)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        status: row.get("status")?,
+        instruction: row.get("instruction")?,
+        output_preview: row.get("output_preview")?,
+        notify_channel_id: parse_optional_uuid(row.get("notify_channel_id")?)?,
+        started_at: parse_datetime(&row.get::<_, String>("started_at")?, "started_at")?,
+        finished_at: parse_optional_datetime(row.get("finished_at")?, "finished_at")?,
+        error: row.get("error")?,
+    })
+}
+
+fn settings_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantTaskSettings> {
+    Ok(AssistantTaskSettings {
+        daily_digest_enabled: row.get::<_, i64>("daily_digest_enabled")? != 0,
+        daily_digest_time: row.get("daily_digest_time")?,
+        reminders_enabled: row.get::<_, i64>("reminders_enabled")? != 0,
+        default_executor_agent_id: parse_optional_uuid(row.get("default_executor_agent_id")?)?,
+        last_digest_date: row.get("last_digest_date")?,
+    })
+}
+
+fn get_task_conn(conn: &Connection, task_id: Uuid) -> AppResult<AssistantTask> {
+    conn.query_row(
+        &format!("SELECT {TASK_COLUMNS} FROM assistant_tasks WHERE id = ?1"),
+        [task_id.to_string()],
+        task_from_row,
+    )
+    .optional()?
+    .ok_or(AppError::NotFound)
+}
+
+fn find_task_conn(conn: &Connection, reference: &str) -> AppResult<AssistantTask> {
+    let reference = reference
+        .trim()
+        .trim_start_matches('#')
+        .trim_start_matches('＃')
+        .to_ascii_lowercase();
+    if let Ok(id) = Uuid::parse_str(&reference) {
+        return get_task_conn(conn, id);
+    }
+    conn.query_row(
+        &format!("SELECT {TASK_COLUMNS} FROM assistant_tasks WHERE public_id = ?1"),
+        [reference],
+        task_from_row,
+    )
+    .optional()?
+    .ok_or(AppError::NotFound)
+}
+
+fn validate_title(value: &str) -> AppResult<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(AppError::BadRequest("task title cannot be empty".to_string()));
+    }
+    if value.chars().count() > crate::domain::tasks::MAX_TASK_TITLE_CHARS {
+        return Err(AppError::BadRequest("task title is too long".to_string()));
+    }
+    Ok(value.to_string())
+}
+
+fn validate_notes(value: &str) -> AppResult<String> {
+    if value.chars().count() > crate::domain::tasks::MAX_TASK_NOTES_CHARS {
+        return Err(AppError::BadRequest("task notes are too long".to_string()));
+    }
+    Ok(value.to_string())
+}
+
+fn validate_instruction(value: &str) -> AppResult<String> {
+    if value.chars().count() > crate::domain::tasks::MAX_TASK_INSTRUCTION_CHARS {
+        return Err(AppError::BadRequest(
+            "task instruction is too long".to_string(),
+        ));
+    }
+    Ok(value.trim().to_string())
+}
+
+/// Local calendar-day bounds represented in UTC.
+pub(crate) fn local_day_bounds(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+    let offset_seconds = Local::now().offset().local_minus_utc() as i64;
+    let local_now = now + Duration::seconds(offset_seconds);
+    let date = local_now.date_naive();
+    let start_naive = date
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight is a valid time");
+    let start = DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc)
+        - Duration::seconds(offset_seconds);
+    (start, start + Duration::days(1))
+}
+
+pub(crate) fn local_date_key(now: DateTime<Utc>) -> String {
+    let offset_seconds = Local::now().offset().local_minus_utc() as i64;
+    let local = now + Duration::seconds(offset_seconds);
+    format!(
+        "{:04}-{:02}-{:02}",
+        local.year(),
+        local.month(),
+        local.day()
+    )
+}
+
+/// Task executions are tied to in-process agent runs. After a process restart
+/// no such run can still be alive, so their records must be finalized and the
+/// owning tasks made runnable again.
+pub(crate) fn recover_interrupted_task_runs_conn(conn: &mut Connection) -> AppResult<()> {
+    let now = Utc::now().to_rfc3339();
+    let tx = conn.transaction()?;
+    let interrupted_tasks = {
+        let mut statement = tx.prepare(
+            "SELECT DISTINCT task_id FROM assistant_task_runs
+             WHERE status = 'running' AND finished_at IS NULL",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.execute(
+        "UPDATE assistant_task_runs
+         SET status = 'failed', finished_at = ?1,
+             error = COALESCE(error, 'interrupted by previous process shutdown')
+         WHERE status = 'running' AND finished_at IS NULL",
+        [&now],
+    )?;
+    for task_id in interrupted_tasks {
+        tx.execute(
+            "UPDATE assistant_tasks
+             SET status = 'open', completed_at = NULL, updated_at = ?2
+             WHERE id = ?1 AND status = 'doing'",
+            params![task_id, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+impl Store {
+    pub async fn create_task(&self, task: NewAssistantTask) -> AppResult<AssistantTask> {
+        let title = validate_title(&task.title)?;
+        let notes = validate_notes(&task.notes)?;
+        let default_instruction = validate_instruction(&task.default_instruction)?;
+        if let Some(agent_id) = task.executor_agent_id {
+            self.get_agent(agent_id).await?;
+        }
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let source = task.source.as_str().to_string();
+        let source_conversation_id = task.source_conversation_id.map(|value| value.to_string());
+        let source_channel_id = task.source_channel_id.map(|value| value.to_string());
+        let executor_agent_id = task.executor_agent_id.map(|value| value.to_string());
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let mut nonce = 0u32;
+                let public_id = loop {
+                    let candidate = task_public_id_candidate(id, nonce);
+                    let occupied = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM assistant_tasks WHERE public_id = ?1)",
+                        [&candidate],
+                        |row| row.get::<_, bool>(0),
+                    )?;
+                    if !occupied {
+                        break candidate;
+                    }
+                    // The UUID is fixed; vary the nonce only on the exceptionally
+                    // rare collision so the stored public id stays predictable.
+                    nonce += 1;
+                };
+                tx.execute(
+                    "INSERT INTO assistant_tasks (
+                        id, public_id, title, notes, status, source,
+                        source_conversation_id, source_channel_id, due_at, remind_at,
+                        reminder_queued_at, executor_agent_id, default_instruction,
+                        completed_at, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, NULL, ?12, ?12)",
+                    params![
+                        id.to_string(),
+                        public_id,
+                        title,
+                        notes,
+                        source,
+                        source_conversation_id,
+                        source_channel_id,
+                        task.due_at.map(|value| value.to_rfc3339()),
+                        task.remind_at.map(|value| value.to_rfc3339()),
+                        executor_agent_id,
+                        default_instruction,
+                        now.to_rfc3339(),
+                    ],
+                )?;
+                let result = get_task_conn(&tx, id)?;
+                tx.commit()?;
+                Ok(result)
+            })
+            .await
+    }
+
+    pub async fn list_tasks(
+        &self,
+        view: AssistantTaskView,
+        search: Option<String>,
+        limit: usize,
+        offset: usize,
+    ) -> AppResult<Vec<AssistantTask>> {
+        let (start, end) = local_day_bounds(Utc::now());
+        self.database
+            .call(move |conn| {
+                let mut clauses: Vec<String> = Vec::new();
+                let mut values: Vec<Value> = Vec::new();
+                match view {
+                    AssistantTaskView::Today => {
+                        clauses.push(
+                            "(status != 'done' AND ((due_at IS NOT NULL AND due_at < ?)
+                              OR (created_at >= ? AND created_at < ?)
+                              OR status = 'doing'))"
+                                .to_string(),
+                        );
+                        values.push(Value::Text(end.to_rfc3339()));
+                        values.push(Value::Text(start.to_rfc3339()));
+                        values.push(Value::Text(end.to_rfc3339()));
+                    }
+                    AssistantTaskView::Inbox => clauses.push("status != 'done'".to_string()),
+                    AssistantTaskView::Done => clauses.push("status = 'done'".to_string()),
+                    AssistantTaskView::All => {}
+                }
+                if let Some(search) = search.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
+                    let pattern = format!("%{}%", escape_like(&search));
+                    clauses.push("(title LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\')".to_string());
+                    values.push(Value::Text(pattern.clone()));
+                    values.push(Value::Text(pattern));
+                }
+                let where_sql = if clauses.is_empty() {
+                    String::new()
+                } else {
+                    format!(" WHERE {}", clauses.join(" AND "))
+                };
+                let order = match view {
+                    AssistantTaskView::Done => "completed_at DESC, created_at DESC",
+                    _ => "CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, created_at DESC",
+                };
+                values.push(Value::Integer(limit.clamp(1, 500) as i64));
+                values.push(Value::Integer(offset as i64));
+                let sql = format!(
+                    "SELECT {TASK_COLUMNS} FROM assistant_tasks{where_sql} ORDER BY {order} LIMIT ? OFFSET ?"
+                );
+                let mut statement = conn.prepare(&sql)?;
+                let rows = statement.query_map(params_from_iter(values.iter()), task_from_row)?;
+                let mut tasks = Vec::new();
+                for row in rows {
+                    tasks.push(row?);
+                }
+                Ok(tasks)
+            })
+            .await
+    }
+
+    pub async fn find_task(&self, reference: &str) -> AppResult<AssistantTask> {
+        let reference = reference.to_string();
+        self.database
+            .read(move |conn| find_task_conn(conn, &reference))
+            .await
+    }
+
+    pub async fn recover_interrupted_task_runs(&self) -> AppResult<()> {
+        self.database
+            .call(recover_interrupted_task_runs_conn)
+            .await
+    }
+
+    pub async fn update_task(
+        &self,
+        task_id: Uuid,
+        request: UpdateTaskRequest,
+    ) -> AppResult<AssistantTask> {
+        let title = request.title.as_deref().map(validate_title).transpose()?;
+        let notes = request.notes.as_deref().map(validate_notes).transpose()?;
+        let default_instruction = request
+            .default_instruction
+            .as_deref()
+            .map(validate_instruction)
+            .transpose()?;
+        if let Some(Some(agent_id)) = request.executor_agent_id {
+            self.get_agent(agent_id).await?;
+        }
+        self.database
+            .call(move |conn| {
+                let existing = get_task_conn(conn, task_id)?;
+                let status = request.status.unwrap_or(existing.status);
+                let completed_at = match (status, existing.completed_at) {
+                    (AssistantTaskStatus::Done, value) => Some(value.unwrap_or_else(Utc::now)),
+                    (_, _) if existing.status == AssistantTaskStatus::Done => None,
+                    (_, value) => value,
+                };
+                let due_at = match request.due_at {
+                    Some(value) => value,
+                    None => existing.due_at,
+                };
+                let remind_at = match request.remind_at {
+                    Some(value) => value,
+                    None => existing.remind_at,
+                };
+                let executor_agent_id = match request.executor_agent_id {
+                    Some(value) => value,
+                    None => existing.executor_agent_id,
+                };
+                // Changing the reminder time must re-arm delivery.
+                let reminder_queued_at = if request.remind_at.is_some() {
+                    None
+                } else {
+                    existing.reminder_queued_at
+                };
+                conn.execute(
+                    "UPDATE assistant_tasks SET
+                        title = ?2, notes = ?3, status = ?4, due_at = ?5, remind_at = ?6,
+                        executor_agent_id = ?7, default_instruction = ?8, completed_at = ?9,
+                        reminder_queued_at = ?10, updated_at = ?11
+                     WHERE id = ?1",
+                    params![
+                        task_id.to_string(),
+                        title.unwrap_or(existing.title),
+                        notes.unwrap_or(existing.notes),
+                        status.as_str(),
+                        due_at.map(|value| value.to_rfc3339()),
+                        remind_at.map(|value| value.to_rfc3339()),
+                        executor_agent_id.map(|value| value.to_string()),
+                        default_instruction.unwrap_or(existing.default_instruction),
+                        completed_at.map(|value| value.to_rfc3339()),
+                        reminder_queued_at.map(|value| value.to_rfc3339()),
+                        Utc::now().to_rfc3339(),
+                    ],
+                )?;
+                get_task_conn(conn, task_id)
+            })
+            .await
+    }
+
+    /// Restore only a task that is still marked as executing. A failed
+    /// background run must never reopen a task the user already confirmed done.
+    pub async fn reopen_task_after_failed_run(&self, task_id: Uuid) -> AppResult<()> {
+        self.database
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE assistant_tasks
+                     SET status = 'open', completed_at = NULL, updated_at = ?2
+                     WHERE id = ?1 AND status = 'doing'",
+                    params![task_id.to_string(), Utc::now().to_rfc3339()],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn set_task_status(
+        &self,
+        task_id: Uuid,
+        status: AssistantTaskStatus,
+    ) -> AppResult<AssistantTask> {
+        self.update_task(
+            task_id,
+            UpdateTaskRequest {
+                title: None,
+                notes: None,
+                status: Some(status),
+                due_at: None,
+                remind_at: None,
+                executor_agent_id: None,
+                default_instruction: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn delete_task(&self, task_id: Uuid) -> AppResult<()> {
+        self.database
+            .call(move |conn| {
+                let changed = conn.execute(
+                    "DELETE FROM assistant_tasks WHERE id = ?1",
+                    [task_id.to_string()],
+                )?;
+                if changed == 0 {
+                    return Err(AppError::NotFound);
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn task_summary(&self) -> AppResult<AssistantTaskSummary> {
+        let now = Utc::now();
+        let (start, end) = local_day_bounds(now);
+        self.database
+            .call(move |conn| {
+                let open: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM assistant_tasks WHERE status = 'open'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let doing: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM assistant_tasks WHERE status = 'doing'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let overdue: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM assistant_tasks WHERE status != 'done' AND due_at IS NOT NULL AND due_at < ?1",
+                    [now.to_rfc3339()],
+                    |row| row.get(0),
+                )?;
+                let due_today: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM assistant_tasks WHERE status != 'done' AND due_at >= ?1 AND due_at < ?2",
+                    params![start.to_rfc3339(), end.to_rfc3339()],
+                    |row| row.get(0),
+                )?;
+                let added_today: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM assistant_tasks WHERE created_at >= ?1 AND created_at < ?2",
+                    params![start.to_rfc3339(), end.to_rfc3339()],
+                    |row| row.get(0),
+                )?;
+                let completed_today: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM assistant_tasks WHERE status = 'done' AND completed_at >= ?1 AND completed_at < ?2",
+                    params![start.to_rfc3339(), end.to_rfc3339()],
+                    |row| row.get(0),
+                )?;
+                let next_due_at: Option<String> = conn.query_row(
+                    "SELECT MIN(due_at) FROM assistant_tasks WHERE status != 'done' AND due_at >= ?1",
+                    [now.to_rfc3339()],
+                    |row| row.get(0),
+                )?;
+                Ok(AssistantTaskSummary {
+                    open: open.max(0) as usize,
+                    doing: doing.max(0) as usize,
+                    overdue: overdue.max(0) as usize,
+                    due_today: due_today.max(0) as usize,
+                    added_today: added_today.max(0) as usize,
+                    completed_today: completed_today.max(0) as usize,
+                    next_due_at: next_due_at
+                        .as_deref()
+                        .map(|value| crate::storage::sql_util::parse_datetime(value, "next_due_at"))
+                        .transpose()?,
+                })
+            })
+            .await
+    }
+
+    pub async fn list_task_runs(&self, task_id: Uuid) -> AppResult<Vec<AssistantTaskRun>> {
+        self.database
+            .call(move |conn| {
+                let mut statement = conn.prepare(&format!(
+                    "SELECT {RUN_COLUMNS} FROM assistant_task_runs WHERE task_id = ?1 ORDER BY started_at DESC LIMIT 100"
+                ))?;
+                let rows = statement.query_map([task_id.to_string()], run_from_row)?;
+                let mut runs = Vec::new();
+                for row in rows {
+                    runs.push(row?);
+                }
+                Ok(runs)
+            })
+            .await
+    }
+
+    pub async fn insert_task_run(&self, run: AssistantTaskRun) -> AppResult<AssistantTaskRun> {
+        let stored = run.clone();
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let already_running = tx.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM assistant_task_runs
+                        WHERE task_id = ?1 AND status = 'running' AND finished_at IS NULL
+                     )",
+                    [stored.task_id.to_string()],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if already_running {
+                    return Err(AppError::Conflict("task is already running".to_string()));
+                }
+                tx.execute(
+                    "INSERT INTO assistant_task_runs (
+                        id, task_id, agent_id, conversation_id, status, instruction,
+                        output_preview, notify_channel_id, started_at, finished_at, error
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        stored.id.to_string(),
+                        stored.task_id.to_string(),
+                        stored.agent_id.to_string(),
+                        stored.conversation_id.to_string(),
+                        stored.status,
+                        stored.instruction,
+                        stored.output_preview,
+                        stored.notify_channel_id.map(|value| value.to_string()),
+                        stored.started_at.to_rfc3339(),
+                        stored.finished_at.map(|value| value.to_rfc3339()),
+                        stored.error,
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(run)
+    }
+
+    pub async fn finish_task_run(
+        &self,
+        run_id: Uuid,
+        status: &str,
+        error: Option<String>,
+        output_preview: Option<String>,
+    ) -> AppResult<()> {
+        let status = status.to_string();
+        self.database
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE assistant_task_runs SET status = ?2, error = ?3, output_preview = ?4, finished_at = ?5 WHERE id = ?1",
+                    params![
+                        run_id.to_string(),
+                        status,
+                        error,
+                        output_preview,
+                        Utc::now().to_rfc3339(),
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn task_settings(&self) -> AppResult<AssistantTaskSettings> {
+        self.database
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT daily_digest_enabled, daily_digest_time, reminders_enabled, default_executor_agent_id, last_digest_date
+                     FROM assistant_task_settings WHERE id = 1",
+                    [],
+                    settings_from_row,
+                )
+                .optional()?
+                .ok_or_else(|| AppError::Database("task settings row is missing".to_string()))
+            })
+            .await
+    }
+
+    pub async fn update_task_settings(
+        &self,
+        request: UpdateTaskSettingsRequest,
+    ) -> AppResult<AssistantTaskSettings> {
+        if let Some(Some(agent_id)) = request.default_executor_agent_id {
+            self.get_agent(agent_id).await?;
+        }
+        self.database
+            .call(move |conn| {
+                let existing: AssistantTaskSettings = conn.query_row(
+                    "SELECT daily_digest_enabled, daily_digest_time, reminders_enabled, default_executor_agent_id, last_digest_date
+                     FROM assistant_task_settings WHERE id = 1",
+                    [],
+                    settings_from_row,
+                )?;
+                let daily_digest_enabled = request
+                    .daily_digest_enabled
+                    .unwrap_or(existing.daily_digest_enabled);
+                let daily_digest_time = request
+                    .daily_digest_time
+                    .unwrap_or(existing.daily_digest_time);
+                let reminders_enabled = request
+                    .reminders_enabled
+                    .unwrap_or(existing.reminders_enabled);
+                let default_executor_agent_id = match request.default_executor_agent_id {
+                    Some(value) => value,
+                    None => existing.default_executor_agent_id,
+                };
+                conn.execute(
+                    "UPDATE assistant_task_settings SET
+                        daily_digest_enabled = ?2, daily_digest_time = ?3,
+                        reminders_enabled = ?4, default_executor_agent_id = ?5,
+                        updated_at = ?6
+                     WHERE id = 1",
+                    params![
+                        i64::from(daily_digest_enabled),
+                        daily_digest_time,
+                        i64::from(reminders_enabled),
+                        default_executor_agent_id.map(|value| value.to_string()),
+                        Utc::now().to_rfc3339(),
+                    ],
+                )?;
+                conn.query_row(
+                    "SELECT daily_digest_enabled, daily_digest_time, reminders_enabled, default_executor_agent_id, last_digest_date
+                     FROM assistant_task_settings WHERE id = 1",
+                    [],
+                    settings_from_row,
+                )
+                .map_err(AppError::from)
+            })
+            .await
+    }
+
+    pub async fn mark_daily_digest(&self, date_key: &str) -> AppResult<()> {
+        let date_key = date_key.to_string();
+        self.database
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE assistant_task_settings SET last_digest_date = ?1, updated_at = ?2 WHERE id = 1",
+                    params![date_key, Utc::now().to_rfc3339()],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn claim_due_task_reminders(
+        &self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> AppResult<Vec<AssistantTask>> {
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let mut statement = tx.prepare(&format!(
+                    "SELECT {TASK_COLUMNS} FROM assistant_tasks
+                     WHERE status != 'done' AND remind_at IS NOT NULL
+                       AND remind_at <= ?1 AND reminder_queued_at IS NULL
+                     ORDER BY remind_at ASC LIMIT ?2"
+                ))?;
+                let rows = statement.query_map(
+                    params![now.to_rfc3339(), limit.clamp(1, 500) as i64],
+                    task_from_row,
+                )?;
+                let mut tasks = Vec::new();
+                for row in rows {
+                    tasks.push(row?);
+                }
+                drop(statement);
+                for task in &tasks {
+                    tx.execute(
+                        "UPDATE assistant_tasks SET reminder_queued_at = ?2, updated_at = ?2
+                         WHERE id = ?1 AND reminder_queued_at IS NULL",
+                        params![task.id.to_string(), now.to_rfc3339()],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(tasks)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::domain::{
+        AssistantTaskRun, AssistantTaskSource, CreateConversationRequest, NewAssistantTask,
+    };
+
+    async fn fixture() -> (tempfile::TempDir, Store, AssistantTask, Uuid, Uuid) {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::new(root.path()).await.unwrap();
+        let agent = store.list_agents().await.unwrap().into_iter().next().unwrap();
+        let conversation = store
+            .create_conversation(agent.id, CreateConversationRequest { title: None })
+            .await
+            .unwrap();
+        let task = store
+            .create_task(NewAssistantTask {
+                title: "Review the weekly plan".to_string(),
+                notes: "Include the 50% milestone".to_string(),
+                due_at: None,
+                remind_at: None,
+                source: AssistantTaskSource::Web,
+                source_conversation_id: None,
+                source_channel_id: None,
+                executor_agent_id: None,
+                default_instruction: String::new(),
+            })
+            .await
+            .unwrap();
+        (root, store, task, agent.id, conversation.id)
+    }
+
+    fn running_run(task_id: Uuid, agent_id: Uuid, conversation_id: Uuid) -> AssistantTaskRun {
+        AssistantTaskRun {
+            id: Uuid::new_v4(),
+            task_id,
+            agent_id,
+            conversation_id,
+            status: "running".to_string(),
+            instruction: "do it".to_string(),
+            output_preview: None,
+            notify_channel_id: None,
+            started_at: Utc::now(),
+            finished_at: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn escape_like_handles_wildcards() {
+        assert_eq!(escape_like("50%_done\\"), "50\\%\\_done\\\\");
+    }
+
+    #[test]
+    fn local_day_bounds_are_ordered() {
+        let now = Utc::now();
+        let (start, end) = local_day_bounds(now);
+        assert!(start < end);
+        assert_eq!(end - start, Duration::days(1));
+        assert!(start <= now && now < end);
+    }
+
+    #[tokio::test]
+    async fn task_crud_and_search_round_trip() {
+        let (_root, store, task, _, _) = fixture().await;
+        let by_public_id = store.find_task(&format!("#{}", task.public_id)).await.unwrap();
+        assert_eq!(by_public_id.id, task.id);
+
+        let found = store
+            .list_tasks(AssistantTaskView::Inbox, Some("50%".to_string()), 20, 0)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, task.id);
+
+        let cleared_reminder = store
+            .update_task(
+                task.id,
+                UpdateTaskRequest {
+                    title: None,
+                    notes: None,
+                    status: None,
+                    due_at: None,
+                    remind_at: Some(None),
+                    executor_agent_id: None,
+                    default_instruction: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(cleared_reminder.remind_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_task_cannot_have_two_active_runs() {
+        let (_root, store, task, agent_id, conversation_id) = fixture().await;
+        store
+            .insert_task_run(running_run(task.id, agent_id, conversation_id))
+            .await
+            .unwrap();
+        let error = store
+            .insert_task_run(running_run(task.id, agent_id, conversation_id))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Conflict(_)));
+    }
+
+    #[tokio::test]
+    async fn startup_recovery_returns_interrupted_runs_to_the_inbox() {
+        let (root, store, task, agent_id, conversation_id) = fixture().await;
+        store
+            .set_task_status(task.id, AssistantTaskStatus::Doing)
+            .await
+            .unwrap();
+        store
+            .insert_task_run(running_run(task.id, agent_id, conversation_id))
+            .await
+            .unwrap();
+        drop(store);
+
+        let reopened = Store::new(root.path()).await.unwrap();
+        let task = reopened.find_task(&task.public_id).await.unwrap();
+        assert_eq!(task.status, AssistantTaskStatus::Open);
+        let runs = reopened.list_task_runs(task.id).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "failed");
+        assert!(runs[0]
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("interrupted"));
+    }
+
+    #[tokio::test]
+    async fn failed_run_cleanup_never_reopens_a_completed_task() {
+        let (_root, store, task, _, _) = fixture().await;
+        store
+            .set_task_status(task.id, AssistantTaskStatus::Done)
+            .await
+            .unwrap();
+        store.reopen_task_after_failed_run(task.id).await.unwrap();
+        let task = store.find_task(&task.public_id).await.unwrap();
+        assert_eq!(task.status, AssistantTaskStatus::Done);
+    }
+}

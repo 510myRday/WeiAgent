@@ -20,5 +20,6 @@
 @import './features/llm-logs.css';
 @import './features/monitor.css';
 @import './features/scheduling.css';
+@import './features/tasks.css';
 @import './components/interactions.css';
 @import './responsive.css';

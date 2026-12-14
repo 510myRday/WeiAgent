@@ -494,11 +494,11 @@ fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> 
             web_search_timeout_ms, web_search_key_selection, web_extract_remote_enabled,
             web_extract_max_remote_attempts,
             evidence_storage_enabled, evidence_retention_days, evidence_max_total_mb,
-            task_planning_enabled, task_planning_progress_interval,
+            task_planning_enabled, task_planning_progress_interval, task_memory_enabled,
             image_generation_enabled, image_generation_provider_id, image_generation_model_id,
             created_at, updated_at
          ) VALUES (
-            'default', 'default', 1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?20
+            'default', 'default', 1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21
          )
          ON CONFLICT(scope_type, scope_id) DO UPDATE SET
             config_version = 1,
@@ -518,6 +518,7 @@ fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> 
              evidence_max_total_mb = excluded.evidence_max_total_mb,
              task_planning_enabled = excluded.task_planning_enabled,
              task_planning_progress_interval = excluded.task_planning_progress_interval,
+             task_memory_enabled = excluded.task_memory_enabled,
              image_generation_enabled = excluded.image_generation_enabled,
              image_generation_provider_id = excluded.image_generation_provider_id,
              image_generation_model_id = excluded.image_generation_model_id,
@@ -548,6 +549,7 @@ fn write_default_settings_conn(conn: &Connection, config: &AgentToolsConfig) -> 
                 1,
                 MAX_TASK_PLAN_PROGRESS_INTERVAL,
             )),
+            bool_to_i64(config.task_memory.enabled),
             bool_to_i64(config.image_generation.enabled),
             config.image_generation.provider_id.map(|id| id.to_string()),
             config.image_generation.model_id,
@@ -672,12 +674,12 @@ fn write_agent_overrides_conn(
             terminal_allowed_cwd_roots_json, web_search_enabled, web_search_max_results,
             web_search_timeout_ms, web_search_key_selection, evidence_storage_enabled,
             evidence_retention_days, evidence_max_total_mb,
-            task_planning_enabled, task_planning_progress_interval,
+            task_planning_enabled, task_planning_progress_interval, task_memory_enabled,
             image_generation_enabled, image_generation_provider_id, image_generation_model_id,
             created_at, updated_at
          ) VALUES (
              'agent', ?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-             NULL, NULL, NULL, NULL, NULL, ?9, ?10, ?11, ?12, ?13, ?14, ?14
+             NULL, NULL, NULL, NULL, NULL, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15
          )
          ON CONFLICT(scope_type, scope_id) DO UPDATE SET
             config_version = 1,
@@ -695,6 +697,7 @@ fn write_agent_overrides_conn(
              evidence_max_total_mb = NULL,
              task_planning_enabled = excluded.task_planning_enabled,
              task_planning_progress_interval = excluded.task_planning_progress_interval,
+             task_memory_enabled = excluded.task_memory_enabled,
              image_generation_enabled = excluded.image_generation_enabled,
              image_generation_provider_id = excluded.image_generation_provider_id,
              image_generation_model_id = excluded.image_generation_model_id,
@@ -721,6 +724,7 @@ fn write_agent_overrides_conn(
                 .task_planning
                 .progress_interval
                 .map(|value| i64::from(value.clamp(1, MAX_TASK_PLAN_PROGRESS_INTERVAL))),
+            overrides.task_memory.enabled.map(bool_to_i64),
             overrides.image_generation.enabled.map(bool_to_i64),
             overrides
                 .image_generation
@@ -805,6 +809,7 @@ struct DefaultSettingsRow {
     evidence_max_total_mb: i64,
     task_planning_enabled: i64,
     task_planning_progress_interval: i64,
+    task_memory_enabled: i64,
     image_generation_enabled: i64,
     image_generation_provider_id: Option<String>,
     image_generation_model_id: Option<String>,
@@ -820,8 +825,8 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
                     web_extract_max_remote_attempts,
                     evidence_storage_enabled, evidence_retention_days, evidence_max_total_mb,
                     task_planning_enabled, task_planning_progress_interval,
-                    image_generation_enabled, image_generation_provider_id,
-                    image_generation_model_id
+                    task_memory_enabled, image_generation_enabled,
+                    image_generation_provider_id, image_generation_model_id
              FROM tool_settings
              WHERE scope_type = 'default' AND scope_id = 'default'",
             [],
@@ -843,9 +848,10 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
                     evidence_max_total_mb: row.get(13)?,
                     task_planning_enabled: row.get(14)?,
                     task_planning_progress_interval: row.get(15)?,
-                    image_generation_enabled: row.get(16)?,
-                    image_generation_provider_id: row.get(17)?,
-                    image_generation_model_id: row.get(18)?,
+                    task_memory_enabled: row.get(16)?,
+                    image_generation_enabled: row.get(17)?,
+                    image_generation_provider_id: row.get(18)?,
+                    image_generation_model_id: row.get(19)?,
                 })
             },
         )
@@ -895,6 +901,9 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
                 "task_planning_progress_interval",
             )?,
         },
+        task_memory: crate::domain::TaskMemoryToolConfig {
+            enabled: i64_to_bool(row.task_memory_enabled, "task_memory_enabled")?,
+        },
         image_generation: crate::domain::ImageGenerationToolConfig {
             enabled: i64_to_bool(row.image_generation_enabled, "image_generation_enabled")?,
             provider_id: row
@@ -921,6 +930,7 @@ struct AgentSettingsRow {
     web_search_max_results: Option<i64>,
     task_planning_enabled: Option<i64>,
     task_planning_progress_interval: Option<i64>,
+    task_memory_enabled: Option<i64>,
     image_generation_enabled: Option<i64>,
     image_generation_provider_id: Option<String>,
     image_generation_model_id: Option<String>,
@@ -937,8 +947,8 @@ fn read_agent_overrides_conn(
                     terminal_default_timeout_ms, terminal_allowed_cwd_roots_json,
                     web_search_enabled, web_search_max_results,
                     task_planning_enabled, task_planning_progress_interval,
-                    image_generation_enabled, image_generation_provider_id,
-                    image_generation_model_id
+                    task_memory_enabled, image_generation_enabled,
+                    image_generation_provider_id, image_generation_model_id
              FROM tool_settings
              WHERE scope_type = 'agent' AND scope_id = ?1",
             [&agent_id],
@@ -953,9 +963,10 @@ fn read_agent_overrides_conn(
                     web_search_max_results: row.get(6)?,
                     task_planning_enabled: row.get(7)?,
                     task_planning_progress_interval: row.get(8)?,
-                    image_generation_enabled: row.get(9)?,
-                    image_generation_provider_id: row.get(10)?,
-                    image_generation_model_id: row.get(11)?,
+                    task_memory_enabled: row.get(9)?,
+                    image_generation_enabled: row.get(10)?,
+                    image_generation_provider_id: row.get(11)?,
+                    image_generation_model_id: row.get(12)?,
                 })
             },
         )
@@ -1010,6 +1021,12 @@ fn read_agent_overrides_conn(
             progress_interval: row
                 .task_planning_progress_interval
                 .map(|value| i64_to_u32(value, "task_planning_progress_interval"))
+                .transpose()?,
+        },
+        task_memory: crate::domain::TaskMemoryToolOverrides {
+            enabled: row
+                .task_memory_enabled
+                .map(|value| i64_to_bool(value, "task_memory_enabled"))
                 .transpose()?,
         },
         image_generation: crate::domain::ImageGenerationToolOverrides {
@@ -1263,6 +1280,7 @@ fn agent_overrides_are_empty(overrides: &AgentToolsOverrides) -> bool {
         && overrides.web_search.source_overrides.is_empty()
         && overrides.task_planning.enabled.is_none()
         && overrides.task_planning.progress_interval.is_none()
+        && overrides.task_memory.enabled.is_none()
         && overrides.image_generation.enabled.is_none()
         && overrides.image_generation.provider_id.is_none()
         && overrides.image_generation.model_id.is_none()

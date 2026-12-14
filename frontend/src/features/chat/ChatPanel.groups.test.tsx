@@ -135,7 +135,7 @@ test('groups everyday work before capability management', () => {
   localStorage.setItem('weiagent-locale', 'en');
   const navigate = vi.fn();
   const { container } = render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
-  expect([...container.querySelectorAll('nav button')].slice(0, 3).map((button) => button.getAttribute('aria-label'))).toEqual(['Chat', 'Group chats', 'Scheduled tasks']);
+  expect([...container.querySelectorAll('nav button')].slice(0, 3).map((button) => button.getAttribute('aria-label'))).toEqual(['Chat', 'Group chats', 'Tasks']);
   const group = screen.getByRole('button', { name: 'Group chats' });
   expect(group).toHaveAttribute('aria-current', 'page');
   expect(screen.getByRole('button', { name: 'Chat' })).not.toHaveAttribute('aria-current');

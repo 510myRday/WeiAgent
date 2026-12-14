@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { MobileView, NavKey, SettingsSection } from '../types';
 
 export type WorkspaceRoute = { nav: NavKey; section: SettingsSection; view: MobileView; agentId: string };
-const navKeys = new Set(['chat', 'groups', 'agents', 'tools', 'skills', 'monitor', 'scheduling', 'settings']);
+const navKeys = new Set(['chat', 'groups', 'agents', 'tools', 'skills', 'monitor', 'tasks', 'scheduling', 'settings']);
 const sections = new Set(['runtime', 'agent', 'providers', 'proxies', 'channels']);
 
 export function readWorkspaceRoute(): Partial<WorkspaceRoute> {

@@ -22,7 +22,7 @@ import type {
   ChatShortcutAction,
   ChatChannel,
 } from '../../types';
-import { listGroups, listConversations, listChannels, deleteGroup, readActiveConversationRun, readGroupTasks, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage } from '../../api';
+import { listGroups, listConversations, listChannels, deleteGroup, readActiveConversationRun, readGroupTasks, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage, createTask as createTaskRequest, readTask as readTaskRequest, updateTask as updateTaskRequest, runTask as runTaskRequest } from '../../api';
 import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } from './GroupChat';
 import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, AGENT_TOOLS_CONFIG_CHANGED_EVENT, approveToolCall, compressConversationContext, readAgentMcpConfig, readAgentSkillsConfig, readAgentToolsConfig, readTaskPlans, updateAgentToolsConfig } from '../../api';
 import type { McpServer, SkillSettings, TaskPlan, AgentToolsSettings } from '../../toolTypes';
@@ -80,6 +80,7 @@ interface ChatPanelProps {
   onUnreadCountChange: (count: number) => void;
   onGroupUnreadCountChange?: (count: number) => void;
   onOpenConversation?: (agentId: string, conversationId: string) => void;
+  onOpenTasks?: (view?: 'today' | 'inbox' | 'done' | 'all') => void;
 }
 
 type ModelOption = {
@@ -150,6 +151,7 @@ export function ChatPanel({
   onUnreadCountChange,
   onGroupUnreadCountChange,
   onOpenConversation,
+  onOpenTasks,
 }: ChatPanelProps) {
   const { t, locale } = useI18n();
   const { confirm, toast } = useFeedback();
@@ -1139,6 +1141,61 @@ export function ChatPanel({
     }
   }, [conversationActionError, setConversationPinned, t, toast]);
 
+  const handleTaskSlashCommand = useCallback((content: string): boolean => {
+    const trimmed = content.trim();
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
+    const split = trimmed.split(/\s+/);
+    const command = (split[0] ?? '').toLowerCase();
+    const args = split.slice(1).join(' ').trim();
+    const taskId = args.replace(/^[#＃]+/, '').trim();
+    if (command === '/tasks' || command === '/任务列表' || command === '/任务清单') {
+      const requested = args.toLowerCase();
+      const view = requested === 'today' || requested === '今日' || requested === '今天'
+        ? 'today'
+        : requested === 'done' || requested === '已完成'
+          ? 'done'
+          : requested === 'all' || requested === '全部'
+            ? 'all'
+            : 'inbox';
+      onOpenTasks?.(view);
+      return true;
+    }
+    if (command === '/task' || command === '/任务') {
+      if (!args) {
+        toast.error(t('tasks.commandUsage'));
+        return true;
+      }
+      void createTaskRequest({ title: args })
+        .then((task) => toast.success(t('tasks.commandCreated', { id: task.public_id })))
+        .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.createFailed')));
+      return true;
+    }
+    if (command === '/done' || command === '/完成' || command === '/reopen' || command === '/重开') {
+      if (!taskId) {
+        toast.error(t('tasks.commandIdRequired'));
+        return true;
+      }
+      const status = command === '/done' || command === '/完成' ? 'done' : 'open';
+      void readTaskRequest(taskId)
+        .then((task) => updateTaskRequest(task.id, { status }))
+        .then(() => toast.success(t(status === 'done' ? 'tasks.commandDone' : 'tasks.commandReopened')))
+        .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.saveFailed')));
+      return true;
+    }
+    if (command === '/run' || command === '/执行') {
+      if (!taskId) {
+        toast.error(t('tasks.commandIdRequired'));
+        return true;
+      }
+      void readTaskRequest(taskId)
+        .then((task) => runTaskRequest(task.id, activeAgent ? { agent_id: activeAgent.id } : {}))
+        .then(() => toast.success(t('tasks.runStarted')))
+        .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.runFailed')));
+      return true;
+    }
+    return false;
+  }, [activeAgent, onOpenTasks, t, toast]);
+
   const handleSendMessage = useCallback((
     content: string,
     attachments: ImageAttachment[],
@@ -1147,6 +1204,7 @@ export function ChatPanel({
     mentionAgentIds?: string[],
     requestedGoalMode = false,
   ) => {
+    if (handleTaskSlashCommand(content)) return;
     if (
       !activeAgent
       || isModelSavePending
@@ -1167,6 +1225,7 @@ export function ChatPanel({
     isSending,
     enqueueMessage,
     goalMode,
+    handleTaskSlashCommand,
     onAgentActivity,
     send,
     supportsThinking,

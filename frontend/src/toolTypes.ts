@@ -284,6 +284,9 @@ export type AgentToolsConfig = {
     enabled: boolean;
     progress_interval: number;
   };
+  task_memory?: {
+    enabled: boolean;
+  };
   image_generation: ImageGenerationToolConfig;
   coding_agent: CodingAgentToolConfig;
 };
@@ -312,6 +315,9 @@ export type AgentToolsOverrides = {
   task_planning: {
     enabled?: boolean;
     progress_interval?: number;
+  };
+  task_memory?: {
+    enabled?: boolean;
   };
   image_generation: {
     enabled?: boolean;

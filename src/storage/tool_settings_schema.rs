@@ -7,6 +7,7 @@ use crate::error::AppResult;
 const TOOL_SETTINGS_SCHEMA_VERSION: i64 = 14;
 const IMAGE_GENERATION_SCHEMA_VERSION: i64 = 37;
 const CODING_AGENT_SCHEMA_VERSION: i64 = 39;
+const TASK_MEMORY_SCHEMA_VERSION: i64 = 41;
 
 const TOOL_SETTINGS_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tool_settings (
@@ -45,6 +46,8 @@ CREATE TABLE IF NOT EXISTS tool_settings (
         CHECK (task_planning_enabled IS NULL OR task_planning_enabled IN (0, 1)),
     task_planning_progress_interval INTEGER
         CHECK (task_planning_progress_interval IS NULL OR task_planning_progress_interval BETWEEN 1 AND 999),
+    task_memory_enabled INTEGER
+        CHECK (task_memory_enabled IS NULL OR task_memory_enabled IN (0, 1)),
     image_generation_enabled INTEGER
         CHECK (image_generation_enabled IS NULL OR image_generation_enabled IN (0, 1)),
     image_generation_provider_id TEXT
@@ -80,6 +83,7 @@ CREATE TABLE IF NOT EXISTS tool_settings (
             AND evidence_max_total_mb IS NOT NULL
             AND task_planning_enabled IS NOT NULL
             AND task_planning_progress_interval IS NOT NULL
+            AND task_memory_enabled IS NOT NULL
             AND image_generation_enabled IS NOT NULL
         )
         OR
@@ -350,6 +354,7 @@ pub(super) fn ensure_tool_settings_schema(conn: &Connection) -> AppResult<()> {
     }
     migrate_image_generation_settings(conn)?;
     migrate_coding_agent_settings(conn)?;
+    migrate_task_memory_settings(conn)?;
     if !applied {
         conn.execute(
             "UPDATE tool_settings
@@ -451,6 +456,43 @@ fn migrate_image_generation_settings(conn: &Connection) -> AppResult<()> {
         params![
             IMAGE_GENERATION_SCHEMA_VERSION,
             "tool_settings_image_generation_v37",
+            now_rfc3339(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn migrate_task_memory_settings(conn: &Connection) -> AppResult<()> {
+    let applied = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+        [TASK_MEMORY_SCHEMA_VERSION],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+    if !column_exists(conn, "tool_settings", "task_memory_enabled")? {
+        conn.execute(
+            "ALTER TABLE tool_settings ADD COLUMN task_memory_enabled INTEGER
+             CHECK (task_memory_enabled IS NULL OR task_memory_enabled IN (0, 1))",
+            [],
+        )?;
+    }
+    conn.execute(
+        "UPDATE tool_settings
+         SET task_memory_enabled = CASE
+             WHEN scope_type = 'default' THEN 1
+             ELSE NULL
+         END
+         WHERE task_memory_enabled IS NULL",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO app_schema_migrations (version, name, applied_at)
+         VALUES (?1, ?2, ?3)",
+        params![
+            TASK_MEMORY_SCHEMA_VERSION,
+            "tool_settings_task_memory_v41",
             now_rfc3339(),
         ],
     )?;

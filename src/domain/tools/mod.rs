@@ -110,6 +110,8 @@ pub struct AgentToolsConfig {
     #[serde(default)]
     pub task_planning: TaskPlanningToolConfig,
     #[serde(default)]
+    pub task_memory: TaskMemoryToolConfig,
+    #[serde(default)]
     pub image_generation: ImageGenerationToolConfig,
     #[serde(default)]
     pub coding_agent: crate::domain::CodingAgentToolConfig,
@@ -123,6 +125,7 @@ impl Default for AgentToolsConfig {
             web_search: WebSearchToolConfig::default(),
             evidence_storage: EvidenceStorageConfig::default(),
             task_planning: TaskPlanningToolConfig::default(),
+            task_memory: TaskMemoryToolConfig::default(),
             image_generation: ImageGenerationToolConfig::default(),
             coding_agent: crate::domain::CodingAgentToolConfig::default(),
         }
@@ -155,6 +158,19 @@ impl Default for TaskPlanningToolConfig {
             enabled: true,
             progress_interval: DEFAULT_TASK_PLAN_PROGRESS_INTERVAL,
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskMemoryToolConfig {
+    #[serde(default = "crate::domain::serde_defaults::default_true")]
+    pub enabled: bool,
+}
+
+impl Default for TaskMemoryToolConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 
@@ -262,6 +278,8 @@ pub struct AgentToolsOverrides {
     #[serde(default)]
     pub task_planning: TaskPlanningToolOverrides,
     #[serde(default)]
+    pub task_memory: TaskMemoryToolOverrides,
+    #[serde(default)]
     pub image_generation: ImageGenerationToolOverrides,
     #[serde(default)]
     pub coding_agent: crate::domain::CodingAgentToolOverrides,
@@ -330,6 +348,13 @@ pub struct TaskPlanningToolOverrides {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct TaskMemoryToolOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ImageGenerationToolOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -358,6 +383,7 @@ impl Default for AgentToolsOverrides {
             terminal: TerminalToolOverrides::default(),
             web_search: WebSearchToolOverrides::default(),
             task_planning: TaskPlanningToolOverrides::default(),
+            task_memory: TaskMemoryToolOverrides::default(),
             image_generation: ImageGenerationToolOverrides::default(),
             coding_agent: crate::domain::CodingAgentToolOverrides::default(),
         }
@@ -423,6 +449,12 @@ impl AgentToolsOverrides {
                     .task_planning
                     .progress_interval
                     .unwrap_or(defaults.task_planning.progress_interval),
+            },
+            task_memory: TaskMemoryToolConfig {
+                enabled: self
+                    .task_memory
+                    .enabled
+                    .unwrap_or(defaults.task_memory.enabled),
             },
             image_generation: ImageGenerationToolConfig {
                 enabled: self
@@ -514,6 +546,9 @@ impl AgentToolsOverrides {
             task_planning: TaskPlanningToolOverrides {
                 enabled: Some(config.task_planning.enabled),
                 progress_interval: Some(config.task_planning.progress_interval),
+            },
+            task_memory: TaskMemoryToolOverrides {
+                enabled: Some(config.task_memory.enabled),
             },
             image_generation: ImageGenerationToolOverrides {
                 enabled: Some(config.image_generation.enabled),

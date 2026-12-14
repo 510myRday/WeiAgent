@@ -1,4 +1,4 @@
-import { BookOpen, Bot, CalendarClock, ChartColumn, Globe, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { BookOpen, Bot, CalendarClock, ChartColumn, Globe, ListTodo, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
 import type { AppSettings, AvatarIcon, NavKey } from '../../types';
@@ -11,6 +11,7 @@ interface SidebarProps {
   activeNav: NavKey;
   chatUnreadCount?: number;
   groupUnreadCount?: number;
+  taskCount?: number;
   settings: AppSettings;
   onNavChange: (nav: NavKey) => void;
   onSettingsSave: (settings: AppSettings) => Promise<AppSettings>;
@@ -18,7 +19,7 @@ interface SidebarProps {
   onToggleContext?: () => void;
 }
 
-export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, settings, onNavChange, onSettingsSave, contextCollapsed, onToggleContext }: SidebarProps) {
+export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, taskCount = 0, settings, onNavChange, onSettingsSave, contextCollapsed, onToggleContext }: SidebarProps) {
   const { t, locale, setLocale } = useI18n();
   const { toast } = useFeedback();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -98,6 +99,7 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
           label={t('nav.groups')}
           showUnread={groupUnreadCount > 0}
         />
+        <NavButton active={activeNav === 'tasks'} onClick={() => onNavChange('tasks')} icon={<ListTodo size={21} />} label={t('nav.tasks')} showUnread={taskCount > 0} />
         <NavButton active={activeNav === 'scheduling'} onClick={() => onNavChange('scheduling')} icon={<CalendarClock size={21} />} label={t('nav.scheduling')} />
         {secondaryNav.map(({ key, icon: Icon }) => <NavButton key={key} className="desktop-nav-item" active={activeNav === key} onClick={() => onNavChange(key)} icon={<Icon size={21} />} label={t(`nav.${key}`)} />)}
         <NavButton className="mobile-more-button" active={secondaryNav.some(({ key }) => key === activeNav)} onClick={() => setMoreOpen(true)} icon={<MoreHorizontal size={21} />} label={t('ux.more')} />

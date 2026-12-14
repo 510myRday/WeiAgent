@@ -12,8 +12,103 @@
     "skills": "Skills",
     "settings": "Settings",
     "monitor": "Monitor",
-    "scheduling": "Scheduled tasks",
-    "groups": "Group chats"
+    "scheduling": "Schedule",
+    "groups": "Group chats",
+    "tasks": "Tasks"
+  },
+  "tasks": {
+    "title": "Tasks",
+    "description": "A personal task inbox shared across conversations and channels.",
+    "quickAddPlaceholder": "Jot down a task and press Enter",
+    "add": "Add",
+    "searchPlaceholder": "Search task titles or notes",
+    "viewToday": "Today",
+    "viewInbox": "Inbox",
+    "viewDone": "Done",
+    "viewAll": "All",
+    "empty": {
+      "today": "Nothing due today",
+      "inbox": "Your inbox is clear",
+      "done": "No completed tasks yet",
+      "all": "No tasks yet"
+    },
+    "emptySelect": "Select a task",
+    "emptySelectHint": "Pick a task on the left or jot one down above.",
+    "summary": {
+      "open": "Open",
+      "overdue": "Overdue",
+      "completedToday": "Completed"
+    },
+    "status": {
+      "open": "Open",
+      "doing": "In progress",
+      "done": "Done"
+    },
+    "source": {
+      "web": "Web",
+      "wechat": "WeChat",
+      "agent": "Recorded by AI",
+      "api": "API"
+    },
+    "runStatus": {
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "detail": {
+      "title": "Task details",
+      "titleLabel": "Title",
+      "notes": "Notes",
+      "notesPlaceholder": "Add context, a checklist, or links...",
+      "due": "Due",
+      "remind": "Remind",
+      "executor": "Execution agent",
+      "executorHint": "Choose the default agent for this task. Leave empty to use the task settings default.",
+      "executorNone": "Not set",
+      "instruction": "Execution instructions",
+      "instructionHint": "Extra guidance for the AI run. Leave empty to use the title and notes.",
+      "complete": "Mark done",
+      "reopen": "Reopen",
+      "reopenToRun": "Reopen to run",
+      "runTitle": "Ask AI to execute",
+      "runHint": "After the run finishes the task stays in progress until you confirm completion.",
+      "runAgent": "Execution agent",
+      "runningWith": "Running with {name}",
+      "run": "Run with AI",
+      "runs": "Runs",
+      "noRuns": "No runs yet.",
+      "openRun": "Open run conversation",
+      "sourceConversation": "Open source conversation"
+    },
+    "settings": {
+      "title": "Task settings",
+      "description": "Configure reminders, the daily digest, and the default execution agent.",
+      "reminders": "Timed reminders",
+      "remindersHint": "Deliver reminders to every connected channel when their time arrives.",
+      "digest": "Daily digest",
+      "digestHint": "A daily summary of open, overdue, and tomorrow-due tasks.",
+      "digestTime": "Send time",
+      "defaultExecutor": "Default execution agent",
+      "defaultExecutorHint": "Used when a task does not specify its own execution agent.",
+      "executorNone": "Not set",
+      "saved": "Task settings saved",
+      "saveFailed": "Task settings failed to save"
+    },
+    "loadFailed": "Tasks failed to load",
+    "createFailed": "Task creation failed",
+    "created": "Task added",
+    "saveFailed": "Task failed to save",
+    "deleteFailed": "Task failed to delete",
+    "deleteTitle": "Delete task",
+    "deleteConfirm": "Delete \"{title}\"?",
+    "runStarted": "Sent to AI. Check the run history for progress.",
+    "runFailed": "Task execution failed",
+    "commandUsage": "Usage: /task what to remember",
+    "commandCreated": "Task #{id} saved",
+    "commandIdRequired": "Provide a task id",
+    "commandDone": "Task completed",
+    "commandReopened": "Task reopened"
   },
   "sidebar": {
     "loading": "Loading...",
@@ -1156,6 +1251,21 @@
       "loading": "Loading task planning settings...",
       "loadFailed": "Task planning settings failed to load",
       "saveFailed": "Task planning settings failed to save",
+      "agentRequired": "No agent was provided for tool configuration"
+    },
+    "taskMemory": {
+      "name": "Task inbox",
+      "description": "Let the AI record, read, and update personal tasks and reminders across conversations.",
+      "basicSettings": "Usage",
+      "agentConfigTitle": "Task inbox configuration",
+      "agentConfigDesc": "Control whether this agent can read and write your personal task inbox.",
+      "enabled": "Enable",
+      "enabledDesc": "Allow the AI to add tasks, read tasks, and update task status when you explicitly ask",
+      "infoTitle": "AI cannot complete tasks",
+      "infoDesc": "The AI can mark a task open or in progress, but completion must be confirmed by you in the task page or a channel.",
+      "loading": "Loading task inbox settings...",
+      "loadFailed": "Task inbox settings failed to load",
+      "saveFailed": "Task inbox settings failed to save",
       "agentRequired": "No agent was provided for tool configuration"
     },
     "codingAgent": {

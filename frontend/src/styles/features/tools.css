@@ -316,6 +316,24 @@
 .skills-group-menu button.is-danger { color: var(--color-danger); }
 .skills-move-menu { top: auto; bottom: calc(100% + 5px); right: 0; }
 
+.skills-list-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 12px;
+}
+
+.skills-list-tools .search-input {
+  flex: 1;
+  min-width: 0;
+  margin-right: 0;
+}
+
+.skills-list-tools .skills-status-filter-wrap {
+  flex: none;
+  margin: 10px 0 6px;
+}
+
 .skills-status-filter-wrap { position: relative; }
 .skills-status-menu { width: 156px; }
 .skills-status-menu button { justify-content: space-between; }

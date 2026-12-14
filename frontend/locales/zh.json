@@ -12,8 +12,103 @@
     "skills": "技能",
     "settings": "设置",
     "monitor": "监控",
-    "scheduling": "定时任务",
-    "groups": "群聊"
+    "scheduling": "定时",
+    "groups": "群聊",
+    "tasks": "任务"
+  },
+  "tasks": {
+    "title": "任务",
+    "description": "跨会话、跨渠道的私人任务收件箱。",
+    "quickAddPlaceholder": "记一件事，回车添加",
+    "add": "添加",
+    "searchPlaceholder": "搜索任务标题或备注",
+    "viewToday": "今日",
+    "viewInbox": "收件箱",
+    "viewDone": "已完成",
+    "viewAll": "全部",
+    "empty": {
+      "today": "今天没有待办",
+      "inbox": "收件箱是空的",
+      "done": "还没有完成的任务",
+      "all": "还没有任务"
+    },
+    "emptySelect": "选择一条任务",
+    "emptySelectHint": "从左侧选择任务，或在上方快速记下一件事。",
+    "summary": {
+      "open": "待办",
+      "overdue": "逾期",
+      "completedToday": "今日完成"
+    },
+    "status": {
+      "open": "待办",
+      "doing": "进行中",
+      "done": "已完成"
+    },
+    "source": {
+      "web": "网页",
+      "wechat": "微信",
+      "agent": "AI 记录",
+      "api": "API"
+    },
+    "runStatus": {
+      "running": "执行中",
+      "completed": "已完成",
+      "failed": "失败",
+      "cancelled": "已取消"
+    },
+    "detail": {
+      "title": "任务详情",
+      "titleLabel": "标题",
+      "notes": "备注",
+      "notesPlaceholder": "补充上下文、清单或链接……",
+      "due": "截止时间",
+      "remind": "提醒时间",
+      "executor": "执行 Agent",
+      "executorHint": "选择默认执行这条任务的 Agent；留空则使用任务设置里的默认值。",
+      "executorNone": "未指定",
+      "instruction": "执行说明",
+      "instructionHint": "交给 AI 执行时附加的要求。留空则使用任务标题和备注。",
+      "complete": "标记完成",
+      "reopen": "重新打开",
+      "reopenToRun": "重开后才能执行",
+      "runTitle": "交给 AI 执行",
+      "runHint": "执行完成后任务会保持进行中，等你确认完成。",
+      "runAgent": "执行 Agent",
+      "runningWith": "正在由 {name} 执行",
+      "run": "交给 AI 执行",
+      "runs": "执行记录",
+      "noRuns": "还没有执行记录。",
+      "openRun": "打开执行会话",
+      "sourceConversation": "打开来源会话"
+    },
+    "settings": {
+      "title": "任务设置",
+      "description": "控制提醒、每日摘要和默认执行 Agent。",
+      "reminders": "到点提醒",
+      "remindersHint": "提醒时间到达时，通过所有已连接的渠道推送。",
+      "digest": "每日摘要",
+      "digestHint": "每天汇总未完成、逾期和明日到期任务。",
+      "digestTime": "发送时间",
+      "defaultExecutor": "默认执行 Agent",
+      "defaultExecutorHint": "任务没有单独指定执行 Agent 时使用。",
+      "executorNone": "未指定",
+      "saved": "任务设置已保存",
+      "saveFailed": "任务设置保存失败"
+    },
+    "loadFailed": "任务加载失败",
+    "createFailed": "任务创建失败",
+    "created": "已添加任务",
+    "saveFailed": "任务保存失败",
+    "deleteFailed": "任务删除失败",
+    "deleteTitle": "删除任务",
+    "deleteConfirm": "确定删除「{title}」吗？",
+    "runStarted": "已交给 AI 执行，可在执行记录中查看进度。",
+    "runFailed": "任务执行失败",
+    "commandUsage": "用法：/task 要做的事情",
+    "commandCreated": "已记下任务 #{id}",
+    "commandIdRequired": "请提供任务编号",
+    "commandDone": "任务已完成",
+    "commandReopened": "任务已重新打开"
   },
   "sidebar": {
     "loading": "加载中...",
@@ -775,6 +870,21 @@
       "loading": "加载任务规划配置...",
       "loadFailed": "任务规划配置加载失败",
       "saveFailed": "任务规划配置保存失败",
+      "agentRequired": "缺少要配置的智能体"
+    },
+    "taskMemory": {
+      "name": "任务收件箱",
+      "description": "让 AI 记录、查看和更新跨会话的个人任务与提醒。",
+      "basicSettings": "使用设置",
+      "agentConfigTitle": "任务收件箱配置",
+      "agentConfigDesc": "控制这个智能体是否可以读写你的个人任务收件箱。",
+      "enabled": "启用",
+      "enabledDesc": "允许 AI 在你明确要求时记录任务、查看任务和更新任务状态",
+      "infoTitle": "AI 不能自动完成任务",
+      "infoDesc": "AI 可以把任务设为待办或进行中，但完成必须由你在任务页或渠道里确认。",
+      "loading": "加载任务收件箱配置...",
+      "loadFailed": "任务收件箱配置加载失败",
+      "saveFailed": "任务收件箱配置保存失败",
       "agentRequired": "缺少要配置的智能体"
     },
     "codingAgent": {

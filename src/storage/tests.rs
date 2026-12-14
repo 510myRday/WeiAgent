@@ -68,6 +68,7 @@ async fn initializes_settings_and_database() {
     assert!(defaults.terminal.enabled);
     assert!(defaults.web_search.enabled);
     assert!(defaults.task_planning.enabled);
+    assert!(defaults.task_memory.enabled);
     assert_eq!(
         defaults.task_planning.progress_interval,
         crate::domain::tools::DEFAULT_TASK_PLAN_PROGRESS_INTERVAL

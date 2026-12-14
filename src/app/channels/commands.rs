@@ -1,8 +1,10 @@
 use crate::{
     app::{AppState, handlers::conversations},
     domain::{
-        AgentResponse, ChatShortcutAction, ChatShortcutKind, CreateConversationRequest,
-        ImageAttachment, ImageSource, McpServer, SendMessageRequest, SkillManifest,
+        AgentResponse, AssistantTaskSource, AssistantTaskStatus,
+        AssistantTaskView, ChatShortcutAction, ChatShortcutKind, CreateConversationRequest,
+        ImageAttachment, ImageSource, McpServer, NewAssistantTask, RunTaskRequest,
+        SendMessageRequest, SkillManifest,
         channels::{Channel, ChannelMedia, ChannelQuote},
     },
     error::{AppError, AppResult},
@@ -32,6 +34,13 @@ pub const HELP: &str = r#"╭━ 🧭 WeiAgent 指令卡 ━╮
 ┃ 「/remove」「/删除」#N → 移除排队消息
 ┃ 「/compress」「/压缩」 → 压缩上下文
 ┃ 「/shortcuts」「/快捷指令」 → 快捷项菜单
+┃
+┣━ 📝 任务收件箱
+┃ 「/task」「/任务」内容 → 记下一条任务
+┃ 「/tasks」「/任务列表」[today|done|all] → 查看任务
+┃ 「/done」「/完成」#编号 → 标记完成
+┃ 「/reopen」「/重开」#编号 → 重新打开
+┃ 「/run」「/执行」#编号 → 交给 AI 执行
 ┃
 ┣━ ⚙️ 扩展（仅英文）
 ┃ 「/skill」#编号|名称 内容 → 选择 Skill
@@ -93,6 +102,15 @@ pub(super) fn canonical_command(command: &str) -> Option<&'static str> {
         _ if english("/shortcuts") || command == "/快捷指令" => Some("/shortcuts"),
         _ if english("/plan") || command == "/规划" => Some("/plan"),
         _ if english("/goal") || command == "/目标" => Some("/goal"),
+        _ if english("/task") || command == "/任务" => Some("/task"),
+        _ if english("/tasks") || command == "/任务列表" || command == "/任务清单" => {
+            Some("/tasks")
+        }
+        _ if english("/done") || command == "/完成" => Some("/done"),
+        _ if english("/reopen") || command == "/重开" || command == "/恢复" => {
+            Some("/reopen")
+        }
+        _ if english("/run") || command == "/执行" => Some("/run"),
         // Extension commands are intentionally English-only. Chinese aliases
         // such as /技能、/MCP服务、/工具 are not registered.
         _ if english("/skill") => Some("/skill"),
@@ -576,6 +594,75 @@ async fn channel_agent_supports_images(state: &AppState, agent_id: Uuid) -> AppR
         .any(|config| config.model_id == agent.model_id && config.multimodal))
 }
 
+fn task_status_label(status: AssistantTaskStatus) -> &'static str {
+    match status {
+        AssistantTaskStatus::Open => "待办",
+        AssistantTaskStatus::Doing => "进行中",
+        AssistantTaskStatus::Done => "已完成",
+    }
+}
+
+async fn task_list_reply(state: &AppState, args: &str) -> AppResult<String> {
+    use chrono::{Local, Utc};
+    let view = match args.trim().to_ascii_lowercase().as_str() {
+        "" | "inbox" | "收件箱" => AssistantTaskView::Inbox,
+        "today" | "今日" | "今天" => AssistantTaskView::Today,
+        "done" | "已完成" => AssistantTaskView::Done,
+        "all" | "全部" => AssistantTaskView::All,
+        other => {
+            return Err(AppError::BadRequest(format!(
+                "未知任务视图 '{other}'。可用：today、done、all"
+            )))
+        }
+    };
+    let tasks = state.store.list_tasks(view, None, 20, 0).await?;
+    let now = Utc::now();
+    let title = match view {
+        AssistantTaskView::Today => "今日任务",
+        AssistantTaskView::Inbox => "任务收件箱",
+        AssistantTaskView::Done => "已完成任务",
+        AssistantTaskView::All => "全部任务",
+    };
+    if tasks.is_empty() {
+        return Ok(format!(
+            "📝 {title}\n\n暂无任务。\n\n记录一条 → 「/task」「/任务」 内容"
+        ));
+    }
+    let items = tasks
+        .iter()
+        .map(|task| {
+            let due = task.due_at.map(|value| {
+                let overdue = value < now && task.status != AssistantTaskStatus::Done;
+                format!(
+                    "{}{}",
+                    if overdue { "⚠️ 逾期 " } else { "📅 " },
+                    value.with_timezone(&Local).format("%m-%d %H:%M")
+                )
+            });
+            let due = due.map(|value| format!("\n{value}")).unwrap_or_default();
+            let notes = task.notes.trim();
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", notes.chars().take(120).collect::<String>())
+            };
+            format!(
+                "#{} · {} · {}{}{}",
+                task.public_id,
+                task_status_label(task.status),
+                task.title,
+                due,
+                notes
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok(format!(
+        "📝 {title} · {} 条\n\n{items}\n\n完成 → 「/done」#编号\n执行 → 「/run」#编号",
+        tasks.len()
+    ))
+}
+
 /// Channel-only controls are intercepted before the shared message executor.
 /// None means this is an ordinary message (including a shared composer shortcut).
 pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResult<Option<String>> {
@@ -858,6 +945,92 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 )
             }
         }
+        "/task" => {
+            let title = args.trim();
+            if title.is_empty() {
+                return Err(AppError::BadRequest(
+                    "用法：「/task」「/任务」 要做的事情".into(),
+                ));
+            }
+            let task = state
+                .store
+                .create_task(NewAssistantTask {
+                    title: title.to_string(),
+                    notes: String::new(),
+                    due_at: None,
+                    remind_at: None,
+                    source: AssistantTaskSource::Wechat,
+                    source_conversation_id: Some(channel.conversation_id),
+                    source_channel_id: Some(channel.id),
+                    executor_agent_id: None,
+                    default_instruction: String::new(),
+                })
+                .await?;
+            format!(
+                "✅ 已记下任务 #{}\n\n{}\n\n查看 → 「/tasks」\n完成 → 「/done」#{}",
+                task.public_id, task.title, task.public_id
+            )
+        }
+        "/tasks" => task_list_reply(state, args).await?,
+        "/done" | "/reopen" | "/run" => {
+            let reference = args.trim().trim_start_matches('#').trim_start_matches('＃');
+            if reference.is_empty() {
+                return Err(AppError::BadRequest(match command {
+                    "/done" => "用法：「/done」「/完成」#任务编号".into(),
+                    "/reopen" => "用法：「/reopen」「/重开」#任务编号".into(),
+                    _ => "用法：「/run」「/执行」#任务编号".into(),
+                }));
+            }
+            let task = state.store.find_task(reference).await?;
+            match command {
+                "/done" => {
+                    if task.status == AssistantTaskStatus::Done {
+                        format!("任务 #{} 已经是完成状态。", task.public_id)
+                    } else {
+                        let done = state
+                            .store
+                            .set_task_status(task.id, AssistantTaskStatus::Done)
+                            .await?;
+                        format!("✅ 已完成任务 #{}：{}", done.public_id, done.title)
+                    }
+                }
+                "/reopen" => {
+                    let reopened = state
+                        .store
+                        .set_task_status(task.id, AssistantTaskStatus::Open)
+                        .await?;
+                    format!("🔄 已重新打开任务 #{}：{}", reopened.public_id, reopened.title)
+                }
+                _ => {
+                    let settings = state.store.task_settings().await?;
+                    let fallback_agent_id = if task.executor_agent_id.is_none()
+                        && settings.default_executor_agent_id.is_none()
+                    {
+                        Some(
+                            state
+                                .store
+                                .get_group(channel.group_id)
+                                .await?
+                                .coordinator_agent_id,
+                        )
+                    } else {
+                        None
+                    };
+                    let run = crate::app::handlers::tasks::run_task_record(
+                        state.clone(),
+                        task,
+                        RunTaskRequest::default(),
+                        Some(channel.id),
+                        fallback_agent_id,
+                    )
+                    .await?;
+                    format!(
+                        "🤖 已交给 AI 执行任务\n\n执行编号：{}\n完成后会在这里通知你，确认完成请发送「/done」任务编号。",
+                        run.id
+                    )
+                }
+            }
+        }
         "/stop" => {
             crate::app::groups::stop(state, channel.conversation_id).await?;
             "⏹ 已停止当前会话的任务。".into()
@@ -945,6 +1118,11 @@ mod tests {
             ("/shortcuts", "/快捷指令", "/shortcuts"),
             ("/plan", "/规划", "/plan"),
             ("/goal", "/目标", "/goal"),
+            ("/task", "/任务", "/task"),
+            ("/tasks", "/任务列表", "/tasks"),
+            ("/done", "/完成", "/done"),
+            ("/reopen", "/重开", "/reopen"),
+            ("/run", "/执行", "/run"),
         ];
         for (english, chinese, canonical) in pairs {
             assert_eq!(canonical_command(english), Some(canonical), "{english}");
@@ -958,6 +1136,8 @@ mod tests {
         for alias in ["/审批", "/同意", "/会话", "/当前会话", "/compact"] {
             assert!(canonical_command(alias).is_some(), "{alias}");
         }
+        assert!(!is_request_command("/task", "内容"));
+        assert!(!is_request_command("/tasks", "today"));
         for (english, canonical) in [("/skill", "/skill"), ("/mcp", "/mcp"), ("/tool", "/tool")] {
             assert_eq!(canonical_command(english), Some(canonical), "{english}");
             assert_eq!(

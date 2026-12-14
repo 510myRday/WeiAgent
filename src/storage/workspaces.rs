@@ -15,6 +15,8 @@ const BUILTIN_AGENT_NAME: &str = "Wei Sir";
 const BUILTIN_AGENT_DESCRIPTION: &str =
     "Coordinates tasks, delegates work, and drives complex jobs to completion.";
 const WEB_SEARCH_POLICY: &str = "Use web search for current or source-backed information, verify important claims with original pages, and cite the supporting links.";
+const TASK_MEMORY_POLICY: &str = "## Task Memory Policy\n\
+The user has a persistent personal task inbox shared across web chat and messaging channels. Only call task_create when the user explicitly asks to remember something, set a reminder, or add a task; never create tasks from ordinary conversation. Use task_list/task_get to answer questions about existing tasks. You may update title, notes, due time, reminder time, or move a task to doing, but you must never mark a task done: completion is confirmed by the user in the UI or with /done. Use the current local date and timezone shown in the Runtime section to resolve relative times such as tomorrow or Friday.";
 const TASK_PLANNING_POLICY: &str = "## Task Planning Policy\n\
 Task planning is mandatory when enabled. Before calling any tool other than task_planning, create or update the active plan with task_planning and obtain its planning_id. Every non-planning tool call must include the current conversation's planning_id; never invent, reuse, or omit it. Keep the plan synchronized with actual progress, and mark tasks completed as work finishes.";
 
@@ -55,8 +57,10 @@ The agent handling this conversation receives user messages, calls tools, and re
         let runtime_date = format!(
             "## Runtime\n\
 The current local system date is today's date and is authoritative.\n\
-- Date: {}",
-            crate::tools::prompt::today_date()
+- Date: {}\n\
+- Timezone: {}",
+            crate::tools::prompt::today_date(),
+            chrono::Local::now().format("%:z")
         );
         let agent_sections = join_prompt_sections([
             ("Personality", workspace.personality.as_str()),
@@ -73,6 +77,11 @@ The current local system date is today's date and is authoritative.\n\
         } else {
             ""
         };
+        let task_memory_policy = if tools_config.task_memory.enabled {
+            TASK_MEMORY_POLICY
+        } else {
+            ""
+        };
         let terminal_file_discovery_policy = if tools_config.terminal.enabled {
             crate::tools::prompt::TERMINAL_FILE_DISCOVERY_POLICY
         } else {
@@ -84,6 +93,7 @@ The current local system date is today's date and is authoritative.\n\
             runtime_date.as_str(),
             web_search_policy,
             task_planning_policy,
+            task_memory_policy,
             terminal_file_discovery_policy,
             agent_sections.as_str(),
         ]

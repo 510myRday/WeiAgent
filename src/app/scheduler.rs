@@ -1,6 +1,6 @@
 use std::{str::FromStr, time::Duration};
 
-use chrono::{DateTime, FixedOffset, Local, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, Local, Timelike, Utc};
 use cron::Schedule;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     app::{AppState, handlers::conversations::start_message_run},
     domain::{
+        AssistantTask, AssistantTaskStatus, AssistantTaskView,
         ConversationHeartbeat, ConversationHeartbeatExecution, CreateConversationRequest,
         ScheduledTask, ScheduledTaskExecution, SendMessageRequest, ThinkingLevel,
     },
@@ -33,7 +34,194 @@ pub fn start(state: AppState) -> JoinHandle<()> {
 pub async fn tick(state: &AppState) -> AppResult<()> {
     process_heartbeats(state).await?;
     process_cron_tasks(state).await?;
+    process_task_reminders(state).await?;
+    process_task_daily_digest(state).await?;
     Ok(())
+}
+
+fn sendable_channels(channels: Vec<crate::domain::channels::Channel>) -> Vec<crate::domain::channels::Channel> {
+    channels
+        .into_iter()
+        .filter(|channel| channel.enabled && !channel.token.is_empty())
+        .collect()
+}
+
+async fn queue_task_message(
+    state: &AppState,
+    channel: &crate::domain::channels::Channel,
+    key: String,
+    text: String,
+) {
+    if let Err(error) = state
+        .store
+        .queue_channel_text(
+            channel.id,
+            key,
+            text,
+            channel.context_token.clone(),
+        )
+        .await
+    {
+        tracing::warn!(%error, channel_id = %channel.id, "failed to queue task notification");
+    }
+}
+
+fn format_task_due(task: &AssistantTask) -> String {
+    task.due_at
+        .map(|value| {
+            value
+                .with_timezone(&Local)
+                .format("%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+async fn process_task_reminders(state: &AppState) -> AppResult<()> {
+    let settings = state.store.task_settings().await?;
+    if !settings.reminders_enabled {
+        return Ok(());
+    }
+    let channels = sendable_channels(state.store.list_channels().await?);
+    if channels.is_empty() {
+        return Ok(());
+    }
+    let tasks = state
+        .store
+        .claim_due_task_reminders(Utc::now(), 32)
+        .await?;
+    for task in tasks {
+        let mut text = format!("⏰ 任务提醒 · #{}
+{}", task.public_id, task.title);
+        if let Some(due_at) = task.due_at {
+            text.push_str(&format!(
+                "
+截止：{}",
+                due_at.with_timezone(&Local).format("%m-%d %H:%M")
+            ));
+        }
+        if !task.notes.trim().is_empty() {
+            let notes = task.notes.trim().chars().take(300).collect::<String>();
+            text.push_str(&format!("
+
+{notes}"));
+        }
+        text.push_str("
+
+回复「/done」任务编号可标记完成。");
+        let remind_key = task
+            .remind_at
+            .map(|value| value.to_rfc3339())
+            .unwrap_or_default();
+        for channel in &channels {
+            queue_task_message(
+                state,
+                channel,
+                format!("task-reminder:{}:{}", task.id, remind_key),
+                text.clone(),
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
+
+async fn process_task_daily_digest(state: &AppState) -> AppResult<()> {
+    let settings = state.store.task_settings().await?;
+    if !settings.daily_digest_enabled {
+        return Ok(());
+    }
+    let Some((hour, minute)) = parse_digest_time(&settings.daily_digest_time) else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let local_now = now.with_timezone(&Local);
+    if local_now.hour() < hour || (local_now.hour() == hour && local_now.minute() < minute) {
+        return Ok(());
+    }
+    let date_key = crate::storage::local_date_key(now);
+    if settings.last_digest_date.as_deref() == Some(date_key.as_str()) {
+        return Ok(());
+    }
+    let channels = sendable_channels(state.store.list_channels().await?);
+    if channels.is_empty() {
+        return Ok(());
+    }
+    let summary = state.store.task_summary().await?;
+    let inbox = state
+        .store
+        .list_tasks(AssistantTaskView::Inbox, None, 200, 0)
+        .await?;
+    let open = inbox
+        .iter()
+        .filter(|task| task.status != AssistantTaskStatus::Done)
+        .count();
+    let overdue = inbox
+        .iter()
+        .filter(|task| task.due_at.is_some_and(|due| due < now))
+        .count();
+    let (_, today_end) = crate::storage::local_day_bounds(now);
+    let tomorrow_start = today_end;
+    let tomorrow_end = today_end + ChronoDuration::days(1);
+    let tomorrow_due = inbox
+        .iter()
+        .filter(|task| {
+            task.due_at
+                .is_some_and(|due| due >= tomorrow_start && due < tomorrow_end)
+        })
+        .count();
+    let mut text = format!(
+        "🗓 任务日报 · {}
+
+今日新增 {} · 今日完成 {} · 未完成 {} · 逾期 {} · 明日到期 {}",
+        local_now.format("%Y-%m-%d"),
+        summary.added_today,
+        summary.completed_today,
+        open,
+        overdue,
+        tomorrow_due
+    );
+    let upcoming = inbox
+        .iter()
+        .filter(|task| task.status != AssistantTaskStatus::Done)
+        .take(5)
+        .collect::<Vec<_>>();
+    if !upcoming.is_empty() {
+        text.push_str("
+
+待办：");
+        for task in upcoming {
+            let due = format_task_due(task);
+            if due.is_empty() {
+                text.push_str(&format!("
+• #{} {}", task.public_id, task.title));
+            } else {
+                text.push_str(&format!("
+• #{} {}（{}）", task.public_id, task.title, due));
+            }
+        }
+    }
+    text.push_str("
+
+发送「/tasks」查看任务列表。");
+    for channel in &channels {
+        queue_task_message(
+            state,
+            channel,
+            format!("task-digest:{date_key}"),
+            text.clone(),
+        )
+        .await;
+    }
+    state.store.mark_daily_digest(&date_key).await?;
+    Ok(())
+}
+
+fn parse_digest_time(value: &str) -> Option<(u32, u32)> {
+    let (hour, minute) = value.trim().split_once(':')?;
+    let hour = hour.parse::<u32>().ok()?;
+    let minute = minute.parse::<u32>().ok()?;
+    (hour <= 23 && minute <= 59).then_some((hour, minute))
 }
 
 pub fn normalize_schedule(expression: &str) -> AppResult<String> {

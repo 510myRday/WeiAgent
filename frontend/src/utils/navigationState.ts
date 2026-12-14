@@ -17,6 +17,7 @@ const NAV_KEYS: NavKey[] = [
   'agents',
   'tools',
   'skills',
+  'tasks',
   'scheduling',
   'settings',
 ];

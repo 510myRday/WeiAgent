@@ -660,35 +660,6 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                 </IconButton> : null}
                 {!embedded ? (
                   <div className="skills-add-actions">
-                    <div className="skills-status-filter-wrap">
-                      <IconButton
-                        variant="ghost"
-                        type="button"
-                        label={`${t('ux.filterStatus')}: ${t(`ux.skillStatuses.${statusFilter}`)}`}
-                        active={statusFilter !== 'all'}
-                        onClick={() => setStatusMenuOpen((value) => !value)}
-                      >
-                        <ListFilter size={17} />
-                      </IconButton>
-                      {statusMenuOpen ? (
-                        <Menu className="skills-group-menu skills-status-menu" onClose={() => setStatusMenuOpen(false)}>
-                          {(['all', 'enabled', 'disabled'] as const).map((status) => (
-                            <button
-                              key={status}
-                              type="button"
-                              className={statusFilter === status ? 'is-selected' : undefined}
-                              onClick={() => {
-                                setStatusFilter(status);
-                                setStatusMenuOpen(false);
-                              }}
-                            >
-                              <span>{t(`ux.skillStatuses.${status}`)}</span>
-                              {statusFilter === status ? <Check size={14} /> : null}
-                            </button>
-                          ))}
-                        </Menu>
-                      ) : null}
-                    </div>
                     <button type="button" className="skills-add-group-button" onClick={openCreateGroup} disabled={busy} title={t('skills.newGroup')} aria-label={t('skills.newGroup')}>
                       <FolderPlus size={15} />
                     </button>
@@ -700,7 +671,40 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
               </>
             )}
           />
-          <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchSkills')} />
+          <div className="skills-list-tools">
+            <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchSkills')} />
+            {!embedded ? (
+              <div className="skills-status-filter-wrap">
+                <IconButton
+                  variant="ghost"
+                  type="button"
+                  label={`${t('ux.filterStatus')}: ${t(`ux.skillStatuses.${statusFilter}`)}`}
+                  active={statusFilter !== 'all'}
+                  onClick={() => setStatusMenuOpen((value) => !value)}
+                >
+                  <ListFilter size={17} />
+                </IconButton>
+                {statusMenuOpen ? (
+                  <Menu className="skills-group-menu skills-status-menu" onClose={() => setStatusMenuOpen(false)}>
+                    {(['all', 'enabled', 'disabled'] as const).map((status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        className={statusFilter === status ? 'is-selected' : undefined}
+                        onClick={() => {
+                          setStatusFilter(status);
+                          setStatusMenuOpen(false);
+                        }}
+                      >
+                        <span>{t(`ux.skillStatuses.${status}`)}</span>
+                        {statusFilter === status ? <Check size={14} /> : null}
+                      </button>
+                    ))}
+                  </Menu>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
           {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setLoadRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {selectedSkills.length > 0 && !embedded ? (
             <div className="skills-selection-toolbar">

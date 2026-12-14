@@ -7,6 +7,7 @@ pub mod llm_logs;
 pub mod providers;
 pub mod scheduling;
 pub mod settings;
+pub mod tasks;
 pub mod skills;
 pub mod tools;
 

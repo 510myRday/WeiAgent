@@ -250,6 +250,29 @@ async fn test_app_with_client(
     (app, agent.id, provider.id, conversation.id)
 }
 
+async fn json_api_request(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, value)
+}
+
 async fn post_message_run(
     app: &Router,
     conversation_id: Uuid,
@@ -647,6 +670,75 @@ async fn restarting_from_user_message_replaces_it_and_following_history() {
 }
 
 #[tokio::test]
+async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
+    let (app, agent_id, _, _) = test_app().await;
+    let (status, created) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title": "Prepare the release checklist",
+            "notes": "Include rollback steps",
+            "remind_at": "2030-01-02T09:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let task_id = created["id"].as_str().unwrap().to_string();
+    let public_id = created["public_id"].as_str().unwrap().to_string();
+
+    let (status, tasks) = json_api_request(&app, "GET", "/api/tasks?view=inbox", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+
+    let (status, run) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/tasks/{public_id}/runs"),
+        Some(json!({"agent_id": agent_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(run["status"], "running");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let run_status = loop {
+        let (status, runs) = json_api_request(
+            &app,
+            "GET",
+            &format!("/api/tasks/{public_id}/runs"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let current = runs[0]["status"].as_str().unwrap_or_default().to_string();
+        if current != "running" {
+            break current;
+        }
+        assert!(std::time::Instant::now() < deadline, "task run did not finish");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(run_status, "completed");
+
+    let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{public_id}"), None).await;
+    assert_eq!(task["status"], "doing", "a finished run must await user confirmation");
+
+    let (status, task) = json_api_request(
+        &app,
+        "PATCH",
+        &format!("/api/tasks/{public_id}"),
+        Some(json!({"status": "done"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(task["status"], "done");
+    assert!(task["completed_at"].as_str().is_some());
+
+    let (_, done) = json_api_request(&app, "GET", "/api/tasks?view=done", None).await;
+    assert_eq!(done.as_array().unwrap()[0]["id"], task_id);
+}
+
+#[tokio::test]
 async fn lists_model_providers_without_secret() {
     let (app, _, provider_id, _) = test_app().await;
     let response = app
@@ -782,8 +874,9 @@ impl ChatClient for ScriptedChatClient {
         tools: Option<Vec<ToolDefinition>>,
     ) -> AppResult<ChatCompletionOutput> {
         if let Some(list) = &tools {
-            // Three terminal tools, three web-search tools, and one Skill tool.
-            assert_eq!(list.len(), 7);
+            // Four task-memory tools, three terminal tools, three web-search
+            // tools, and one Skill tool.
+            assert_eq!(list.len(), 11);
         }
         self.complete_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1749,8 +1842,9 @@ impl ChatClient for StreamingToolClient {
         _options: crate::llm::client::RequestOptions,
         tools: Option<Vec<ToolDefinition>>,
     ) -> AppResult<ChatStream> {
-        // Three terminal tools, three web-search tools, and one Skill tool.
-        assert_eq!(tools.as_ref().map(Vec::len), Some(7));
+        // Four task-memory tools, three terminal tools, three web-search
+        // tools, and one Skill tool.
+        assert_eq!(tools.as_ref().map(Vec::len), Some(11));
         let events =
             self.streams.lock().unwrap().pop_front().ok_or_else(|| {
                 crate::error::AppError::Llm("stream script exhausted".to_string())

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { AppSettings, MobileView, NavKey, SettingsSection } from './types';
+import type { AppSettings, AssistantTaskView, MobileView, NavKey, SettingsSection } from './types';
 import { useSettings, useProviders, useAgents, useAgentActivity } from './hooks';
 import { WorkspaceNavigationContext } from './components/layout/WorkspaceNavigation';
 import { Sidebar } from './components/layout';
@@ -9,6 +9,7 @@ import { ChatPanel } from './features/chat/ChatPanel';
 import { Button, useFeedback } from './components/ui';
 import { isLocale, useI18n } from './i18n';
 import { userErrorMessage } from './utils/userError';
+import { taskSummary } from './api';
 import { sortAgentsByRecentConversation } from './utils/agentSorting';
 import { readWorkspaceRoute, useWorkspaceHistory, type WorkspaceRoute } from './hooks/useWorkspaceHistory';
 import { useSessionState } from './hooks/useSessionState';
@@ -28,6 +29,7 @@ const SkillsPanel = lazy(() => import('./features/tools/SkillsPanel').then((modu
 const SettingsPanel = lazy(() => import('./features/settings/SettingsPanel').then((module) => ({ default: module.SettingsPanel })));
 const MonitorPanel = lazy(() => import('./features/monitor/MonitorPanel').then((module) => ({ default: module.MonitorPanel })));
 const SchedulingPanel = lazy(() => import('./features/scheduling/SchedulingPanel').then((module) => ({ default: module.SchedulingPanel })));
+const TasksPanel = lazy(() => import('./features/tasks/TasksPanel').then((module) => ({ default: module.TasksPanel })));
 
 
 export function App() {
@@ -44,6 +46,8 @@ export function App() {
   const [pendingConversationId, setPendingConversationId] = useState('');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [groupUnreadCount, setGroupUnreadCount] = useState(0);
+  const [taskBadgeCount, setTaskBadgeCount] = useState(0);
+  const [tasksView, setTasksView] = useState<AssistantTaskView>('inbox');
   const [initialLoadError, setInitialLoadError] = useState('');
   const [isRefreshingInitialData, setIsRefreshingInitialData] = useState(false);
   const hasRestoredInitialChatSelectionRef = useRef(false);
@@ -220,6 +224,23 @@ export function App() {
     void refreshAll();
   }, [refreshAll]);
 
+  useEffect(() => {
+    let disposed = false;
+    const refreshTaskBadge = () => {
+      void taskSummary()
+        .then((summary) => {
+          if (!disposed) setTaskBadgeCount(summary.overdue + summary.due_today);
+        })
+        .catch(() => {});
+    };
+    refreshTaskBadge();
+    const timer = window.setInterval(refreshTaskBadge, 60_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   function openIpProxySettings() {
     rememberOrigin();
     setSettingsSection('proxies');
@@ -248,6 +269,12 @@ export function App() {
   }
 
   function openListPane() {
+    setMobileView('list');
+  }
+
+  function openTasks(view: AssistantTaskView = 'inbox') {
+    setTasksView(view);
+    setActiveNav('tasks');
     setMobileView('list');
   }
 
@@ -297,6 +324,7 @@ export function App() {
         activeNav={activeNav}
         chatUnreadCount={chatUnreadCount}
         groupUnreadCount={groupUnreadCount}
+        taskCount={taskBadgeCount}
         settings={settingsForm}
         onNavChange={handleNavChange}
         onSettingsSave={saveSettingsWithLocale}
@@ -329,6 +357,7 @@ export function App() {
           onUnreadCountChange={setChatUnreadCount}
           onGroupUnreadCountChange={setGroupUnreadCount}
           onOpenConversation={openConversation}
+          onOpenTasks={openTasks}
         />
         </ViewActivityContext.Provider>
         <Suspense fallback={<PanelLoading label={t('sidebar.loading')} />}>
@@ -340,6 +369,15 @@ export function App() {
             onSettingsSave={saveSettingsWithLocale}
             onOpenMain={openMainPane}
             onBackToList={openListPane}
+          />
+        )}
+        {activeNav === 'tasks' && (
+          <TasksPanel
+            agents={agents}
+            initialView={tasksView}
+            onOpenMain={openMainPane}
+            onBackToList={openListPane}
+            onOpenConversation={openConversation}
           />
         )}
         {activeNav === 'scheduling' && (

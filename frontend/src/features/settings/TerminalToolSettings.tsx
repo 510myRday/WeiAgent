@@ -28,6 +28,7 @@ import { AutoSaveIndicator, Button, IconButton, InheritToggle, useFeedback } fro
 import { PermissionModeControl, type PermissionMode } from './PermissionModeControl';
 import { WebSearchToolSettings } from './WebSearchToolSettings';
 import { TaskPlanningToolSettings } from './TaskPlanningToolSettings';
+import { TaskMemoryToolSettings } from './TaskMemoryToolSettings';
 import { ImageGenerationToolSettings } from './ImageGenerationToolSettings';
 import { CodingAgentToolSettings } from './CodingAgentToolSettings';
 import { McpAgentToolSettings, type McpServerSelection } from '../tools/McpAgentToolSettings';
@@ -50,7 +51,7 @@ interface TerminalToolSettingsProps {
 }
 
 type OverrideField = 'permission_mode' | 'default_timeout_ms' | 'allowed_cwd_roots';
-type AgentToolView = 'list' | 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'coding_agent' | 'mcp';
+type AgentToolView = 'list' | 'terminal' | 'web_search' | 'task_planning' | 'task_memory' | 'image_generation' | 'coding_agent' | 'mcp';
 type PendingSave =
   | {
     contextKey: string;
@@ -522,6 +523,26 @@ export function TerminalToolSettings({
     }
   }
 
+  function updateTaskMemory(enabled: boolean) {
+    if (!config) return;
+    if (scope === 'defaults') {
+      updateGlobalConfig({ ...config, task_memory: { enabled } });
+    } else if (overrides) {
+      updateOverrides({
+        ...overrides,
+        task_memory: { ...(overrides.task_memory ?? {}), enabled },
+      });
+    }
+  }
+
+  function setTaskMemoryEnabledInherited(inherited: boolean) {
+    if (!overrides || !config) return;
+    const taskMemory = { ...(overrides.task_memory ?? {}) };
+    if (inherited) delete taskMemory.enabled;
+    else taskMemory.enabled = config.task_memory?.enabled ?? true;
+    updateOverrides({ ...overrides, task_memory: taskMemory });
+  }
+
   function setTerminalEnabledInherited(inherited: boolean) {
     if (!overrides || !config) return;
     const terminalOverrides = { ...overrides.terminal };
@@ -655,6 +676,7 @@ export function TerminalToolSettings({
   const terminalPermissionInherited = isAgentScope && overrides?.terminal.permission_mode === undefined;
   const webSearchEnabledInherited = isAgentScope && overrides?.web_search?.enabled === undefined;
   const taskPlanningEnabledInherited = isAgentScope && overrides?.task_planning.enabled === undefined;
+  const taskMemoryEnabledInherited = isAgentScope && overrides?.task_memory?.enabled === undefined;
   const imageEnabledInherited = isAgentScope && overrides?.image_generation?.enabled === undefined;
   const codingAgentEnabledInherited = isAgentScope && overrides?.coding_agent?.enabled === undefined;
   const imageProviderId = config?.image_generation.provider_id;
@@ -808,6 +830,42 @@ export function TerminalToolSettings({
           <div className="agent-tool-row">
             <div className="agent-tool-row__body">
               <div className="agent-tool-row__title">
+                <strong>{t('tools.taskMemory.name')}</strong>
+                <span className="mini-status-badge">
+                  <ShieldCheck size={12} />
+                  {t('tools.builtinBadge')}
+                </span>
+              </div>
+              <small>{t('tools.taskMemory.description')}</small>
+              <span className="agent-tool-row__source">{taskMemoryEnabledInherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
+            </div>
+            <div className="agent-tool-row__actions">
+              <InheritToggle inherited={Boolean(taskMemoryEnabledInherited)} onChange={setTaskMemoryEnabledInherited} label={t('tools.terminal.inheritDefault')} />
+              <label className={`toggle-switch${taskMemoryEnabledInherited ? ' is-disabled' : ''}`} title={(config.task_memory?.enabled ?? true) ? t('tools.enabled') : t('tools.disabled')}>
+                <input
+                  type="checkbox"
+                  aria-label={t('tools.taskMemory.enabled')}
+                  checked={config.task_memory?.enabled ?? true}
+                  disabled={Boolean(taskMemoryEnabledInherited)}
+                  onChange={(event) => updateTaskMemory(event.target.checked)}
+                />
+                <span className="toggle-slider" />
+              </label>
+              <IconButton
+                type="button"
+                variant="ghost"
+                className="agent-tool-edit"
+                onClick={() => setAgentToolView('task_memory')}
+                disabled={Boolean(taskMemoryEnabledInherited)}
+                label={t('tools.editTool')}
+              >
+                <Pencil size={17} />
+              </IconButton>
+            </div>
+          </div>
+          <div className="agent-tool-row">
+            <div className="agent-tool-row__body">
+              <div className="agent-tool-row__title">
                 <strong>{t('tools.imageGeneration.name')}</strong>
                 <span className="mini-status-badge">
                   <ShieldCheck size={12} />
@@ -920,6 +978,16 @@ export function TerminalToolSettings({
   if (isAgentScope && agentToolView === 'task_planning') {
     return (
       <TaskPlanningToolSettings
+        scope="agent"
+        agentId={agentId}
+        onBack={() => setAgentToolView('list')}
+      />
+    );
+  }
+
+  if (isAgentScope && agentToolView === 'task_memory') {
+    return (
+      <TaskMemoryToolSettings
         scope="agent"
         agentId={agentId}
         onBack={() => setAgentToolView('list')}

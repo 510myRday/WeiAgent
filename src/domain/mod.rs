@@ -14,6 +14,7 @@ pub mod serde_defaults;
 pub mod settings;
 pub mod skills;
 pub mod task_planning;
+pub mod tasks;
 pub mod tools;
 
 pub use agents::{
@@ -69,11 +70,18 @@ pub use skills::{
 pub use task_planning::{
     TaskPlan, TaskPlanItem, TaskPlanItemStatus, task_plan_public_id_candidate,
 };
+pub use tasks::{
+    AssistantTask, AssistantTaskRun, AssistantTaskSettings, AssistantTaskSource,
+    AssistantTaskStatus, AssistantTaskSummary, AssistantTaskView, CreateTaskRequest,
+    NewAssistantTask, RunTaskRequest, UpdateTaskRequest, UpdateTaskSettingsRequest,
+    task_public_id_candidate,
+};
 pub use tools::{
     AgentToolsConfig, AgentToolsOverrides, AgentToolsSettings, ApprovalDecision, ApprovalRequest,
     ApprovalResponse, EvidenceStorageConfig, ImageGenerationToolConfig,
     ImageGenerationToolOverrides, PendingApproval, ProcessInfo, ProcessStatus,
-    TaskPlanningToolConfig, TerminalApprovalGrant, TerminalPermissionMode, TerminalToolConfig,
+    TaskMemoryToolConfig, TaskMemoryToolOverrides, TaskPlanningToolConfig, TerminalApprovalGrant,
+    TerminalPermissionMode, TerminalToolConfig,
     ToolResult, WebSearchCostTier, WebSearchKeySelection, WebSearchKeyStatusRecord,
     WebSearchLatencyTier, WebSearchProviderKind, WebSearchSourceCapabilities,
     WebSearchSourceConfig, WebSearchSourceOverrides, WebSearchSourceRole, WebSearchToolConfig,

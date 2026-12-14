@@ -549,7 +549,7 @@ export type StreamEvent =
       };
     };
 
-export type NavKey = 'chat' | 'groups' | 'monitor' | 'agents' | 'tools' | 'skills' | 'scheduling' | 'settings';
+export type NavKey = 'chat' | 'groups' | 'monitor' | 'agents' | 'tools' | 'skills' | 'tasks' | 'scheduling' | 'settings';
 
 export type SettingsSection = 'runtime' | 'agent' | 'providers' | 'proxies' | 'channels';
 
@@ -702,4 +702,90 @@ export type ChatChannelPayload = Pick<ChatChannel, 'name' | 'group_id' | 'conver
 export type ChannelConnectOptions = {
   bind_owner_mode?: 'self' | 'other';
   verify_pin?: boolean;
+};
+
+export type AssistantTaskStatus = 'open' | 'doing' | 'done';
+export type AssistantTaskSource = 'web' | 'wechat' | 'agent' | 'api';
+export type AssistantTaskView = 'today' | 'inbox' | 'done' | 'all';
+
+export type AssistantTask = {
+  id: string;
+  public_id: string;
+  title: string;
+  notes: string;
+  status: AssistantTaskStatus;
+  source: AssistantTaskSource;
+  source_conversation_id: string | null;
+  source_channel_id: string | null;
+  due_at: string | null;
+  remind_at: string | null;
+  reminder_queued_at: string | null;
+  executor_agent_id: string | null;
+  default_instruction: string;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AssistantTaskRun = {
+  id: string;
+  task_id: string;
+  agent_id: string;
+  conversation_id: string;
+  status: string;
+  instruction: string;
+  output_preview: string | null;
+  notify_channel_id: string | null;
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+};
+
+export type AssistantTaskSummary = {
+  open: number;
+  doing: number;
+  overdue: number;
+  due_today: number;
+  added_today: number;
+  completed_today: number;
+  next_due_at: string | null;
+};
+
+export type AssistantTaskSettings = {
+  daily_digest_enabled: boolean;
+  daily_digest_time: string;
+  reminders_enabled: boolean;
+  default_executor_agent_id: string | null;
+  last_digest_date: string | null;
+};
+
+export type CreateTaskPayload = {
+  title: string;
+  notes?: string;
+  due_at?: string | null;
+  remind_at?: string | null;
+  executor_agent_id?: string | null;
+  default_instruction?: string;
+};
+
+export type UpdateTaskPayload = {
+  title?: string;
+  notes?: string;
+  status?: AssistantTaskStatus;
+  due_at?: string | null;
+  remind_at?: string | null;
+  executor_agent_id?: string | null;
+  default_instruction?: string;
+};
+
+export type RunTaskPayload = {
+  agent_id?: string;
+  instruction?: string;
+};
+
+export type UpdateTaskSettingsPayload = {
+  daily_digest_enabled?: boolean;
+  daily_digest_time?: string;
+  reminders_enabled?: boolean;
+  default_executor_agent_id?: string | null;
 };
