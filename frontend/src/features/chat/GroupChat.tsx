@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useId, useMemo, useState, useRef } from 'rea
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Eye, FileInput, FileOutput, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareText, Square, Users, Wrench, X } from 'lucide-react';
 import type { Agent, ChatGroup, GroupDispatch, ImageAttachment, ToolCallState } from '../../types';
 import { AvatarBadge } from '../../components/AvatarPicker';
-import { agentDisplayName } from '../../components/AgentListItem';
+import { agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
 import { Button, Dialog, FormField, useFeedback } from '../../components/ui';
 import { saveGroup, readConversationMessages } from '../../api';
 import { listTools, toUiMessageItems } from '../../hooks/conversationMessages';
@@ -64,7 +64,7 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, o
         <div className="group-member-options">{agents.filter((a) => !a.is_builtin).map((agent) => (
           <label className="group-member-option" key={agent.id}>
             <AvatarBadge icon={agent.avatar_icon} color={agent.avatar_color} />
-            <span><strong>{agentDisplayName(agent, t)}</strong><small>{agent.description}</small></span>
+            <span><strong>{agentDisplayName(agent, t)}</strong><small>{agentDisplayDescription(agent, t)}</small></span>
             <input type="checkbox" checked={members.includes(agent.id)} onChange={(e) => setMembers((current) => e.target.checked ? [...current, agent.id] : current.filter((id) => id !== agent.id))} />
           </label>
         ))}</div>

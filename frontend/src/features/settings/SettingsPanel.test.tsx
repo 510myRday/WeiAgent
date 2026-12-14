@@ -363,7 +363,7 @@ test('image providers show image request fields instead of text model pricing', 
   expect(screen.getByLabelText('gpt-image-2 风格')).not.toBeDisabled();
   expect(screen.getByLabelText('gpt-image-2 响应格式')).not.toBeDisabled();
   expect(screen.getByLabelText('gpt-image-2 编辑精度')).not.toBeDisabled();
-  expect(within(screen.getByLabelText('gpt-image-2 背景')).getByRole('option', { name: 'transparent' })).toBeInTheDocument();
+  expect(within(screen.getByLabelText('gpt-image-2 背景')).getByRole('option', { name: '透明' })).toBeInTheDocument();
   expect(screen.queryByLabelText('gpt-image-2 上下文')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('gpt-image-2 输入')).not.toBeInTheDocument();
 });

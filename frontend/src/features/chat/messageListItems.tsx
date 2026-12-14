@@ -262,7 +262,7 @@ export const MessageListItem = memo(function MessageListItem({
   formatTimelineTime: (value: string) => string;
   trailingContent?: ReactNode;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (item.role === 'user' && (
     item.content.trimStart().startsWith('计划问题回答：')
     || item.content.trimStart().startsWith('计划执行确认：')
@@ -275,8 +275,8 @@ export const MessageListItem = memo(function MessageListItem({
       <ContextCompactedSeparator
         label={label}
         stats={t('chat.contextCompactedStats', {
-          before: formatTokenCount(item.system_event.before_tokens),
-          after: formatTokenCount(item.system_event.after_tokens),
+          before: formatTokenCount(item.system_event.before_tokens, locale),
+          after: formatTokenCount(item.system_event.after_tokens, locale),
         })}
         timestamp={formatTimelineTime(item.system_event.created_at)}
       />
@@ -289,7 +289,7 @@ export const MessageListItem = memo(function MessageListItem({
       isLastMessage={isLastMessage}
       showTimeSeparator={shouldShowTimeSeparator(item, previous)}
       timeSeparatorLabel={formatTimelineTime(item.created_at)}
-      participantName={item.role === 'user' ? t('chat.you') : activeAgent ? agentDisplayName(activeAgent, t) : 'Assistant'}
+      participantName={item.role === 'user' ? t('chat.you') : activeAgent ? agentDisplayName(activeAgent, t) : t('chat.assistant')}
       agent={activeAgent}
       settings={settings}
       failedLabel={t('chat.failed')}
@@ -335,8 +335,8 @@ function ContextCompactedSeparator({
   );
 }
 
-function formatTokenCount(value: number): string {
-  return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+function formatTokenCount(value: number, locale: string): string {
+  return new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
 }
 
 export function shouldShowAgentWaitingBubble(
@@ -405,7 +405,7 @@ export function WaitingBubble({
       <MessageAvatar agent={agent} settings={settings} isUser={false} />
       <div className="message-body">
         <div className="message-meta">
-          <strong>{agent ? agentDisplayName(agent, t) : 'Assistant'}</strong>
+          <strong>{agent ? agentDisplayName(agent, t) : t('chat.assistant')}</strong>
         </div>
         <div className="message-bubble">
           {isRetrying && retryStatus ? (
@@ -1100,6 +1100,7 @@ function PlanModeHistory({
   onExecute: () => void;
   onRevise: () => void;
 }) {
+  const { t } = useI18n();
   const event = parsePlanModeInteraction(tool.result?.structured_content ?? tool.arguments);
   if (!event) return null;
   const selectedAnswers = parsePlanAnswerMap(submittedAnswer);
@@ -1107,13 +1108,13 @@ function PlanModeHistory({
     return <PlanModeCard event={activeEvent} disabled={disabled || pending} onAnswer={onAnswer} onExecute={onExecute} onRevise={onRevise} />;
   }
   return (
-    <section className="plan-mode-history" aria-label="Plan mode interaction">
+    <section className="plan-mode-history" aria-label={t('chat.planModeInteraction')}>
       {event.type === 'questions' ? event.questions.map((question, index) => (
         <div className="plan-mode-history__question" key={question.id}>
           <strong>{index + 1}. {question.question}</strong>
           <ul>
             {question.options.map((option) => <li className={isPlanOptionSelected(selectedAnswers[question.id], option) ? 'is-selected' : undefined} key={option.id}>{isPlanOptionSelected(selectedAnswers[question.id], option) ? '✓ ' : ''}{option.title}</li>)}
-            {question.allow_custom ? <li className={selectedAnswers[question.id] && !question.options.some((option) => isPlanOptionSelected(selectedAnswers[question.id], option)) ? 'is-selected' : undefined}>{selectedAnswers[question.id] && !question.options.some((option) => isPlanOptionSelected(selectedAnswers[question.id], option)) ? '✓ ' : ''}自定义回答{selectedAnswers[question.id] && !question.options.some((option) => isPlanOptionSelected(selectedAnswers[question.id], option)) ? `：${selectedAnswers[question.id]}` : ''}</li> : null}
+            {question.allow_custom ? <li className={selectedAnswers[question.id] && !question.options.some((option) => isPlanOptionSelected(selectedAnswers[question.id], option)) ? 'is-selected' : undefined}>{selectedAnswers[question.id] && !question.options.some((option) => isPlanOptionSelected(selectedAnswers[question.id], option)) ? '✓ ' : ''}{t('chat.planModeCustomAnswer')}{selectedAnswers[question.id] && !question.options.some((option) => isPlanOptionSelected(selectedAnswers[question.id], option)) ? `: ${selectedAnswers[question.id]}` : ''}</li> : null}
           </ul>
         </div>
       )) : event.type === 'ready' ? (

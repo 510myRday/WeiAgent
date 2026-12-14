@@ -701,7 +701,7 @@ function ExecutionHistory({
               <span>{t('scheduling.model')}: {execution.provider_name ?? provider?.name ?? agent?.model_provider_id ?? '—'} / {execution.model_id ?? agent?.model_id ?? '—'}</span>
               {execution.started_at ? <span>{t('scheduling.startedAt')}: {formatDate(execution.started_at, locale)}</span> : null}
               {execution.finished_at ? <span>{t('scheduling.finishedAt')}: {formatDate(execution.finished_at, locale)}</span> : null}
-              {execution.started_at && execution.finished_at ? <span><Clock3 size={14} />{t('scheduling.duration')}: {formatDuration(execution.started_at, execution.finished_at, locale)}</span> : null}
+              {execution.started_at && execution.finished_at ? <span><Clock3 size={14} />{t('scheduling.duration')}: {formatDuration(execution.started_at, execution.finished_at, t)}</span> : null}
             </div>
             <div className="scheduling-history-status">
               {execution.trigger_type === 'manual' ? <span className="scheduling-trigger-badge">{t('scheduling.manualExecution')}</span> : null}
@@ -756,7 +756,7 @@ function HeartbeatExecutionHistory({
               <span>{t('scheduling.model')}: {execution.provider_name ?? provider?.name ?? agent?.model_provider_id ?? '—'} / {execution.model_id ?? agent?.model_id ?? '—'}</span>
               {execution.started_at ? <span>{t('scheduling.startedAt')}: {formatDate(execution.started_at, locale)}</span> : null}
               {execution.finished_at ? <span>{t('scheduling.finishedAt')}: {formatDate(execution.finished_at, locale)}</span> : null}
-              {execution.started_at && execution.finished_at ? <span><Clock3 size={14} />{t('scheduling.duration')}: {formatDuration(execution.started_at, execution.finished_at, locale)}</span> : null}
+              {execution.started_at && execution.finished_at ? <span><Clock3 size={14} />{t('scheduling.duration')}: {formatDuration(execution.started_at, execution.finished_at, t)}</span> : null}
             </div>
             <div className="scheduling-history-status">
               <span className={`scheduling-status-badge is-${status.kind}`}><status.icon size={14} />{status.label}</span>
@@ -792,14 +792,14 @@ function agentName(agents: Agent[], id: string, t: Translate) {
   return agent ? agentDisplayName(agent, t) : id;
 }
 function formatDate(value: string, locale: string) { return new Date(value).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US'); }
-function formatDuration(start: string, finish: string, locale: string) {
+function formatDuration(start: string, finish: string, t: Translate) {
   const milliseconds = Math.max(0, new Date(finish).getTime() - new Date(start).getTime());
-  if (milliseconds < 1000) return locale === 'zh' ? `${milliseconds} 毫秒` : `${milliseconds} ms`;
+  if (milliseconds < 1000) return t('scheduling.durationMs', { ms: milliseconds });
   const seconds = milliseconds / 1000;
-  if (seconds < 60) return locale === 'zh' ? `${seconds.toFixed(1)} 秒` : `${seconds.toFixed(1)} s`;
+  if (seconds < 60) return t('scheduling.durationSeconds', { seconds: seconds.toFixed(1) });
   const minutes = Math.floor(seconds / 60);
   const remainder = Math.round(seconds % 60);
-  return locale === 'zh' ? `${minutes} 分 ${remainder} 秒` : `${minutes}m ${remainder}s`;
+  return t('scheduling.durationMinutesSeconds', { minutes, seconds: remainder });
 }
 function parseInterval(value: string) { const match = value.trim().match(/^(\d+)\s*([smhd]?)$/i); if (!match) return 0; const unit = match[2].toLowerCase(); const multiplier = unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1; return Number(match[1]) * multiplier; }
 function formatInterval(seconds: number) { if (seconds % 86400 === 0) return `${seconds / 86400}d`; if (seconds % 3600 === 0) return `${seconds / 3600}h`; if (seconds % 60 === 0) return `${seconds / 60}m`; return `${seconds}s`; }

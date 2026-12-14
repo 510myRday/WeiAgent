@@ -130,8 +130,9 @@ export function ApiQualityGrid({
   quality: IpProxyQuality;
   isTesting: boolean;
 }) {
+  const { t } = useI18n();
   return (
-    <div className="ip-proxy-quality-grid" aria-label="API quality">
+    <div className="ip-proxy-quality-grid" aria-label={t('ipProxy.apiQuality')}>
       {QUALITY_API_ITEMS.map((item) => {
         const probe: IpProxyQualityProbe = quality?.[item.key] ?? {
           status: 'unchecked',
@@ -141,7 +142,7 @@ export function ApiQualityGrid({
         const state = isTesting ? 'testing' : probe.status;
         const value = isTesting ? '...' : probe.status === 'available' && probe.latency_ms != null
           ? `${probe.latency_ms} ms`
-          : probe.status === 'error' ? 'ERROR' : '--';
+          : probe.status === 'error' ? t('ipProxy.qualityError') : '--';
         return (
           <span
             key={item.key}
@@ -170,7 +171,7 @@ export function ApiQualityLegend() {
       ))}
       <span className="ip-proxy-quality-legend-item is-error">
         <i aria-hidden="true" />
-        ERROR
+        {t('ipProxy.qualityError')}
       </span>
     </div>
   );

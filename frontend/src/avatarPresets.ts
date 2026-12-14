@@ -2,20 +2,20 @@ import type { AvatarIcon } from './types';
 
 export type AvatarPreset = {
   id: string;
-  label: string;
+  labelKey: string;
   icon: AvatarIcon;
 };
 
 export const AVATAR_PRESETS: AvatarPreset[] = [
-  { id: 'default', label: '经典机器人', icon: 'bot' },
-  { id: 'sparkle', label: '星光闪耀', icon: 'sparkles' },
-  { id: 'energy', label: '能量闪电', icon: 'zap' },
-  { id: 'love', label: '爱心守护', icon: 'heart' },
-  { id: 'star', label: '超级之星', icon: 'star' },
-  { id: 'happy', label: '开心笑脸', icon: 'smile' },
-  { id: 'chief', label: '首席专家', icon: 'crown' },
-  { id: 'thinker', label: '深度思考', icon: 'brain' },
-  { id: 'navigator', label: '方向导航', icon: 'compass' },
+  { id: 'default', labelKey: 'agentConfig.avatarPreset.default', icon: 'bot' },
+  { id: 'sparkle', labelKey: 'agentConfig.avatarPreset.sparkle', icon: 'sparkles' },
+  { id: 'energy', labelKey: 'agentConfig.avatarPreset.energy', icon: 'zap' },
+  { id: 'love', labelKey: 'agentConfig.avatarPreset.love', icon: 'heart' },
+  { id: 'star', labelKey: 'agentConfig.avatarPreset.star', icon: 'star' },
+  { id: 'happy', labelKey: 'agentConfig.avatarPreset.happy', icon: 'smile' },
+  { id: 'chief', labelKey: 'agentConfig.avatarPreset.chief', icon: 'crown' },
+  { id: 'thinker', labelKey: 'agentConfig.avatarPreset.thinker', icon: 'brain' },
+  { id: 'navigator', labelKey: 'agentConfig.avatarPreset.navigator', icon: 'compass' },
 ];
 
 // The source image is intentionally kept as one asset. Each avatar is cropped

@@ -163,9 +163,10 @@ function TokenCompact({
   value: number;
   className?: string;
 }) {
+  const { locale } = useI18n();
   return (
-    <span className={className} title={formatCompactNumber(value)}>
-      {formatTokenCompact(value)}
+    <span className={className} title={formatCompactNumber(value, locale)}>
+      {formatTokenCompact(value, locale)}
     </span>
   );
 }
@@ -209,7 +210,7 @@ export function MonitorPanel({
   onOpenMain,
   onBackToList,
 }: MonitorPanelProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { toast } = useFeedback();
   const { copied, copy } = useClipboard(2000);
 
@@ -407,9 +408,10 @@ export function MonitorPanel({
   const rangeEnd = total === 0 ? 0 : Math.min(page * pageSize, total);
   const pageItems = useMemo(() => buildPageItems(page, totalPages), [page, totalPages]);
 
+  const truncationMarker = t('llmLogs.truncationMarker');
   const formattedResponse = useMemo(() => (
-    selectedLog?.raw_response ? formatLlmResponse(selectedLog.raw_response) : null
-  ), [selectedLog?.raw_response]);
+    selectedLog?.raw_response ? formatLlmResponse(selectedLog.raw_response, truncationMarker) : null
+  ), [selectedLog?.raw_response, truncationMarker]);
 
   async function handleToggleLogging(enabled: boolean) {
     setIsSavingToggle(true);
@@ -449,9 +451,9 @@ export function MonitorPanel({
 
   function handleCopy() {
     const text = activeTab === 'request'
-      ? formatRawJson(selectedLog?.raw_request)
+      ? formatRawJson(selectedLog?.raw_request, truncationMarker)
       : (selectedLog?.raw_response
-        ? (formattedResponse?.formatted || formatRawJson(selectedLog.raw_response))
+        ? (formattedResponse?.formatted || formatRawJson(selectedLog.raw_response, truncationMarker))
         : selectedLog?.error || '');
     if (!text) return;
     void copy(text);
@@ -764,14 +766,14 @@ export function MonitorPanel({
                 <span className="monitor-metric-icon" aria-hidden="true"><Hash size={14} /></span>
                 <span className="monitor-metric-label">{t('llmLogs.metricRequests')}</span>
               </div>
-              <strong className="monitor-metric-value mono">{formatCompactNumber(summary.request_count)}</strong>
+              <strong className="monitor-metric-value mono">{formatCompactNumber(summary.request_count, locale)}</strong>
               <span className="monitor-metric-sub">
                 <span className="monitor-metric-sub-strong is-success">
-                  {t('llmLogs.metricSuccess')} {formatCompactNumber(summary.success_count)}
+                  {t('llmLogs.metricSuccess')} {formatCompactNumber(summary.success_count, locale)}
                 </span>
                 <span className="monitor-metric-dot" aria-hidden="true">·</span>
                 <span className="monitor-metric-sub-strong is-error">
-                  {t('llmLogs.metricErrors')} {formatCompactNumber(summary.error_count)}
+                  {t('llmLogs.metricErrors')} {formatCompactNumber(summary.error_count, locale)}
                 </span>
               </span>
               <span className="monitor-metric-sub monitor-metric-rate">
@@ -929,7 +931,7 @@ export function MonitorPanel({
                   const agent = resolveAgent(log, agentById, agentByName);
                   const agentName = resolveAgentName(log, agentById, agentByName, t);
                   const cost = calculateCostUsd(log, providers);
-                  const { date, time } = formatDateParts(log.created_at);
+                  const { date, time } = formatDateParts(log.created_at, locale);
                   const hasPayload = Boolean(log.has_payload);
                   const disabledHint = settings.llm_log_enabled
                     ? t('llmLogs.noPayloadHistoricHint')
@@ -969,8 +971,8 @@ export function MonitorPanel({
                           <span className="monitor-empty-metric">{t('llmLogs.unknown')}</span>
                         ) : (
                           <SplitValue
-                            left={formatTokenCount(log.input_tokens, t)}
-                            right={formatTokenCount(log.output_tokens, t)}
+                            left={formatTokenCount(log.input_tokens, t, locale)}
+                            right={formatTokenCount(log.output_tokens, t, locale)}
                             leftMono
                             rightMono
                           />
@@ -981,8 +983,8 @@ export function MonitorPanel({
                           <span className="monitor-empty-metric">{t('llmLogs.unknown')}</span>
                         ) : (
                           <SplitValue
-                            left={formatTokenCount(log.cache_read_tokens, t)}
-                            right={formatTokenCount(log.cache_write_tokens, t)}
+                            left={formatTokenCount(log.cache_read_tokens, t, locale)}
+                            right={formatTokenCount(log.cache_write_tokens, t, locale)}
                             leftMono
                             rightMono
                           />
@@ -1098,7 +1100,7 @@ export function MonitorPanel({
               <div className="monitor-detail-metric">
                 <span className="monitor-detail-metric-label">{t('llmLogs.time')}</span>
                 <span className="monitor-detail-metric-value">
-                  {new Date(selectedLog.created_at).toLocaleString()}
+                  {new Date(selectedLog.created_at).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')}
                 </span>
               </div>
               <div className="monitor-detail-metric">
@@ -1122,25 +1124,25 @@ export function MonitorPanel({
               <div className="monitor-detail-metric">
                 <span className="monitor-detail-metric-label">{t('llmLogs.inputTokens')}</span>
                 <span className="monitor-detail-metric-value mono">
-                  {formatTokenCount(selectedLog.input_tokens, t)}
+                  {formatTokenCount(selectedLog.input_tokens, t, locale)}
                 </span>
               </div>
               <div className="monitor-detail-metric">
                 <span className="monitor-detail-metric-label">{t('llmLogs.outputTokens')}</span>
                 <span className="monitor-detail-metric-value mono">
-                  {formatTokenCount(selectedLog.output_tokens, t)}
+                  {formatTokenCount(selectedLog.output_tokens, t, locale)}
                 </span>
               </div>
               <div className="monitor-detail-metric">
                 <span className="monitor-detail-metric-label">{t('llmLogs.cacheReadTokens')}</span>
                 <span className="monitor-detail-metric-value mono">
-                  {formatTokenCount(selectedLog.cache_read_tokens, t)}
+                  {formatTokenCount(selectedLog.cache_read_tokens, t, locale)}
                 </span>
               </div>
               <div className="monitor-detail-metric">
                 <span className="monitor-detail-metric-label">{t('llmLogs.cacheWriteTokens')}</span>
                 <span className="monitor-detail-metric-value mono">
-                  {formatTokenCount(selectedLog.cache_write_tokens, t)}
+                  {formatTokenCount(selectedLog.cache_write_tokens, t, locale)}
                 </span>
               </div>
               <div className="monitor-detail-metric is-accent">
@@ -1204,11 +1206,11 @@ export function MonitorPanel({
                 </IconButton>
                 {activeTab === 'request' ? (
                   <pre className="llm-logs-content monitor-detail-code">
-                    {formatRawJson(selectedLog.raw_request)}
+                    {formatRawJson(selectedLog.raw_request, truncationMarker)}
                   </pre>
                 ) : (
                   <pre className="llm-logs-content monitor-detail-code">
-                    {formattedResponse?.formatted || selectedLog.error || '(empty)'}
+                    {formattedResponse?.formatted || selectedLog.error || t('llmLogs.emptyPayload')}
                   </pre>
                 )}
               </div>

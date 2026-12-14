@@ -59,7 +59,7 @@ describe('normalizeLooseStrongMarkdown', () => {
 
 describe('normalizeChannelFileMarkers', () => {
   it('turns workspace file markers into download links', () => {
-    expect(normalizeChannelFileMarkers('报告：[[file:attachments/报告.pdf]]')).toBe(
+    expect(normalizeChannelFileMarkers('报告：[[file:attachments/报告.pdf]]', '附件')).toBe(
       '报告：[📎 报告.pdf](weiagent-file:attachments%2F%E6%8A%A5%E5%91%8A.pdf)',
     );
   });
@@ -72,6 +72,6 @@ describe('normalizeChannelFileMarkers', () => {
       '`[[file:b.pdf]]`',
       '\\[[file:c.pdf]]',
     ].join('\n');
-    expect(normalizeChannelFileMarkers(content)).toBe(content);
+    expect(normalizeChannelFileMarkers(content, '附件')).toBe(content);
   });
 });

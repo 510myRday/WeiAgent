@@ -46,6 +46,7 @@ import {
   updateToolDefaults,
 } from '../../api';
 import { useI18n } from '../../i18n';
+import { formatDateTime } from '../../utils/format';
 import { useClipboard } from '../../hooks/useClipboard';
 import { AutoSaveIndicator, Button, IconButton, InheritToggle } from '../../components/ui';
 import { mergeToolsConfig } from './web-search/utils';
@@ -75,7 +76,7 @@ export function CodingAgentToolSettings({
   agentId,
   onBack,
 }: CodingAgentToolSettingsProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const pairingTokenClipboard = useClipboard();
   const pairingUrlClipboard = useClipboard();
   const [config, setConfig] = useState<AgentToolsConfig | null>(null);
@@ -1233,13 +1234,11 @@ export function CodingAgentToolSettings({
                             <strong>{thread.title}</strong>
                             <div className="coding-agent-thread-meta">
                               <span className={`coding-agent-chip${active ? ' is-ok' : ' is-muted'}`}>
-                                {t(`tools.codingAgent.threadStatuses.${thread.status}`) === `tools.codingAgent.threadStatuses.${thread.status}`
-                                  ? thread.status
-                                  : t(`tools.codingAgent.threadStatuses.${thread.status}`)}
+                                {t(`tools.codingAgent.threadStatuses.${thread.status}`, undefined, t('common.unknown'))}
                               </span>
                               {thread.provider_instance_id ? <span>{thread.provider_instance_id}</span> : null}
                               {thread.model ? <span>{thread.model}</span> : null}
-                              {thread.updated_at ? <span>{new Date(thread.updated_at).toLocaleString()}</span> : null}
+                              {thread.updated_at ? <span>{formatDateTime(thread.updated_at, locale)}</span> : null}
                             </div>
                           </div>
                           <div className="coding-agent-thread-actions">
@@ -1339,7 +1338,7 @@ export function CodingAgentToolSettings({
                         : t('tools.mcp.never')}
                     </strong>
                   </div>
-                  <div className="mcp-summary-item"><span>{t('tools.codingAgent.lastSync')}</span><strong>{activeServer.last_synced_at ? new Date(activeServer.last_synced_at).toLocaleString() : t('tools.mcp.never')}</strong></div>
+                  <div className="mcp-summary-item"><span>{t('tools.codingAgent.lastSync')}</span><strong>{activeServer.last_synced_at ? formatDateTime(activeServer.last_synced_at, locale) : t('tools.mcp.never')}</strong></div>
                   <div className="mcp-summary-item"><span>{t('tools.codingAgent.connectionState')}</span><strong>{activeServer.enabled ? t('tools.codingAgent.connectionEnabled') : t('tools.codingAgent.connectionDisabled')}</strong></div>
                   <div className="mcp-summary-item"><span>{t('tools.codingAgent.mcpTools')}</span><strong>{activeServer.tools.length}</strong></div>
                 </div>

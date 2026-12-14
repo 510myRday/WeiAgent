@@ -174,7 +174,7 @@ export function SkillDescription({ description, sourceSkill }: { description: st
 }
 
 export function SkillEditor({ skill, content, selectedPath, onPathChange }: { skill: SkillManifest; content: SkillContent; selectedPath: string; onPathChange: (path: string) => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const previewRequestRef = useRef(0);
   useEffect(() => { const request = previewRequestRef; return () => { ++request.current; }; }, []);
   const [preview, setPreview] = useState(content.content);
@@ -268,7 +268,7 @@ export function SkillEditor({ skill, content, selectedPath, onPathChange }: { sk
       </div>
       <div className="skills-detail-meta">
         <p className="skills-cwd" title={displayPath(content.cwd)}><FolderOpen size={14} /><span>{displayPath(content.cwd)}</span></p>
-        <span className="skills-updated-at">{t('skills.updatedAt')}: {formatDateTime(content.updated_at)}</span>
+        <span className="skills-updated-at">{t('skills.updatedAt')}: {formatDateTime(content.updated_at, locale)}</span>
       </div>
     </section>
   );

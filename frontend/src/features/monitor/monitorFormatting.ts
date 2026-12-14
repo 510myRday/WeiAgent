@@ -1,10 +1,10 @@
 type Translate = (path: string, params?: Record<string, string | number>) => string;
 
-export function formatCompactNumber(value: number) {
-  return value.toLocaleString();
+export function formatCompactNumber(value: number, locale: string) {
+  return value.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
 }
 
-export function formatTokenCompact(value: number) {
+export function formatTokenCompact(value: number, locale: string) {
   const abs = Math.abs(value);
   if (abs >= 1_000_000_000) {
     const scaled = value / 1_000_000_000;
@@ -18,7 +18,7 @@ export function formatTokenCompact(value: number) {
     const scaled = value / 1_000;
     return `${scaled >= 100 ? scaled.toFixed(0) : scaled.toFixed(1).replace(/\.0$/, '')}K`;
   }
-  return value.toLocaleString();
+  return value.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
 }
 
 export function formatSuccessRate(success: number, total: number) {
@@ -27,9 +27,9 @@ export function formatSuccessRate(success: number, total: number) {
   return `${rate.toFixed(1)}%`;
 }
 
-export function formatTokenCount(value: number | undefined, t: Translate) {
+export function formatTokenCount(value: number | undefined, t: Translate, locale: string) {
   if (value == null) return t('llmLogs.unknown');
-  return value.toLocaleString();
+  return value.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
 }
 
 export function formatCostValue(value: number | undefined, t: Translate) {
@@ -53,10 +53,10 @@ export function formatSecondsValue(ms: number | undefined, t: Translate) {
   return `${seconds.toFixed(0)}s`;
 }
 
-export function formatDateParts(value: string) {
+export function formatDateParts(value: string, locale?: string) {
   const date = new Date(value);
   return {
-    date: date.toLocaleDateString(),
-    time: date.toLocaleTimeString(),
+    date: date.toLocaleDateString(locale),
+    time: date.toLocaleTimeString(locale),
   };
 }

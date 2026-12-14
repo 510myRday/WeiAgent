@@ -37,7 +37,7 @@ import type {
   ChatShortcutAction,
 } from '../../types';
 import { AvatarBadge } from '../../components/AvatarPicker';
-import { agentDisplayName } from '../../components/AgentListItem';
+import { agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
 import { Button, Dialog, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import { readChatDraft, writeChatDraft } from './chatDrafts';
@@ -501,7 +501,9 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
           ) : null}
           {showMentions ? (
             <div id={mentionListId} className="group-mention-menu" role="listbox" aria-label={t('group.mentionMember')}>
-              {filteredMembers.length ? filteredMembers.map((agent, index) => (
+              {filteredMembers.length ? filteredMembers.map((agent, index) => {
+                const description = agentDisplayDescription(agent, t).trim();
+                return (
                 <button
                   type="button"
                   key={agent.id}
@@ -515,12 +517,13 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   <AvatarBadge icon={agent.avatar_icon} color={agent.avatar_color} />
                   <span className="group-mention-option-copy">
                     <strong>{agentDisplayName(agent, t)}</strong>
-                    {agent.description.trim() ? (
-                      <small title={agent.description.trim()}>{agent.description.trim()}</small>
+                    {description ? (
+                      <small title={description}>{description}</small>
                     ) : null}
                   </span>
                 </button>
-              )) : <span>{t('group.noMatchingMember')}</span>}
+                );
+              }) : <span>{t('group.noMatchingMember')}</span>}
             </div>
           ) : null}
           <textarea

@@ -336,6 +336,58 @@ impl Store {
         }).await
     }
 
+    pub async fn latest_group_dispatch_child(
+        &self,
+        conversation_id: Uuid,
+        agent_id: Uuid,
+    ) -> AppResult<Option<Uuid>> {
+        self.database
+            .read(move |conn| {
+                let child: Option<String> = conn
+                    .query_row(
+                        "SELECT child_conversation_id
+                         FROM group_dispatches
+                         WHERE conversation_id = ?1
+                           AND json_extract(payload,'$.agent_id') = ?2
+                           AND json_extract(payload,'$.direct') = 0
+                         ORDER BY json_extract(payload,'$.created_at') DESC, rowid DESC
+                         LIMIT 1",
+                        params![conversation_id.to_string(), agent_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                child
+                    .map(|child| super::sql_util::parse_uuid(&child, "child_conversation_id"))
+                    .transpose()
+            })
+            .await
+    }
+
+    pub async fn group_dispatch_for_child(
+        &self,
+        conversation_id: Uuid,
+        child_conversation_id: Uuid,
+    ) -> AppResult<Option<GroupDispatch>> {
+        self.database
+            .read(move |conn| {
+                let payload: Option<String> = conn
+                    .query_row(
+                        "SELECT payload
+                         FROM group_dispatches
+                         WHERE conversation_id = ?1 AND child_conversation_id = ?2
+                         ORDER BY rowid DESC
+                         LIMIT 1",
+                        params![conversation_id.to_string(), child_conversation_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                payload
+                    .map(|payload| serde_json::from_str(&payload).map_err(AppError::from))
+                    .transpose()
+            })
+            .await
+    }
+
     pub async fn active_group_dispatches(&self) -> AppResult<Vec<GroupDispatch>> {
         self.database.read(|conn| {
             let mut stmt = conn.prepare("SELECT payload FROM group_dispatches WHERE json_extract(payload,'$.status') IN ('queued','running','replied','processing') ORDER BY rowid")?;

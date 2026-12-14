@@ -98,7 +98,7 @@ function TaskPlanHistoryCard({
   return (
     <article className="task-plan-history__card">
       <div className="task-plan-history__title-row">
-        <span className="task-plan-history__number" aria-label={`第 ${planNumber} 个任务`}>{planNumber}</span>
+        <span className="task-plan-history__number" aria-label={t('chat.taskPlanNumber', { number: planNumber })}>{planNumber}</span>
         <h3
           className="task-plan-history__title"
           title={plan.explanation || t('tools.taskPlanning.name')}

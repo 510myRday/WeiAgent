@@ -2,12 +2,11 @@ import { isRecord } from '../../utils/isRecord';
 
 type JsonRecord = Record<string, unknown>;
 
-const DISPLAY_TRUNCATION_MARKER = '[..., 此处已截断, ...]';
 
-function normalizeTruncationMarker(raw: string): string {
+function normalizeTruncationMarker(raw: string, truncationMarker: string): string {
   return raw.replace(
     /\[(?:middle truncated|log field truncated|LLM stream log truncated|LLM stream log middle truncated)\]/g,
-    DISPLAY_TRUNCATION_MARKER,
+    truncationMarker,
   );
 }
 
@@ -37,9 +36,9 @@ interface StreamChoice {
   nativeFinishReason?: unknown;
 }
 
-export function formatRawJson(raw: string | undefined): string {
+export function formatRawJson(raw: string | undefined, truncationMarker: string): string {
   if (!raw) return '';
-  const displayRaw = normalizeTruncationMarker(raw);
+  const displayRaw = normalizeTruncationMarker(raw, truncationMarker);
   try {
     return JSON.stringify(JSON.parse(displayRaw), null, 2);
   } catch {
@@ -47,15 +46,15 @@ export function formatRawJson(raw: string | undefined): string {
   }
 }
 
-export function formatLlmResponse(raw: string): FormattedLlmResponse {
+export function formatLlmResponse(raw: string, truncationMarker: string): FormattedLlmResponse {
   const hasTruncationMarker = /\[(?:middle truncated|log field truncated|LLM stream log truncated|LLM stream log middle truncated)\]/
     .test(raw);
-  const displayRaw = normalizeTruncationMarker(raw);
+  const displayRaw = normalizeTruncationMarker(raw, truncationMarker);
   const payloads = parseSsePayloads(displayRaw);
   if (!payloads) {
     return {
       isStreaming: false,
-      formatted: formatRawJson(displayRaw),
+      formatted: formatRawJson(displayRaw, truncationMarker),
       raw: displayRaw,
     };
   }
@@ -67,7 +66,7 @@ export function formatLlmResponse(raw: string): FormattedLlmResponse {
     ?? { events: payloads };
   if (hasTruncationMarker) {
     aggregated.truncated = true;
-    aggregated.truncation_notice = DISPLAY_TRUNCATION_MARKER;
+    aggregated.truncation_notice = truncationMarker;
   }
 
   return {

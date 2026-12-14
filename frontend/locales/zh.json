@@ -1,7 +1,9 @@
 {
   "brand": {
     "name": "Wei Agent",
-    "tagline": "AI 智能体控制台"
+    "tagline": "AI 智能体控制台",
+    "windowTitle": "Wei Agent · 智能体工作台",
+    "description": "Wei Agent — 专注 AI 智能体、会话、工具与模型服务的智能工作台。"
   },
   "nav": {
     "chat": "聊天",
@@ -26,7 +28,8 @@
     "close": "关闭",
     "retry": "重试",
     "save": "保存",
-    "saving": "保存中..."
+    "saving": "保存中...",
+    "unknown": "未知"
   },
   "dialog": {
     "confirmTitle": "请确认"
@@ -67,6 +70,9 @@
     "startedAt": "开始时间",
     "finishedAt": "完成时间",
     "duration": "耗时",
+    "durationMs": "{ms} 毫秒",
+    "durationSeconds": "{seconds} 秒",
+    "durationMinutesSeconds": "{minutes} 分 {seconds} 秒",
     "statusCompleted": "已完成",
     "statusFailed": "失败",
     "statusCancelled": "已取消",
@@ -110,6 +116,17 @@
     "avatarChange": "选择头像样式",
     "avatarPreview": "智能体头像",
     "avatarColor": "自定义颜色",
+    "avatarPreset": {
+      "default": "经典机器人",
+      "sparkle": "星光闪耀",
+      "energy": "能量闪电",
+      "love": "爱心守护",
+      "star": "超级之星",
+      "happy": "开心笑脸",
+      "chief": "首席专家",
+      "thinker": "深度思考",
+      "navigator": "方向导航"
+    },
     "sectionsLabel": "Agent 配置分类",
     "section": {
       "basic": "基本信息",
@@ -176,9 +193,11 @@
     "closeHtmlPreview": "关闭 HTML 预览",
     "htmlPreviewLimit": "最多只能同时保留 5 个 HTML 预览窗口",
     "ariaLabel": "对话",
+    "assistant": "助手",
     "scrollToBottom": "滚动到最新消息",
     "timeline": "时间定位",
     "taskPlanHistoryCount": "共 {count} 个计划",
+    "taskPlanNumber": "第 {number} 个任务",
     "taskPlanEmpty": "当前会话暂无任务规划",
     "taskPlanLoading": "正在加载计划...",
     "taskPlanCurrentProgress": "当前任务进度 {completed}/{total}",
@@ -199,6 +218,8 @@
     "imageTotalTooLarge": "本次添加的图片总大小不能超过 {size} MB。",
     "imageCountLimit": "每条消息最多添加 {count} 张图片。",
     "imageLoadFailed": "图片加载失败",
+    "downloadFailed": "（下载失败）",
+    "attachment": "附件",
     "openImage": "打开原图",
     "thinking": "思考",
     "thinkingInProgress": "正在思考",
@@ -247,6 +268,7 @@
     "planMode": "意图识别",
     "planModeQuestion": "计划问题",
     "planModeCustomAnswer": "自定义回答",
+    "planModeInteraction": "规划模式交互",
     "planModeContinue": "提交这些回答",
     "planModeGeneratingQuestions": "正在生成计划问题…",
     "planModeReady": "计划已准备好",
@@ -296,7 +318,6 @@
       "saving": "正在保存",
       "saved": "已自动保存",
       "error": "自动保存失败，正在重试",
-      "automatic": "自动保存",
       "invalid": "输入不完整，尚未保存"
     },
     "terminal": {
@@ -863,7 +884,6 @@
       "providerInstalled": "已安装",
       "providerNotInstalled": "未安装",
       "providerVersion": "版本",
-      "providerLogin": "CLI 登录",
       "providerSignedIn": "已登录",
       "providerSignedOut": "未登录",
       "providerLoginUnknown": "未知",
@@ -1048,8 +1068,7 @@
       "copying": "复制中",
       "downloading": "下载中",
       "installing": "安装中",
-      "completed": "已完成",
-      "failed": "失败"
+      "completed": "已完成"
     },
     "importProgress": {
       "files": "文件 {done}/{total}",
@@ -1156,6 +1175,7 @@
     "statusLabel": "状态",
     "latency": "延迟",
     "apiQuality": "接口质量",
+    "qualityError": "错误",
     "qualityLegendLabel": "接口质量：",
     "actions": "操作",
     "neverChecked": "尚未测速",
@@ -1257,8 +1277,26 @@
     "imageResponseFormat": "响应格式",
     "imageInputFidelity": "编辑精度",
     "imageDefault": "无",
+    "imageOption": {
+      "auto": "自动",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "standard": "标准",
+      "hd": "高清",
+      "opaque": "不透明",
+      "transparent": "透明",
+      "vivid": "鲜艳",
+      "natural": "自然",
+      "b64_json": "Base64 JSON",
+      "url": "URL",
+      "png": "PNG",
+      "jpeg": "JPEG",
+      "webp": "WebP"
+    },
     "modelConfigurationEmpty": "在左侧输入模型 ID 后，这里会同步生成配置。",
     "model": "模型",
+    "capabilities": "能力",
     "multimodal": "多模态",
     "thinking": "思考",
     "contextSize": "上下文",
@@ -1430,6 +1468,16 @@
     "retryConnection": "请检查服务是否正在运行，然后重试。",
     "agentActionFailed": "Agent 配置操作失败。",
     "conversationActionFailed": "会话操作失败。",
+    "loadConversationsFailed": "会话列表加载失败。",
+    "loadActiveRunsFailed": "运行状态加载失败。",
+    "loadMessagesFailed": "消息加载失败。",
+    "loadOlderMessagesFailed": "较早消息加载失败。",
+    "cancelRunFailed": "停止运行失败。",
+    "streamFailed": "流式响应中断。",
+    "runStreamFailed": "运行流中断。",
+    "sendFailed": "消息发送失败。",
+    "guideRunFailed": "引导当前运行失败。",
+    "refreshProcessFailed": "后台进程刷新失败。",
     "settingsSaveFailed": "应用设置保存失败。",
     "providerSaveFailed": "模型服务保存失败。",
     "providerDeleteFailed": "模型服务删除失败。",
@@ -1442,7 +1490,6 @@
   "model": {
     "loadFailed": "无法获取模型列表。请检查服务地址和 API Key，然后重试；也可以手动输入模型 ID。"
   },
-  "mobile": {},
   "lang": {
     "switchTo": "切换到英文",
     "switchToZh": "切换到中文"
@@ -1452,6 +1499,8 @@
     "saveLoggingFailed": "日志设置保存失败。",
     "payloadLoadFailed": "请求详情加载失败。",
     "empty": "暂无请求记录。发送消息后会在此列出每次模型调用。",
+    "emptyPayload": "（空）",
+    "truncationMarker": "[..., 此处已截断, ...]",
     "request": "请求",
     "response": "响应",
     "error": "错误",
@@ -1656,7 +1705,6 @@
       "running": "执行中",
       "replied": "已回复，等待主智能体",
       "processing": "主智能体处理中",
-      "done": "已完成",
       "completed": "已完成",
       "blocked": "任务受阻",
       "failed": "执行失败",
@@ -1763,7 +1811,11 @@
       "session_paused": "会话暂停，稍后自动恢复",
       "expired": "登录已过期",
       "error": "连接异常",
-      "binding_invalid": "绑定失效"
+      "binding_invalid": "绑定失效",
+      "verify_code_blocked": "需要验证码",
+      "auth_rejected": "授权被拒绝",
+      "auth_invalid": "授权已失效",
+      "binded_redirect": "已在其他客户端绑定"
     },
     "commands": {
       "mention": "指定一个或多个群成员，成员名后加空格",

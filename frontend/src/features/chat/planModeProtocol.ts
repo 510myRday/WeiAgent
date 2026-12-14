@@ -25,7 +25,7 @@ export function parsePlanModeInteraction(value: unknown): PlanModeEvent | null {
   }
   if (r.status === 'ready' && r.plan && typeof r.plan === 'object') {
     const p = r.plan as Record<string, unknown>;
-    return { type: 'ready', title: text(p.title) || 'Plan ready', summary: text(p.summary), steps: Array.isArray(p.steps) ? p.steps.map(text).filter(Boolean) : [], assumptions: Array.isArray(p.assumptions) ? p.assumptions.map(text).filter(Boolean) : [] };
+    return { type: 'ready', title: text(p.title), summary: text(p.summary), steps: Array.isArray(p.steps) ? p.steps.map(text).filter(Boolean) : [], assumptions: Array.isArray(p.assumptions) ? p.assumptions.map(text).filter(Boolean) : [] };
   }
   return null;
 }

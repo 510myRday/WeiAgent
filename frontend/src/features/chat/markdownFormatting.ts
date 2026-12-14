@@ -30,7 +30,7 @@ export function normalizeLooseStrongMarkdown(content: string): string {
 }
 
 /** Turn channel file markers into download links without touching code examples. */
-export function normalizeChannelFileMarkers(content: string): string {
+export function normalizeChannelFileMarkers(content: string, attachmentLabel: string): string {
   const parts = content.split(/(\r\n|\r|\n)/);
   let fence: { marker: string; length: number } | null = null;
 
@@ -55,13 +55,13 @@ export function normalizeChannelFileMarkers(content: string): string {
       continue;
     }
 
-    parts[index] = normalizeFileMarkersOutsideInlineCode(line);
+    parts[index] = normalizeFileMarkersOutsideInlineCode(line, attachmentLabel);
   }
 
   return parts.join('');
 }
 
-function normalizeFileMarkersOutsideInlineCode(line: string): string {
+function normalizeFileMarkersOutsideInlineCode(line: string, attachmentLabel: string): string {
   let result = '';
   let plainStart = 0;
   let cursor = 0;
@@ -79,21 +79,21 @@ function normalizeFileMarkersOutsideInlineCode(line: string): string {
 
     if (closingEnd === -1) continue;
 
-    result += replaceFileMarkers(line.slice(plainStart, openingStart));
+    result += replaceFileMarkers(line.slice(plainStart, openingStart), attachmentLabel);
     result += line.slice(openingStart, closingEnd);
     plainStart = closingEnd;
     cursor = closingEnd;
   }
 
-  return result + replaceFileMarkers(line.slice(plainStart));
+  return result + replaceFileMarkers(line.slice(plainStart), attachmentLabel);
 }
 
-function replaceFileMarkers(value: string): string {
+function replaceFileMarkers(value: string, attachmentLabel: string): string {
   return value.replace(/\[\[file:([^\]\r\n]+)\]\]/gi, (match, rawPath: string, offset: number) => {
     if (isEscapedMarkdownCharacter(value, offset)) return match;
     const path = rawPath.trim();
     if (!path) return match;
-    const name = path.split(/[\\/]/).pop()?.trim().replace(/[[\]\r\n]/g, ' ') || '附件';
+    const name = path.split(/[\\/]/).pop()?.trim().replace(/[[\]\r\n]/g, ' ') || attachmentLabel;
     return `[📎 ${name}](weiagent-file:${encodeURIComponent(path)})`;
   });
 }

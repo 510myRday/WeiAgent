@@ -55,6 +55,71 @@ struct CodingAgentArgs {
     runtime_mode: Option<CodingAgentRuntimeMode>,
     #[serde(default)]
     timeout_seconds: Option<u64>,
+    #[serde(default)]
+    thread: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CodingAgentThreadTarget {
+    New,
+    Continue,
+    Id(String),
+}
+
+fn parse_thread_target(args: &CodingAgentArgs) -> AppResult<Option<CodingAgentThreadTarget>> {
+    let Some(raw) = args.thread.as_deref() else {
+        return Ok(None);
+    };
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err(AppError::BadRequest(
+            "thread must be \"new\", \"continue\", or a T3 thread id".into(),
+        ));
+    }
+    match value {
+        "new" => Ok(Some(CodingAgentThreadTarget::New)),
+        "continue" => Ok(Some(CodingAgentThreadTarget::Continue)),
+        id => Ok(Some(CodingAgentThreadTarget::Id(id.to_string()))),
+    }
+}
+
+fn validate_thread_action_combination(
+    args: &CodingAgentArgs,
+    thread: Option<&CodingAgentThreadTarget>,
+) -> AppResult<()> {
+    if thread.is_some() && args.action != CodingAgentAction::Auto {
+        return Err(AppError::BadRequest(
+            "thread can only be combined with action auto/default; use thread=\"new\" or thread=\"continue\" instead of action new/continue/wait/cancel"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn missing_thread_blocked(reason: &str, project_id: &str) -> ToolResult {
+    blocked(
+        reason,
+        "CodingAgentThreadNotFound",
+        Some(json!({"project_id": project_id, "hint": "use thread:\"new\" (or action auto without thread) to start a new thread"})),
+    )
+}
+
+fn explicit_thread_binding(
+    conversation_id: Uuid,
+    mcp_server_id: Uuid,
+    project_id: &str,
+    thread_id: &str,
+    title: String,
+) -> CodingAgentThreadBinding {
+    CodingAgentThreadBinding {
+        conversation_id,
+        mcp_server_id,
+        project_id: project_id.to_string(),
+        thread_id: thread_id.to_string(),
+        title,
+        last_run_id: None,
+        last_status: None,
+    }
 }
 
 #[async_trait]
@@ -62,7 +127,7 @@ impl AgentTool for T3CodeDelegateTool {
     fn definition(&self, _config: &AgentToolsConfig) -> ToolDefinition {
         tool_definition(
             T3_CODE_DELEGATE_TOOL_NAME,
-            "Delegate a software engineering task to a local T3 Code project. T3 Code can run Codex, Claude Code, OpenCode and other coding agents, but the agent must already be installed, running, authorized and signed in inside T3 Code. Use `action:auto` to continue this conversation's existing T3 thread for the selected project or start one, `new` to force a new thread, `wait` to resume waiting for the current thread, and `cancel` to stop it. Supervised approval is the default; a full-access request only works when the user explicitly enabled it in settings. Permission approvals must be completed in the T3 Code UI. The tool waits up to the configured deadline, then returns a summary plus the T3 thread link.",
+            "Delegate a software engineering task to a local T3 Code project. T3 Code can run Codex, Claude Code, OpenCode and other coding agents, but the agent must already be installed, running, authorized and signed in inside T3 Code. Choose session handling explicitly with `thread`: `new` always starts a fresh T3 thread; `continue` reuses this conversation+project's bound thread (blocked with CodingAgentThreadNotFound when no binding exists, so start one with `new`); or pass a thread id to bind and send to that exact thread. Omit `thread` to use `auto`: the conversation's existing binding for this project is reused (continued) when present; otherwise a new thread is started. When T3 returns a projectId for that thread it is validated against the selected project, otherwise no thread-ownership validation is performed. Reuse (`continue`) when continuing the same task, needing prior context, or staying in the same project. Use `new` when the task changes, or when project/provider/model/runtime_mode changes, or when the context must not be polluted. `thread` is only valid with action auto (the default). `action` still supports `new`, `continue`, `wait` and `cancel` for lifecycle control, but do not combine those action values with `thread`. Supervised approval is the default; a full-access request only works when the user explicitly enabled it in settings. Permission approvals must be completed in the T3 Code UI. The tool waits up to the configured deadline, then returns a summary plus the T3 thread link.",
             json!({
                 "type": "object",
                 "properties": {
@@ -76,7 +141,12 @@ impl AgentTool for T3CodeDelegateTool {
                         "type": "string",
                         "enum": ["auto", "new", "continue", "wait", "cancel"],
                         "default": "auto",
-                        "description": "auto reuses this conversation's thread when available; new always launches a thread; wait resumes waiting; cancel stops the bound thread."
+                        "description": "auto/default works with `thread`; new, continue, wait and cancel are lifecycle shortcuts and must not be combined with `thread`."
+                    },
+                    "thread": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Explicit session control: `new` starts a fresh thread, `continue` requires this conversation+project's bound thread, or pass a thread id to bind and reuse that exact thread. Only valid with action auto/default."
                     },
                     "project": {
                         "type": "string",
@@ -560,6 +630,8 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
             "invalid {T3_CODE_DELEGATE_TOOL_NAME} arguments: {error}"
         ))
     })?;
+    let thread = parse_thread_target(&args)?;
+    validate_thread_action_combination(&args, thread.as_ref())?;
     let config = context
         .store
         .read_agent_tools_settings(context.agent_id)
@@ -623,10 +695,9 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
     match args.action {
         CodingAgentAction::Cancel => {
             let Some(binding) = binding else {
-                return Ok(blocked(
+                return Ok(missing_thread_blocked(
                     "This conversation has no T3 thread to cancel for the selected project",
-                    "CodingAgentThreadNotFound",
-                    Some(json!({"project_id": project.id})),
+                    &project.id,
                 ));
             };
             let result = call_tool(
@@ -652,70 +723,183 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
                 Some("已请求 T3 Code 停止当前任务。".to_string()),
                 project.link_hint(),
                 binding,
+                true,
                 false,
                 Some(result),
             ));
         }
         CodingAgentAction::Wait => {
             let Some(mut binding) = binding else {
-                return Ok(blocked(
+                return Ok(missing_thread_blocked(
                     "This conversation has no T3 thread to wait for in the selected project",
-                    "CodingAgentThreadNotFound",
-                    Some(json!({"project_id": project.id})),
+                    &project.id,
                 ));
             };
-            return wait_for_binding(context, server_id, &mut binding, timeout_seconds).await;
+            return wait_for_binding(context, server_id, &mut binding, timeout_seconds, true).await;
         }
         CodingAgentAction::Continue => {
             let Some(mut binding) = binding else {
-                return Ok(blocked(
+                return Ok(missing_thread_blocked(
                     "This conversation has no T3 thread to continue for the selected project",
-                    "CodingAgentThreadNotFound",
-                    Some(json!({"project_id": project.id})),
+                    &project.id,
                 ));
             };
             reject_thread_config_override(&args)?;
             let task = task.expect("validated above");
-            return send_and_wait(context, server_id, &mut binding, task, timeout_seconds).await;
+            return send_and_wait(context, server_id, &mut binding, task, timeout_seconds, true)
+                .await;
         }
-        CodingAgentAction::Auto if binding.is_some() => {
-            let mut binding = binding.expect("matched above");
-            reject_thread_config_override(&args)?;
+        CodingAgentAction::New => {
             let task = task.expect("validated above");
-            return send_and_wait(context, server_id, &mut binding, task, timeout_seconds).await;
-        }
-        CodingAgentAction::Auto | CodingAgentAction::New => {
-            let task = task.expect("validated above");
-            let title = task_title(&task);
-            let model_selection = resolve_model_selection(&args, &config, &capabilities, &project)?;
-            let mut binding = launch_thread(
+            return launch_new_delegate(
                 context,
                 server_id,
                 &project,
-                &title,
                 &task,
-                &model_selection,
+                &args,
+                &config,
+                &capabilities,
                 &runtime_mode,
+                timeout_seconds,
             )
-            .await?;
-            if binding.last_run_id.is_none()
-                || binding
-                    .last_status
-                    .as_deref()
-                    .is_some_and(is_terminal_status)
-            {
-                return finish_thread(
+            .await;
+        }
+        CodingAgentAction::Auto => match thread {
+            Some(CodingAgentThreadTarget::New) => {
+                let task = task.expect("validated above");
+                return launch_new_delegate(
                     context,
                     server_id,
-                    &mut binding,
+                    &project,
+                    &task,
+                    &args,
+                    &config,
+                    &capabilities,
+                    &runtime_mode,
                     timeout_seconds,
-                    project.link_hint(),
                 )
                 .await;
             }
-            wait_for_binding(context, server_id, &mut binding, timeout_seconds).await
-        }
+            Some(CodingAgentThreadTarget::Continue) => {
+                let Some(mut binding) = binding else {
+                    return Ok(missing_thread_blocked(
+                        "This conversation has no T3 thread to continue for the selected project",
+                        &project.id,
+                    ));
+                };
+                reject_thread_config_override(&args)?;
+                let task = task.expect("validated above");
+                return send_and_wait(
+                    context,
+                    server_id,
+                    &mut binding,
+                    task,
+                    timeout_seconds,
+                    true,
+                )
+                .await;
+            }
+            Some(CodingAgentThreadTarget::Id(thread_id)) => {
+                let title = inspect_thread_for_binding(
+                    context,
+                    server_id,
+                    &project.id,
+                    &thread_id,
+                )
+                .await?
+                .unwrap_or_else(|| "T3 Code thread".to_string());
+                let mut binding = explicit_thread_binding(
+                    context.conversation_id,
+                    server_id,
+                    &project.id,
+                    &thread_id,
+                    title,
+                );
+                context.store.upsert_coding_agent_thread(&binding).await?;
+                reject_thread_config_override(&args)?;
+                let task = task.expect("validated above");
+                return send_and_wait(
+                    context,
+                    server_id,
+                    &mut binding,
+                    task,
+                    timeout_seconds,
+                    true,
+                )
+                .await;
+            }
+            None => {
+                if let Some(mut binding) = binding {
+                    reject_thread_config_override(&args)?;
+                    let task = task.expect("validated above");
+                    return send_and_wait(
+                        context,
+                        server_id,
+                        &mut binding,
+                        task,
+                        timeout_seconds,
+                        true,
+                    )
+                    .await;
+                }
+                let task = task.expect("validated above");
+                return launch_new_delegate(
+                    context,
+                    server_id,
+                    &project,
+                    &task,
+                    &args,
+                    &config,
+                    &capabilities,
+                    &runtime_mode,
+                    timeout_seconds,
+                )
+                .await;
+            }
+        },
     }
+}
+
+async fn launch_new_delegate(
+    context: &ToolExecutionContext,
+    server_id: Uuid,
+    project: &CodingAgentProject,
+    task: &str,
+    args: &CodingAgentArgs,
+    config: &CodingAgentToolConfig,
+    capabilities: &CodingAgentCapabilities,
+    runtime_mode: &CodingAgentRuntimeMode,
+    timeout_seconds: u64,
+) -> AppResult<ToolResult> {
+    let title = task_title(task);
+    let model_selection = resolve_model_selection(args, config, capabilities, project)?;
+    let mut binding = launch_thread(
+        context,
+        server_id,
+        project,
+        &title,
+        task,
+        &model_selection,
+        runtime_mode,
+    )
+    .await?;
+    if binding.last_run_id.is_none()
+        || binding
+            .last_status
+            .as_deref()
+            .is_some_and(is_terminal_status)
+    {
+        return finish_thread(
+            context,
+            server_id,
+            &mut binding,
+            timeout_seconds,
+            project.link_hint(),
+            false,
+        )
+        .await;
+    }
+    wait_for_binding(context, server_id, &mut binding, timeout_seconds, false).await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -781,10 +965,55 @@ fn resolve_timeout(requested: Option<u64>, config: &CodingAgentToolConfig) -> Ap
 fn reject_thread_config_override(args: &CodingAgentArgs) -> AppResult<()> {
     if args.provider.is_some() || args.model.is_some() || args.runtime_mode.is_some() {
         return Err(AppError::BadRequest(
-            "provider, model and runtime_mode cannot change on an existing T3 thread; use action:\"new\" to launch a new thread".to_string(),
+            "provider, model and runtime_mode cannot change on an existing T3 thread; use thread:\"new\" or action:\"new\" to launch a new thread"
+                .to_string(),
         ));
     }
     Ok(())
+}
+
+/// Validate the T3 thread-read response when binding an explicit thread id.
+/// Returns the thread title when the response provides it. When T3 does not
+/// expose a projectId for the thread, ownership cannot be checked and binding
+/// proceeds (the tool description documents this limitation).
+fn validate_thread_project_response(
+    project_id: &str,
+    thread_id: &str,
+    response: &Value,
+) -> AppResult<Option<String>> {
+    let Some(thread) = response.get("thread") else {
+        return Ok(None);
+    };
+    if let Some(actual_project_id) = thread.get("projectId").and_then(Value::as_str) {
+        if actual_project_id != project_id {
+            return Err(AppError::BadRequest(format!(
+                "T3 thread '{thread_id}' belongs to project '{actual_project_id}', not '{project_id}'"
+            )));
+        }
+    }
+    Ok(thread
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_string))
+}
+
+async fn inspect_thread_for_binding(
+    context: &ToolExecutionContext,
+    server_id: Uuid,
+    project_id: &str,
+    thread_id: &str,
+) -> AppResult<Option<String>> {
+    let response = call_tool(
+        context,
+        server_id,
+        "t3_thread_read",
+        json!({
+            "threadId": thread_id,
+            "limit": 1
+        }),
+    )
+    .await?;
+    validate_thread_project_response(project_id, thread_id, &response)
 }
 
 pub(crate) async fn load_capabilities(
@@ -1187,6 +1416,7 @@ async fn send_and_wait(
     binding: &mut CodingAgentThreadBinding,
     task: String,
     timeout_seconds: u64,
+    reused: bool,
 ) -> AppResult<ToolResult> {
     let response = call_tool(
         context,
@@ -1208,7 +1438,7 @@ async fn send_and_wait(
         .and_then(Value::as_str)
         .map(str::to_string);
     context.store.upsert_coding_agent_thread(binding).await?;
-    wait_for_binding(context, server_id, binding, timeout_seconds).await
+    wait_for_binding(context, server_id, binding, timeout_seconds, reused).await
 }
 
 async fn wait_for_binding(
@@ -1216,12 +1446,13 @@ async fn wait_for_binding(
     server_id: Uuid,
     binding: &mut CodingAgentThreadBinding,
     timeout_seconds: u64,
+    reused: bool,
 ) -> AppResult<ToolResult> {
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return finish_thread(context, server_id, binding, 0, None).await;
+            return finish_thread(context, server_id, binding, 0, None, reused).await;
         }
         let remaining_ms = deadline.saturating_duration_since(now).as_millis() as u64;
         let wait_ms = remaining_ms.clamp(1_000, WAIT_SLICE_MS);
@@ -1258,13 +1489,13 @@ async fn wait_for_binding(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if status == "waiting" {
-            let result = finish_thread(context, server_id, binding, 0, None).await?;
+            let result = finish_thread(context, server_id, binding, 0, None, reused).await?;
             if tool_result_status(&result) != Some("running") {
                 return Ok(result);
             }
         }
         if !timed_out && (is_terminal_status(&status) || status == "idle") {
-            return finish_thread(context, server_id, binding, 0, None).await;
+            return finish_thread(context, server_id, binding, 0, None, reused).await;
         }
         if !timed_out && !is_active_status(&status) {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1278,6 +1509,7 @@ async fn finish_thread(
     binding: &mut CodingAgentThreadBinding,
     _unused_timeout: u64,
     link_hint: Option<String>,
+    reused: bool,
 ) -> AppResult<ToolResult> {
     let read = call_tool(
         context,
@@ -1357,6 +1589,7 @@ async fn finish_thread(
                 ),
                 link,
                 binding.clone(),
+                reused,
                 false,
                 Some(read),
             ));
@@ -1387,6 +1620,7 @@ async fn finish_thread(
             ),
             link,
             binding.clone(),
+            reused,
             false,
             Some(json!({"thread": read, "questions": questions})),
         ));
@@ -1418,6 +1652,7 @@ async fn finish_thread(
             ),
             link,
             binding.clone(),
+            reused,
             failed,
             Some(read),
         ));
@@ -1431,6 +1666,7 @@ async fn finish_thread(
         ),
         link,
         binding.clone(),
+        reused,
         false,
         Some(read),
     ))
@@ -1493,6 +1729,7 @@ fn binding_result(
     message: Option<String>,
     link: Option<String>,
     binding: CodingAgentThreadBinding,
+    reused: bool,
     is_error: bool,
     extra: Option<Value>,
 ) -> ToolResult {
@@ -1527,6 +1764,7 @@ fn binding_result(
         "run_id": binding.last_run_id,
         "title": binding.title,
         "link": link,
+        "reused": reused,
         "needs_approval": status == "needs_approval",
         "needs_input": status == "needs_input",
         "detail": extra
@@ -1678,6 +1916,98 @@ mod tests {
             CodingAgentAction::Cancel
         );
         assert!(serde_json::from_value::<CodingAgentArgs>(json!({"prompt": "x"})).is_err());
+    }
+
+    #[test]
+    fn parses_thread_targets_and_rejects_action_conflicts() {
+        assert_eq!(parse_thread_target(&parse_args(json!({}))).unwrap(), None);
+        assert_eq!(
+            parse_thread_target(&parse_args(json!({"thread": "new"}))).unwrap(),
+            Some(CodingAgentThreadTarget::New)
+        );
+        assert_eq!(
+            parse_thread_target(&parse_args(json!({"thread": "continue"}))).unwrap(),
+            Some(CodingAgentThreadTarget::Continue)
+        );
+        assert_eq!(
+            parse_thread_target(&parse_args(json!({"thread": "thread-123"}))).unwrap(),
+            Some(CodingAgentThreadTarget::Id("thread-123".to_string()))
+        );
+        assert!(parse_thread_target(&parse_args(json!({"thread": ""}))).is_err());
+        assert!(serde_json::from_value::<CodingAgentArgs>(json!({"thread": 42})).is_err());
+
+        let args = parse_args(json!({"thread": "new", "action": "new"}));
+        let thread = parse_thread_target(&args).unwrap();
+        assert!(validate_thread_action_combination(&args, thread.as_ref()).is_err());
+        let args = parse_args(json!({"thread": "thread-123", "action": "auto"}));
+        let thread = parse_thread_target(&args).unwrap();
+        assert!(validate_thread_action_combination(&args, thread.as_ref()).is_ok());
+    }
+
+    #[test]
+    fn validates_explicit_thread_project_ownership() {
+        assert_eq!(
+            validate_thread_project_response(
+                "project-a",
+                "thread-1",
+                &json!({"thread": {"projectId": "project-a", "title": "Fix tests"}})
+            )
+            .unwrap()
+            .as_deref(),
+            Some("Fix tests")
+        );
+        let error = validate_thread_project_response(
+            "project-a",
+            "thread-1",
+            &json!({"thread": {"projectId": "project-b"}}),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("belongs to project"));
+        assert_eq!(
+            validate_thread_project_response("project-a", "thread-1", &json!({})).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_thread_uses_coding_agent_thread_not_found_code() {
+        let ToolResult::Blocked { code, details, .. } =
+            missing_thread_blocked("no thread", "project-a")
+        else {
+            panic!("expected blocked result");
+        };
+        assert_eq!(code.as_deref(), Some("CodingAgentThreadNotFound"));
+        assert_eq!(
+            details
+                .as_ref()
+                .and_then(|details| details.get("project_id"))
+                .and_then(Value::as_str),
+            Some("project-a")
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_thread_binding_persists_for_conversation_and_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::storage::Store::new(directory.path()).await.unwrap();
+        let conversation_id = Uuid::new_v4();
+        let mcp_server_id = Uuid::new_v4();
+        let binding = explicit_thread_binding(
+            conversation_id,
+            mcp_server_id,
+            "project-a",
+            "thread-123",
+            "Existing task".to_string(),
+        );
+        store.upsert_coding_agent_thread(&binding).await.unwrap();
+        let read = store
+            .read_coding_agent_thread(conversation_id, mcp_server_id, "project-a")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.thread_id, "thread-123");
+        assert_eq!(read.project_id, "project-a");
+        assert_eq!(read.title, "Existing task");
     }
 
     #[test]
@@ -2024,6 +2354,7 @@ mod tests {
                 last_run_id: Some("run-a".to_string()),
                 last_status: Some("completed".to_string()),
             },
+            true,
             false,
             None,
         );

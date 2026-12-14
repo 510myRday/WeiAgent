@@ -390,7 +390,7 @@ export function ProviderEditorForm({
                               >
                                 <option value="">{t('provider.imageDefault')}</option>
                                 {['auto', 'low', 'medium', 'high', 'standard', 'hd'].map((quality) => (
-                                  <option key={quality} value={quality}>{quality}</option>
+                                  <option key={quality} value={quality}>{t(`provider.imageOption.${quality}`)}</option>
                                 ))}
                               </select>
                             </label>
@@ -418,7 +418,7 @@ export function ProviderEditorForm({
                               >
                                 <option value="">{t('provider.imageDefault')}</option>
                                 {['png', 'jpeg', 'webp'].map((format) => (
-                                  <option key={format} value={format}>{format}</option>
+                                  <option key={format} value={format}>{t(`provider.imageOption.${format}`)}</option>
                                 ))}
                               </select>
                             </label>
@@ -432,7 +432,7 @@ export function ProviderEditorForm({
                               >
                                 <option value="">{t('provider.imageDefault')}</option>
                                 {['auto', 'opaque', 'transparent'].map((background) => (
-                                  <option key={background} value={background}>{background}</option>
+                                  <option key={background} value={background}>{t(`provider.imageOption.${background}`)}</option>
                                 ))}
                               </select>
                             </label>
@@ -460,8 +460,8 @@ export function ProviderEditorForm({
                                   aria-label={`${config.model_id} ${t('provider.imageModeration')}`}
                                 >
                                   <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="auto">auto</option>
-                                  <option value="low">low</option>
+                                  <option value="auto">{t('provider.imageOption.auto')}</option>
+                                  <option value="low">{t('provider.imageOption.low')}</option>
                                 </select>
                               </label>
                               <label className="image-model-field">
@@ -473,8 +473,8 @@ export function ProviderEditorForm({
                                   aria-label={`${config.model_id} ${t('provider.imageStyle')}`}
                                 >
                                   <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="vivid">vivid</option>
-                                  <option value="natural">natural</option>
+                                  <option value="vivid">{t('provider.imageOption.vivid')}</option>
+                                  <option value="natural">{t('provider.imageOption.natural')}</option>
                                 </select>
                               </label>
                               <label className="image-model-field">
@@ -486,8 +486,8 @@ export function ProviderEditorForm({
                                   aria-label={`${config.model_id} ${t('provider.imageResponseFormat')}`}
                                 >
                                   <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="b64_json">b64_json</option>
-                                  <option value="url">url</option>
+                                  <option value="b64_json">{t('provider.imageOption.b64_json')}</option>
+                                  <option value="url">{t('provider.imageOption.url')}</option>
                                 </select>
                               </label>
                               <label className="image-model-field">
@@ -499,8 +499,8 @@ export function ProviderEditorForm({
                                   aria-label={`${config.model_id} ${t('provider.imageInputFidelity')}`}
                                 >
                                   <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="low">low</option>
-                                  <option value="high">high</option>
+                                  <option value="low">{t('provider.imageOption.low')}</option>
+                                  <option value="high">{t('provider.imageOption.high')}</option>
                                 </select>
                               </label>
                             </div>

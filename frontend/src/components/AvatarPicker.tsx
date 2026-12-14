@@ -1,4 +1,5 @@
 import type { AvatarIcon } from '../types';
+import { useI18n } from '../i18n';
 import {
   AVATAR_PRESETS,
   avatarBackground,
@@ -54,6 +55,7 @@ export function AvatarPicker({
   colorLabel: string;
   onChange: (next: { icon: AvatarIcon; color: string }) => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="avatar-editor">
       <div className="avatar-editor-preview">
@@ -71,8 +73,8 @@ export function AvatarPicker({
               borderColor: preset.icon === icon ? color : 'transparent',
             }}
             onClick={() => onChange({ icon: preset.icon, color })}
-            title={preset.label}
-            aria-label={preset.label}
+            title={t(preset.labelKey)}
+            aria-label={t(preset.labelKey)}
           >
             <AvatarBadge
               icon={preset.icon}

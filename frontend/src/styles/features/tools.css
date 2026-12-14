@@ -316,6 +316,15 @@
 .skills-group-menu button.is-danger { color: var(--color-danger); }
 .skills-move-menu { top: auto; bottom: calc(100% + 5px); right: 0; }
 
+.skills-status-filter-wrap { position: relative; }
+.skills-status-menu { width: 156px; }
+.skills-status-menu button { justify-content: space-between; }
+.skills-status-menu button.is-selected {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-strong);
+}
+.skills-status-menu button.is-selected svg { color: var(--color-primary); }
+
 .skills-add-actions { gap: 2px; }
 .skills-add-group-button,
 .skills-select-button {
@@ -1358,6 +1367,12 @@
   border-radius: 8px;
   background: var(--surface-main);
   color: var(--color-muted);
+}
+
+.mcp-search-input:focus-within {
+  border-color: var(--border-hover);
+  background: var(--surface-pane);
+  box-shadow: none;
 }
 
 .mcp-search-input input {
@@ -2969,7 +2984,8 @@
 }
 
 .web-search-proxy-picker-dialog__search:focus-within {
-  border-color: var(--color-primary-border);
+  border-color: var(--border-hover);
+  box-shadow: none;
 }
 
 .web-search-proxy-picker-dialog__search input {

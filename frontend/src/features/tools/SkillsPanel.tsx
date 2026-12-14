@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, ListFilter, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
 
 import type { SkillContent, SkillGroupState, SkillImportTask, SkillManifest, SkillOverrides, SkillSettings } from '../../toolTypes';
 import { assignSkillGroup, cleanupSkillOrphans, createSkillGroup, deleteSkill, deleteSkillGroup, importSkill, listIpProxies, listSkillImportTasks, listSkills, pickDirectory, readAgentSkillsConfig, readSkillChanges, readSkillContent, renameSkillGroup, reorderSkillGroupItems, reorderSkillGroups, retrySkillImportTask, updateAgentSkillsConfig, updateSkill, updateSkillEnabled, updateSkillSettings } from '../../api';
@@ -43,6 +43,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
   const [active, setActive] = useSessionState<ActiveSkill | null>(`skill-selection:${embeddedAgentId ?? 'global'}`, null);
   const [filter, setFilter] = useSessionState('skill-filter', '');
   const [statusFilter, setStatusFilter] = useSessionState<'all' | 'enabled' | 'disabled'>('skill-status-filter', 'all');
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [contentError, setContentError] = useState('');
   const [loadRetry, setLoadRetry] = useState(0);
@@ -659,6 +660,35 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                 </IconButton> : null}
                 {!embedded ? (
                   <div className="skills-add-actions">
+                    <div className="skills-status-filter-wrap">
+                      <IconButton
+                        variant="ghost"
+                        type="button"
+                        label={`${t('ux.filterStatus')}: ${t(`ux.skillStatuses.${statusFilter}`)}`}
+                        active={statusFilter !== 'all'}
+                        onClick={() => setStatusMenuOpen((value) => !value)}
+                      >
+                        <ListFilter size={17} />
+                      </IconButton>
+                      {statusMenuOpen ? (
+                        <Menu className="skills-group-menu skills-status-menu" onClose={() => setStatusMenuOpen(false)}>
+                          {(['all', 'enabled', 'disabled'] as const).map((status) => (
+                            <button
+                              key={status}
+                              type="button"
+                              className={statusFilter === status ? 'is-selected' : undefined}
+                              onClick={() => {
+                                setStatusFilter(status);
+                                setStatusMenuOpen(false);
+                              }}
+                            >
+                              <span>{t(`ux.skillStatuses.${status}`)}</span>
+                              {statusFilter === status ? <Check size={14} /> : null}
+                            </button>
+                          ))}
+                        </Menu>
+                      ) : null}
+                    </div>
                     <button type="button" className="skills-add-group-button" onClick={openCreateGroup} disabled={busy} title={t('skills.newGroup')} aria-label={t('skills.newGroup')}>
                       <FolderPlus size={15} />
                     </button>
@@ -671,7 +701,6 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
             )}
           />
           <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchSkills')} />
-          <select className="skill-status-filter" aria-label={t('ux.filterStatus')} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}>{['all', 'enabled', 'disabled'].map((status) => <option key={status} value={status}>{t(`ux.skillStatuses.${status}`)}</option>)}</select>
           {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setLoadRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {selectedSkills.length > 0 && !embedded ? (
             <div className="skills-selection-toolbar">
@@ -889,7 +918,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
               <div key={task.id} className={`skills-import-task is-${task.status}`}>
                 <div className="skills-import-task__title">
                   <strong>{task.kind === 'network' ? t('skills.networkTab') : t('skills.localTab')}</strong>
-                  <span>{task.status === 'failed' ? t('skills.importFailedShort') : t(`skills.importPhase.${task.phase}`)}</span>
+                  <span>{task.status === 'failed' ? t('skills.importFailedShort') : t(`skills.importPhase.${task.phase}`, undefined, t('common.unknown'))}</span>
                 </div>
                 <code title={task.source}>{task.source}</code>
                 {task.status === 'queued' || task.status === 'running' ? (

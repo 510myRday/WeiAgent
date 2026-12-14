@@ -36,7 +36,7 @@ function getByPath(obj: Record<string, unknown>, path: string): string {
 type I18nContextValue = {
   locale: Locale;
   setLocale: (locale: Locale) => void;
-  t: (path: string, params?: Record<string, string | number>) => string;
+  t: (path: string, params?: Record<string, string | number>, fallback?: string) => string;
 };
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -51,12 +51,18 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
-    document.title = locale === 'zh' ? 'Wei Agent · 智能体工作台' : 'Wei Agent · Agent Workspace';
+    const messagesForLocale = messages[locale] as unknown as Record<string, unknown>;
+    document.title = getByPath(messagesForLocale, 'brand.windowTitle');
+    const description = document.querySelector('meta[name="description"]');
+    if (description) {
+      description.setAttribute('content', getByPath(messagesForLocale, 'brand.description'));
+    }
   }, [locale]);
 
   const t = useCallback(
-    (path: string, params?: Record<string, string | number>) => {
+    (path: string, params?: Record<string, string | number>, fallback?: string) => {
       const template = getByPath(messages[locale] as unknown as Record<string, unknown>, path);
+      if (template === path && fallback !== undefined) return fallback;
       if (!params) return template;
       return template.replace(/\{(\w+)\}/g, (match, key: string) => (
         Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : match

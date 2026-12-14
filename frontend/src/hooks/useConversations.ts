@@ -135,7 +135,7 @@ export function useConversations({
   runInterruptedMessage,
   onError,
 }: UseConversationsOptions) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsScopeId, setConversationsScopeId] = useState('');
   const [activeConversationId, setActiveConversationId] = useState('');
@@ -173,6 +173,7 @@ export function useConversations({
   const pendingDeltaRef = useRef('');
   const deltaTimerRef = useRef<number | undefined>(undefined);
   const onErrorRef = useRef(onError);
+  const tRef = useRef(t);
   const activeAgentIdRef = useRef(activeAgentId);
   const activeConversationIdRef = useRef(activeConversationId);
   const planModeCallIdsRef = useRef<Set<string>>(new Set());
@@ -185,6 +186,7 @@ export function useConversations({
   const conversationSnapshotsRef = useRef(initialSnapshots.conversations);
   const conversationRunSnapshotsRef = useRef(initialSnapshots.runs);
   onErrorRef.current = onError;
+  tRef.current = t;
   activeAgentIdRef.current = activeAgentId;
   activeConversationIdRef.current = activeConversationId;
   useEffect(() => {
@@ -408,7 +410,7 @@ export function useConversations({
     } else {
       const message = conversationsResult.reason instanceof Error
         ? conversationsResult.reason.message
-        : 'Failed to load conversations';
+        : tRef.current('error.loadConversationsFailed');
       setConversationsError(message);
       onErrorRef.current?.(message);
     }
@@ -420,7 +422,7 @@ export function useConversations({
       onErrorRef.current?.(
         activeRunsResult.reason instanceof Error
           ? activeRunsResult.reason.message
-          : 'Failed to load active runs',
+          : tRef.current('error.loadActiveRunsFailed'),
       );
     }
     setIsLoadingConversations(false);
@@ -455,7 +457,7 @@ export function useConversations({
       return true;
     } catch (cause) {
       if (requestId === loadChatIdRef.current) {
-        onErrorRef.current?.(cause instanceof Error ? cause.message : 'Failed to load messages');
+        onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.loadMessagesFailed'));
       }
       return false;
     } finally {
@@ -519,7 +521,7 @@ export function useConversations({
       return true;
     } catch (cause) {
       if (requestId === olderMessagesRequestIdRef.current) {
-        onErrorRef.current?.(cause instanceof Error ? cause.message : 'Failed to load older messages');
+        onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.loadOlderMessagesFailed'));
       }
       return false;
     } finally {
@@ -648,7 +650,7 @@ export function useConversations({
           if (agentId) void loadConversationsForAgent(agentId);
         })
         .catch((cause) => {
-          onErrorRef.current?.(cause instanceof Error ? cause.message : 'Failed to cancel run');
+          onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.cancelRunFailed'));
         });
     }
     setMessages((current) => {
@@ -670,7 +672,7 @@ export function useConversations({
         setMessages((current) => {
           return interruptActiveRun(current, runInterruptedMessage, 'error');
         });
-        onErrorRef.current?.(typeof evt.data === 'string' ? evt.data : 'Stream error');
+        onErrorRef.current?.(typeof evt.data === 'string' ? evt.data : tRef.current('error.streamFailed'));
         return;
       }
       if (evt.event === 'done') {
@@ -1013,7 +1015,7 @@ export function useConversations({
           return next;
         });
         setMessages((current) => interruptActiveRun(current, runInterruptedMessage, 'error'));
-        onErrorRef.current?.(cause instanceof Error ? cause.message : 'Run stream failed');
+        onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.runStreamFailed'));
       }
     } finally {
       if (requestId === sendRequestIdRef.current) {
@@ -1222,7 +1224,7 @@ export function useConversations({
             setMessages((current) => {
               return interruptActiveRun(current, runInterruptedMessage, 'error');
             });
-            onErrorRef.current?.(cause instanceof Error ? cause.message : 'Send failed');
+            onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.sendFailed'));
           }
         }
     } finally {
@@ -1377,7 +1379,7 @@ export function useConversations({
       await steerMessageRun(runId, trimmedContent, attachments);
     } catch (cause) {
       removeOptimisticMessage(optimisticClientId);
-      onErrorRef.current?.(cause instanceof Error ? cause.message : 'Failed to guide the active run');
+      onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.guideRunFailed'));
     }
   }, [appendOptimisticSteerMessage, removeOptimisticMessage]);
 
@@ -1401,7 +1403,7 @@ export function useConversations({
         pendingMessagesRef.current = next;
         return next;
       });
-      onErrorRef.current?.(cause instanceof Error ? cause.message : 'Failed to guide the active run');
+      onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.guideRunFailed'));
     }
   }, [appendOptimisticSteerMessage, removeOptimisticMessage]);
 

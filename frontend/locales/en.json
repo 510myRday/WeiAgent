@@ -1,7 +1,9 @@
 {
   "brand": {
     "name": "Wei Agent",
-    "tagline": "AI Agent Console"
+    "tagline": "AI Agent Console",
+    "windowTitle": "Wei Agent · Agent Workspace",
+    "description": "Wei Agent — a focused workspace for AI agents, conversations, tools and model providers."
   },
   "nav": {
     "chat": "Chat",
@@ -26,7 +28,8 @@
     "close": "Close",
     "retry": "Retry",
     "save": "Save",
-    "saving": "Saving..."
+    "saving": "Saving...",
+    "unknown": "Unknown"
   },
   "dialog": {
     "confirmTitle": "Please confirm"
@@ -67,6 +70,9 @@
     "startedAt": "Started",
     "finishedAt": "Finished",
     "duration": "Duration",
+    "durationMs": "{ms} ms",
+    "durationSeconds": "{seconds} s",
+    "durationMinutesSeconds": "{minutes}m {seconds}s",
     "statusCompleted": "Completed",
     "statusFailed": "Failed",
     "statusCancelled": "Cancelled",
@@ -110,6 +116,17 @@
     "avatarChange": "Choose Avatar Style",
     "avatarPreview": "Agent avatar",
     "avatarColor": "Custom color",
+    "avatarPreset": {
+      "default": "Classic robot",
+      "sparkle": "Sparkling",
+      "energy": "Energy bolt",
+      "love": "Heart guardian",
+      "star": "Superstar",
+      "happy": "Happy face",
+      "chief": "Chief expert",
+      "thinker": "Deep thinker",
+      "navigator": "Navigator"
+    },
     "sectionsLabel": "Agent configuration sections",
     "section": {
       "basic": "Basic info",
@@ -176,9 +193,11 @@
     "closeHtmlPreview": "Close HTML preview",
     "htmlPreviewLimit": "Up to 5 HTML preview windows can be kept at the same time",
     "ariaLabel": "Conversation",
+    "assistant": "Assistant",
     "scrollToBottom": "Scroll to latest message",
     "timeline": "Message timeline",
     "taskPlanHistoryCount": "{count} plans",
+    "taskPlanNumber": "Task {number}",
     "taskPlanEmpty": "No task plans in this conversation",
     "taskPlanLoading": "Loading plan...",
     "taskPlanCurrentProgress": "Current task progress {completed}/{total}",
@@ -199,6 +218,8 @@
     "imageTotalTooLarge": "The images in this request must total {size} MB or less.",
     "imageCountLimit": "Each message can contain up to {count} images.",
     "imageLoadFailed": "Image failed to load",
+    "downloadFailed": "(Download failed)",
+    "attachment": "Attachment",
     "openImage": "Open full image",
     "thinking": "Thinking",
     "thinkingInProgress": "Thinking",
@@ -247,6 +268,7 @@
     "planMode": "Intent detection",
     "planModeQuestion": "Planning question",
     "planModeCustomAnswer": "Custom answer",
+    "planModeInteraction": "Plan mode interaction",
     "planModeContinue": "Submit answers",
     "planModeGeneratingQuestions": "Generating planning questions…",
     "planModeReady": "Plan ready",
@@ -346,6 +368,7 @@
     "statusLabel": "Status",
     "latency": "Latency",
     "apiQuality": "API quality",
+    "qualityError": "Error",
     "qualityLegendLabel": "API quality:",
     "actions": "Actions",
     "neverChecked": "Not tested",
@@ -447,8 +470,26 @@
     "imageResponseFormat": "Response format",
     "imageInputFidelity": "Edit fidelity",
     "imageDefault": "None",
+    "imageOption": {
+      "auto": "Auto",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "standard": "Standard",
+      "hd": "HD",
+      "opaque": "Opaque",
+      "transparent": "Transparent",
+      "vivid": "Vivid",
+      "natural": "Natural",
+      "b64_json": "Base64 JSON",
+      "url": "URL",
+      "png": "PNG",
+      "jpeg": "JPEG",
+      "webp": "WebP"
+    },
     "modelConfigurationEmpty": "Add model IDs on the left to create their configuration rows.",
     "model": "Model",
+    "capabilities": "Capabilities",
     "multimodal": "Multimodal",
     "thinking": "Thinking",
     "contextSize": "Context",
@@ -620,6 +661,16 @@
     "retryConnection": "Check that the service is running, then try again.",
     "agentActionFailed": "The agent configuration action failed.",
     "conversationActionFailed": "The conversation action failed.",
+    "loadConversationsFailed": "Failed to load conversations.",
+    "loadActiveRunsFailed": "Failed to load active runs.",
+    "loadMessagesFailed": "Failed to load messages.",
+    "loadOlderMessagesFailed": "Failed to load older messages.",
+    "cancelRunFailed": "Failed to cancel the run.",
+    "streamFailed": "The response stream failed.",
+    "runStreamFailed": "The run stream failed.",
+    "sendFailed": "Failed to send the message.",
+    "guideRunFailed": "Failed to guide the active run.",
+    "refreshProcessFailed": "Failed to refresh the background process.",
     "settingsSaveFailed": "Application settings failed to save.",
     "providerSaveFailed": "The model service failed to save.",
     "providerDeleteFailed": "The model service failed to delete.",
@@ -648,7 +699,6 @@
       "saving": "Saving",
       "saved": "Auto saved",
       "error": "Auto save failed; retrying",
-      "automatic": "Saves automatically",
       "invalid": "Complete the required fields to save"
     },
     "terminal": {
@@ -1215,7 +1265,6 @@
       "providerInstalled": "Installed",
       "providerNotInstalled": "Not installed",
       "providerVersion": "Version",
-      "providerLogin": "CLI sign-in",
       "providerSignedIn": "Signed in",
       "providerSignedOut": "Signed out",
       "providerLoginUnknown": "Unknown",
@@ -1400,8 +1449,7 @@
       "copying": "Copying",
       "downloading": "Downloading",
       "installing": "Installing",
-      "completed": "Completed",
-      "failed": "Failed"
+      "completed": "Completed"
     },
     "importProgress": {
       "files": "Files {done}/{total}",
@@ -1442,7 +1490,6 @@
   "model": {
     "loadFailed": "The model list could not be loaded. Check the service URL and API key, then try again; you can also enter model IDs manually."
   },
-  "mobile": {},
   "lang": {
     "switchTo": "Switch to English",
     "switchToZh": "Switch to Chinese"
@@ -1452,6 +1499,8 @@
     "saveLoggingFailed": "Logging settings failed to save.",
     "payloadLoadFailed": "Request details failed to load.",
     "empty": "No requests yet. Send a message to list each model call here.",
+    "emptyPayload": "(empty)",
+    "truncationMarker": "[..., truncated, ...]",
     "request": "Request",
     "response": "Response",
     "error": "Error",
@@ -1656,7 +1705,6 @@
       "running": "Running",
       "replied": "Reported; waiting for coordinator",
       "processing": "Coordinator processing",
-      "done": "Completed",
       "completed": "Completed",
       "blocked": "Blocked",
       "failed": "Failed",
@@ -1763,7 +1811,11 @@
       "session_paused": "Session paused, retrying automatically",
       "expired": "Login expired",
       "error": "Connection error",
-      "binding_invalid": "Invalid binding"
+      "binding_invalid": "Invalid binding",
+      "verify_code_blocked": "Verification required",
+      "auth_rejected": "Authorization rejected",
+      "auth_invalid": "Authorization expired",
+      "binded_redirect": "Already bound on another client"
     },
     "commands": {
       "mention": "Select one or more group members; add a space after the name",

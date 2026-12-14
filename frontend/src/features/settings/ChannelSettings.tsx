@@ -191,7 +191,7 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
               <article className="form-card channel-card" key={channel.id} aria-label={channel.name}>
                 <div className="channel-card-heading">
                   <h4 className="channel-identity">{channel.name}</h4>
-                  <span className={`channel-status channel-status-${channel.status}`}>{t(`channels.states.${channel.status}`)}</span>
+                  <span className={`channel-status channel-status-${channel.status}`}>{t(`channels.states.${channel.status}`, undefined, t('common.unknown'))}</span>
                 </div>
                 <div className={`channel-binding${channel.binding_valid ? '' : ' is-invalid'}`}>
                   <div className="channel-binding-target"><span>{t('channels.group')}</span><strong>{channel.group_name ?? t('channels.deletedGroup')}</strong></div>

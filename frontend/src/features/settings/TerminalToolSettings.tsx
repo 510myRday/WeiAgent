@@ -22,6 +22,7 @@ import type { Agent, ModelProvider } from '../../types';
 import { useI18n } from '../../i18n';
 import { userErrorMessage } from '../../utils/userError';
 import { displayPath } from '../../utils/displayPath';
+import { formatDateTime } from '../../utils/format';
 import { updateToolProcessCache, usePageVisibility, useSerializedAutoSave } from '../../hooks';
 import { AutoSaveIndicator, Button, IconButton, InheritToggle, useFeedback } from '../../components/ui';
 import { PermissionModeControl, type PermissionMode } from './PermissionModeControl';
@@ -77,7 +78,7 @@ export function TerminalToolSettings({
   providers = [],
   onOpenIpProxies,
 }: TerminalToolSettingsProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { confirm, toast } = useFeedback();
   const contextKey = scope === 'defaults' ? 'defaults' : `agent:${agentId ?? ''}`;
   const [defaults, setDefaults] = useState<AgentToolsConfig | null>(null);
@@ -1006,7 +1007,7 @@ export function TerminalToolSettings({
             {isAgentScope ? <InheritToggle inherited={fieldInherited('default_timeout_ms')} onChange={(value) => setTerminalInherited('default_timeout_ms', value)} label={t('tools.terminal.inheritDefault')} /> : null}
             <div className="timeout-input">
               <input type="number" min={1} disabled={fieldInherited('default_timeout_ms')} value={Math.max(1, Math.round(terminal.default_timeout_ms / 1000))} onChange={(event) => updateTerminal({ default_timeout_ms: Math.max(1, Number(event.target.value) || 1) * 1000 })} />
-              <span>s</span>
+              <span>{t('ux.units.s')}</span>
             </div>
           </div>
           <div className="setting-row">
@@ -1148,7 +1149,7 @@ export function TerminalToolSettings({
                     key={`${grant.command}-${grant.cwd || ''}-${index}`}
                     command={grant.command}
                     status={t('tools.terminal.fullAccess')}
-                    meta={`${grant.cwd || t('toolCard.defaultCwd')} · ${grant.expires_at ? t('tools.terminal.grantExpires', { time: new Date(grant.expires_at).toLocaleString() }) : t('tools.terminal.grantExpired')}`}
+                    meta={`${grant.cwd || t('toolCard.defaultCwd')} · ${grant.expires_at ? t('tools.terminal.grantExpires', { time: formatDateTime(grant.expires_at, locale) }) : t('tools.terminal.grantExpired')}`}
                     action={(
                       <IconButton
                         type="button"

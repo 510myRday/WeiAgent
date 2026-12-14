@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { formatLlmResponse, formatRawJson } from './llmLogFormatting';
 
+const marker = '[..., truncated, ...]';
+const formatLlmResponseWithMarker = (raw: string) => formatLlmResponse(raw, marker);
+const formatRawJsonWithMarker = (raw: string | undefined) => formatRawJson(raw, marker);
+
 describe('LLM log formatting', () => {
   it('formats regular JSON responses without treating them as streams', () => {
-    const response = formatLlmResponse('{"choices":[{"message":{"content":"hello"}}]}');
+    const response = formatLlmResponseWithMarker('{"choices":[{"message":{"content":"hello"}}]}');
 
     expect(response.isStreaming).toBe(false);
     expect(response.formatted).toBe(`{
@@ -28,7 +32,7 @@ describe('LLM log formatting', () => {
       'data: [DONE]',
     ].join('\n');
 
-    const response = formatLlmResponse(raw);
+    const response = formatLlmResponseWithMarker(raw);
     const aggregated = JSON.parse(response.formatted);
 
     expect(response.isStreaming).toBe(true);
@@ -43,7 +47,7 @@ describe('LLM log formatting', () => {
   });
 
   it('aggregates Anthropic and Gemini text deltas', () => {
-    const anthropic = formatLlmResponse([
+    const anthropic = formatLlmResponseWithMarker([
       'event: message_start',
       'data: {"type":"message_start","message":{"id":"msg-1","model":"claude","role":"assistant","usage":{"input_tokens":4}}}',
       'event: content_block_delta',
@@ -53,7 +57,7 @@ describe('LLM log formatting', () => {
       'event: message_stop',
       'data: {"type":"message_stop"}',
     ].join('\n'));
-    const gemini = formatLlmResponse([
+    const gemini = formatLlmResponseWithMarker([
       'data: {"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan"}]}}]}',
       'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"gem"}]}}]}',
       'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ini"}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":5}}',
@@ -72,12 +76,12 @@ describe('LLM log formatting', () => {
   });
 
   it('leaves non-JSON text untouched', () => {
-    expect(formatRawJson('upstream error')).toBe('upstream error');
+    expect(formatRawJsonWithMarker('upstream error')).toBe('upstream error');
   });
 
   it('renders the middle truncation marker in the request/response viewer', () => {
-    expect(formatRawJson('HEAD\n[middle truncated]\nTAIL')).toBe(
-      'HEAD\n[..., 此处已截断, ...]\nTAIL',
+    expect(formatRawJsonWithMarker('HEAD\n[middle truncated]\nTAIL')).toBe(
+      'HEAD\n[..., truncated, ...]\nTAIL',
     );
   });
 
@@ -88,11 +92,11 @@ describe('LLM log formatting', () => {
       'data: {"id":"chat-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"TAIL"},"finish_reason":"stop"}]}',
     ].join('\n');
 
-    const response = formatLlmResponse(raw);
+    const response = formatLlmResponseWithMarker(raw);
     const aggregated = JSON.parse(response.formatted);
 
-    expect(response.raw).toContain('[..., 此处已截断, ...]');
+    expect(response.raw).toContain(marker);
     expect(aggregated.truncated).toBe(true);
-    expect(aggregated.truncation_notice).toBe('[..., 此处已截断, ...]');
+    expect(aggregated.truncation_notice).toBe(marker);
   });
 });

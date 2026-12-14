@@ -13,6 +13,7 @@ import type { ToolProcessInfo } from '../toolTypes';
 import type { ImageAttachment, ToolArguments, ToolCallStatus, ToolResultData } from '../types';
 import { useI18n } from '../i18n';
 import { useClipboard } from '../hooks';
+import { TOOL_PROCESS_REFRESH_FAILED } from '../hooks/useToolProcess';
 import { AttachmentImage } from '../features/chat/AttachmentImage';
 import { Dialog, IconButton } from './ui';
 
@@ -401,7 +402,9 @@ export function ToolCallCard({
 
   const processError = processSnapshot?.notFound
     ? t('toolCard.processUnavailable')
-    : processSnapshot?.error || '';
+    : processSnapshot?.error === TOOL_PROCESS_REFRESH_FAILED
+      ? t('error.refreshProcessFailed')
+      : processSnapshot?.error || '';
   const commandCwd = process?.cwd ?? result?.cwd ?? (typeof args.cwd === 'string' ? args.cwd : undefined);
 
   if (status === 'pending_approval' && onApprove) {

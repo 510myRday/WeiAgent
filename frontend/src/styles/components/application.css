@@ -218,9 +218,9 @@
 }
 
 .search-input:focus-within {
-  border-color: var(--color-primary-border);
+  border-color: var(--border-hover);
   background: var(--surface-pane);
-  box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  box-shadow: none;
 }
 
 .search-input input {

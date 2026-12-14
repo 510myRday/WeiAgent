@@ -11,11 +11,12 @@ function hasAnswer(value: AnswerValue | undefined): boolean {
 }
 
 export function PlanModeReadyDetails({ event }: { event: PlanModeReady }) {
+  const { t } = useI18n();
   return (
     <>
       <div className="plan-mode-card__heading">
         <ListChecks size={18} aria-hidden="true" />
-        <strong>{event.title}</strong>
+        <strong>{event.title || t('chat.planModeReady')}</strong>
       </div>
       {event.summary ? <p className="plan-mode-card__question">{event.summary}</p> : null}
       {event.steps.length > 0 ? (

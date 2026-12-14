@@ -11,6 +11,8 @@ type ToolProcessSnapshot = {
   notFound: boolean;
 };
 
+export const TOOL_PROCESS_REFRESH_FAILED = 'tool-process-refresh-failed';
+
 type ProcessEntry = {
   processId: string;
   agentId: string;
@@ -85,7 +87,7 @@ async function pollProcesses() {
     if (hasRunningProcess) nextDelay = 1000;
   } catch (cause) {
     pollFailureCount += 1;
-    const error = cause instanceof Error ? cause.message : 'Failed to refresh background process';
+    const error = cause instanceof Error ? cause.message : TOOL_PROCESS_REFRESH_FAILED;
     entries.forEach((entry) => {
       notify(entry, {
         ...entry.snapshot,

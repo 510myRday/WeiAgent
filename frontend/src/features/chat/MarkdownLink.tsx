@@ -1,12 +1,14 @@
 import { useState, type AnchorHTMLAttributes, type MouseEvent } from 'react';
 
 import { apiAuthorizationHeaders } from '../../apiAuth';
+import { useI18n } from '../../i18n';
 
 type MarkdownLinkProps = AnchorHTMLAttributes<HTMLAnchorElement>;
 
 const LOCAL_FILE_SCHEME = 'weiagent-file:';
 
 export function MarkdownLink({ children, ...props }: MarkdownLinkProps) {
+  const { t } = useI18n();
   const [failed, setFailed] = useState(false);
   const { href, onClick, ...linkProps } = props;
   if (href?.startsWith(LOCAL_FILE_SCHEME)) {
@@ -42,7 +44,7 @@ export function MarkdownLink({ children, ...props }: MarkdownLinkProps) {
         onClick={(event) => void handleClick(event)}
         data-download-failed={failed || undefined}
       >
-        {children}{failed ? '（下载失败）' : ''}
+        {children}{failed ? t('chat.downloadFailed') : ''}
       </a>
     );
   }

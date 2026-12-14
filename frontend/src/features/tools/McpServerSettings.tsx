@@ -4,6 +4,7 @@ import { AlertCircle, ArrowLeft, CheckCheck, CircleCheck, CircleOff, Clock3, Ext
 import type { McpAuthState, McpServer } from '../../toolTypes';
 import { updateMcpServerEnabled, updateMcpToolEnabled, updateMcpToolsEnabled } from '../../api';
 import { useI18n } from '../../i18n';
+import { formatDateTime } from '../../utils/format';
 import { Button, IconButton, PaneHeader, useFeedback } from '../../components/ui';
 import { McpToolDetails } from './McpToolDetails';
 
@@ -38,7 +39,7 @@ export function McpServerSettings({
   onDelete: () => void;
   onBackToList: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { confirm, toast } = useFeedback();
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
@@ -195,7 +196,7 @@ export function McpServerSettings({
                 </strong>
               </div>
               <div className="mcp-summary-item"><span>{t('tools.mcp.toolCount')}</span><strong>{enabledCount}/{server.tools.length}</strong></div>
-              <div className="mcp-summary-item"><span>{t('tools.mcp.lastSynced')}</span><strong>{server.last_synced_at ? new Date(server.last_synced_at).toLocaleString() : t('tools.mcp.never')}</strong></div>
+              <div className="mcp-summary-item"><span>{t('tools.mcp.lastSynced')}</span><strong>{server.last_synced_at ? formatDateTime(server.last_synced_at, locale) : t('tools.mcp.never')}</strong></div>
               <div className="mcp-summary-item"><span>{t('tools.mcp.parallelToolCalls')}</span><strong>{server.supports_parallel_tool_calls ? t('tools.enabled') : t('tools.disabled')}</strong></div>
               <div className="mcp-summary-item"><span>{t('tools.mcp.exposeToolsToModel')}</span><strong>{server.expose_tools_to_model ?? true ? t('tools.enabled') : t('tools.disabled')}</strong></div>
               <div className="mcp-summary-item"><span>{t('tools.mcp.protocolVersion')}</span><strong>{server.diagnostics?.protocol_version || t('tools.mcp.unknown')}</strong></div>
@@ -215,7 +216,7 @@ export function McpServerSettings({
             </div>
             <div className="card-body mcp-auth-body">
               <div className="mcp-auth-details">
-                {authState?.last_success_at ? <span>{t('tools.mcp.lastAuthenticated')}: {new Date(authState.last_success_at).toLocaleString()}</span> : null}
+                {authState?.last_success_at ? <span>{t('tools.mcp.lastAuthenticated')}: {formatDateTime(authState.last_success_at, locale)}</span> : null}
                 <span>{t('tools.mcp.authAutoRefresh')}</span>
               </div>
               <div className="mcp-auth-actions">

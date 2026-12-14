@@ -30,7 +30,7 @@ import { pollWhileVisible, usePolling } from '../../hooks/usePolling';
 import { useI18n } from '../../i18n';
 import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
-import { AgentListItem, agentDisplayName } from '../../components/AgentListItem';
+import { AgentListItem, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
 import { Button, IconButton, ListItem, PaneHeader, SearchInput, useFeedback } from '../../components/ui';
 import {
   ChatComposer,
@@ -1385,7 +1385,7 @@ export function ChatPanel({
                   </Button>
                 </div>
               ) : null}
-              {!isGroupMode ? sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agent.description}`.toLocaleLowerCase().includes(agentFilter.trim().toLocaleLowerCase())).map((agent) => (
+              {!isGroupMode ? sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agentDisplayDescription(agent, t)}`.toLocaleLowerCase().includes(agentFilter.trim().toLocaleLowerCase())).map((agent) => (
                 <AgentListItem
                   key={agent.id}
                   agent={agent}

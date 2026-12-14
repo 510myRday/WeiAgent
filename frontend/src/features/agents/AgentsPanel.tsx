@@ -167,7 +167,7 @@ export function AgentsPanel({
 
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
   const sortedAgents = sortAgentsByRecentConversation(agents, latestConversationUpdatedAtByAgent ?? {});
-  const filteredAgents = sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agent.description}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const filteredAgents = sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agentDisplayDescription(agent, t)}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const chatProviders = providers.filter((provider) => provider.provider_type !== 'openai_images');
   const activeAgentRef = useRef<Agent | undefined>(activeAgent);
   activeAgentRef.current = activeAgent;
