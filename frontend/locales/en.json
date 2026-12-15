@@ -76,6 +76,7 @@
       "runAgent": "Execution agent",
       "runningWith": "Running with {name}",
       "run": "Run with AI",
+      "cancelRun": "Cancel run",
       "runs": "Runs",
       "noRuns": "No runs yet.",
       "openRun": "Open run conversation",
@@ -104,6 +105,8 @@
     "deleteConfirm": "Delete \"{title}\"?",
     "runStarted": "Sent to AI. Check the run history for progress.",
     "runFailed": "Task execution failed",
+    "runCancelled": "Task execution cancelled.",
+    "cancelFailed": "Failed to cancel task execution",
     "commandUsage": "Usage: /task what to remember",
     "commandCreated": "Task #{id} saved",
     "commandIdRequired": "Provide a task id",
@@ -1251,21 +1254,6 @@
       "loading": "Loading task planning settings...",
       "loadFailed": "Task planning settings failed to load",
       "saveFailed": "Task planning settings failed to save",
-      "agentRequired": "No agent was provided for tool configuration"
-    },
-    "taskMemory": {
-      "name": "Task inbox",
-      "description": "Let the AI record, read, and update personal tasks and reminders across conversations.",
-      "basicSettings": "Usage",
-      "agentConfigTitle": "Task inbox configuration",
-      "agentConfigDesc": "Control whether this agent can read and write your personal task inbox.",
-      "enabled": "Enable",
-      "enabledDesc": "Allow the AI to add tasks, read tasks, and update task status when you explicitly ask",
-      "infoTitle": "AI cannot complete tasks",
-      "infoDesc": "The AI can mark a task open or in progress, but completion must be confirmed by you in the task page or a channel.",
-      "loading": "Loading task inbox settings...",
-      "loadFailed": "Task inbox settings failed to load",
-      "saveFailed": "Task inbox settings failed to save",
       "agentRequired": "No agent was provided for tool configuration"
     },
     "codingAgent": {

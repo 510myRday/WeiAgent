@@ -1,6 +1,6 @@
 ---
 name: weiagentcli
-description: Operate the current WeiAgent service through its built-in CLI. Use this Skill when the task requires inspecting or changing Agents, Providers, Models, Skills, MCP servers, proxies, Heartbeats, Cron schedules, or running an Agent.
+description: Operate the current WeiAgent service through its built-in CLI. Use this Skill when the task requires inspecting or changing Agents, Providers, Models, Skills, MCP servers, proxies, the shared task inbox, Heartbeats, Cron schedules, or running an Agent.
 ---
 
 # WeiAgent CLI Operating Guide
@@ -45,7 +45,7 @@ The CLI is the service control plane, not a mirror of every UI and runtime capab
 
 ## Standard execution loop
 
-1. Classify the request: Agent, Provider/Model, Skill, MCP, proxy, schedule, or Agent run.
+1. Classify the request: Agent, Provider/Model, Skill, MCP, proxy, task inbox, schedule, or Agent run.
 2. Load the matching reference below.
 3. Discover an omitted target with `--format json ... list`; continue automatically when exactly one target matches and ask only when multiple targets remain ambiguous.
 4. Inspect the target before changing nested configuration.
@@ -62,6 +62,7 @@ For a multi-step task, use the in-chat `task_planning` tool when it is enabled. 
 - Skill discovery, content loading, installation, reload, or groups: `references/skills.md`
 - MCP transport, tools, authentication, or refresh: `references/mcp.md`
 - Proxy creation, testing, enablement, or Provider assignment: `references/proxies.md`
+- Task inbox creation, queries, reminders, and settings: `references/tasks.md`
 - Heartbeat and Cron scheduling: `references/scheduling.md`
 - Startup, global options, JSON output, files, and troubleshooting: `references/cli-reference.md`
 
@@ -81,11 +82,12 @@ weiagent model list PROVIDER_ID | test PROVIDER_ID MODEL_ID
 weiagent skill list | show SKILL_NAME | content SKILL_NAME [--path PATH] | run SKILL_NAME [TASK] [--agent AGENT_ID] | reload | remove | install SOURCE
 weiagent mcp list | show [SERVER_ID] | tools SERVER_ID | tool show SERVER_ID TOOL_NAME | add | edit | remove | enable | disable | test | reload [SERVER_ID]
 weiagent proxy list | show PROXY_ID | add | edit | remove | test
+weiagent task list | show TASK_ID | create | update TASK_ID | run TASK_ID | runs TASK_ID | cancel TASK_ID [--run RUN_ID] | settings show|edit
 weiagent cron list | show CRON_ID | create | edit | pause | resume | remove | run | executions
 weiagent heartbeat show|set|pause|resume|remove|run --conversation CONVERSATION_ID
 ```
 
-All resource IDs are UUIDs unless a command explicitly takes a name or group ID. The CLI has no general conversation CRUD command: `agent run` creates a conversation when one is not supplied, or uses the explicit `--conversation` ID.
+Task IDs accept six-character public IDs or UUIDs. All other resource IDs are UUIDs unless a command explicitly takes a name or group ID. The CLI has no general conversation CRUD command: `agent run` creates a conversation when one is not supplied, or uses the explicit `--conversation` ID.
 
 ## Service-first installation
 

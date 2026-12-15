@@ -59,6 +59,10 @@ const BUILTIN_WEIAGENT_CLI_FILES: &[(&str, &str)] = &[
         include_str!("builtin/weiagentcli/references/cli-reference.md"),
     ),
     (
+        "references/tasks.md",
+        include_str!("builtin/weiagentcli/references/tasks.md"),
+    ),
+    (
         "references/scheduling.md",
         include_str!("builtin/weiagentcli/references/scheduling.md"),
     ),
@@ -3122,6 +3126,13 @@ mod tests {
             BUILTIN_WEIAGENT_CLI_SKILL
         );
         assert!(!skill_root.join("stale.txt").exists());
+        let (_, tasks_reference) = BUILTIN_WEIAGENT_CLI_FILES
+            .iter()
+            .find(|(path, _)| *path == "references/tasks.md")
+            .expect("task inbox reference must be bundled");
+        assert!(!tasks_reference.trim().is_empty());
+        assert!(BUILTIN_WEIAGENT_CLI_SKILL.contains("references/tasks.md"));
+        assert!(BUILTIN_WEIAGENT_CLI_SKILL.contains("weiagent task list"));
         for (relative_path, content) in BUILTIN_WEIAGENT_CLI_FILES {
             assert_eq!(
                 fs::read_to_string(skill_root.join(relative_path))

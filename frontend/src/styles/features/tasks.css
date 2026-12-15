@@ -304,6 +304,10 @@
   font-size: var(--font-size-body);
 }
 
+.task-run-progress .task-run-cancel {
+  margin-left: auto;
+}
+
 .pulse-dot {
   width: 9px;
   height: 9px;

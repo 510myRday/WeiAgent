@@ -1,3 +1,4 @@
+// Legacy task_memory_enabled is retained and read/written for schema compatibility only; it controls no tools.
 use super::coding_agent::{
     read_coding_agent_config_conn, read_coding_agent_overrides_conn, validate_coding_agent_config,
     write_coding_agent_config_conn, write_coding_agent_overrides_conn,

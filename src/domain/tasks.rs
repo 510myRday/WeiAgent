@@ -166,6 +166,10 @@ pub struct CreateTaskRequest {
     pub executor_agent_id: Option<Uuid>,
     #[serde(default)]
     pub default_instruction: String,
+    /// Set by CLI calls launched from an Agent terminal so the task can be
+    /// attributed to (and linked back to) the originating conversation.
+    #[serde(default)]
+    pub source_conversation_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]

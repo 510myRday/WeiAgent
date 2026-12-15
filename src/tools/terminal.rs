@@ -89,6 +89,7 @@ struct BackendExecRequest {
     command: String,
     cwd: PathBuf,
     tty: bool,
+    conversation_id: Uuid,
 }
 
 #[derive(Debug)]
@@ -170,6 +171,7 @@ impl LocalTerminalBackend {
         }
         let mut command = tokio::process::Command::from(std_command);
         command.kill_on_drop(false);
+        command.env("WEIAGENT_CONVERSATION_ID", request.conversation_id.to_string());
         if let Some(path) = managed_path(self.environment.as_ref()).await {
             command.env("PATH", path);
         }
@@ -275,6 +277,7 @@ impl LocalTerminalBackend {
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.cwd(&request.cwd);
+        command.env("WEIAGENT_CONVERSATION_ID", request.conversation_id.to_string());
         if let Some(path) = managed_path(self.environment.as_ref()).await {
             command.env("PATH", path);
         }
@@ -1281,6 +1284,7 @@ pub async fn execute_terminal(
                 command: request.command.clone(),
                 cwd: workspace.cwd.clone(),
                 tty,
+                conversation_id: request.conversation_id,
             },
             ProcessMetadata {
                 agent_id: request.agent_id,
@@ -1702,6 +1706,7 @@ impl TerminalBackend for TestTerminalBackend {
         command
             .args(args)
             .current_dir(&request.cwd)
+            .env("WEIAGENT_CONVERSATION_ID", request.conversation_id.to_string())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -2017,6 +2022,56 @@ mod tests {
             "expected cwd {} in output: {stdout:?}",
             root.path().display()
         );
+    }
+
+    #[tokio::test]
+    async fn terminal_exposes_conversation_id_to_commands() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = TerminalManager::new_for_tests();
+        let config = TerminalToolConfig {
+            permission_mode: TerminalPermissionMode::FullAccess,
+            allowed_cwd_roots: vec![root.path().to_string_lossy().to_string()],
+            ..TerminalToolConfig::default()
+        };
+        let command = match selected_host_shell().kind() {
+            #[cfg(windows)]
+            HostShellKind::PowerShell7 | HostShellKind::WindowsPowerShell => {
+                "Write-Output $env:WEIAGENT_CONVERSATION_ID"
+            }
+            #[cfg(windows)]
+            HostShellKind::Cmd => "echo %WEIAGENT_CONVERSATION_ID%",
+            #[cfg(not(windows))]
+            HostShellKind::PosixSh => "printf '%s' \"$WEIAGENT_CONVERSATION_ID\"",
+        };
+        let conversation_id = Uuid::new_v4();
+
+        let result = execute_terminal(
+            &ExecuteTerminalRequest {
+                command: command.to_string(),
+                cwd: None,
+                timeout_ms: Some(5_000),
+                background: Some(false),
+                tty: Some(false),
+                sandbox_permissions: SandboxPermissions::UseDefault,
+                approved: false,
+                agent_id: Uuid::new_v4(),
+                conversation_id,
+                tool_call_id: "terminal-conversation-env".to_string(),
+            },
+            &config,
+            root.path(),
+            &manager,
+        )
+        .await;
+
+        let ToolResult::Completed {
+            stdout, exit_code, ..
+        } = result
+        else {
+            panic!("selected shell command failed: {result:?}");
+        };
+        assert_eq!(exit_code, 0);
+        assert_eq!(stdout.trim(), conversation_id.to_string());
     }
 
     #[cfg(windows)]
@@ -2356,6 +2411,7 @@ mod tests {
                     command: "immediate".to_string(),
                     cwd: root.path().to_path_buf(),
                     tty: false,
+                    conversation_id: Uuid::new_v4(),
                 },
                 ProcessMetadata {
                     agent_id: Uuid::new_v4(),

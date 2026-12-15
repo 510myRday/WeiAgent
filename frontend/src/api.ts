@@ -1358,3 +1358,7 @@ export function runTask(id: string, payload: RunTaskPayload = {}): Promise<Assis
 export function listTaskRuns(id: string): Promise<AssistantTaskRun[]> {
   return request(`/api/tasks/${encodeURIComponent(id)}/runs`);
 }
+
+export function cancelTaskRun(taskId: string, runId: string): Promise<AssistantTaskRun> {
+  return request(`/api/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
+}

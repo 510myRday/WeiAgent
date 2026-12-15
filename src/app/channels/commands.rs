@@ -602,7 +602,7 @@ fn task_status_label(status: AssistantTaskStatus) -> &'static str {
     }
 }
 
-async fn task_list_reply(state: &AppState, args: &str) -> AppResult<String> {
+async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
     use chrono::{Local, Utc};
     let view = match args.trim().to_ascii_lowercase().as_str() {
         "" | "inbox" | "收件箱" => AssistantTaskView::Inbox,
@@ -971,7 +971,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 task.public_id, task.title, task.public_id
             )
         }
-        "/tasks" => task_list_reply(state, args).await?,
+        "/tasks" => tasks_inbox_reply(state, args).await?,
         "/done" | "/reopen" | "/run" => {
             let reference = args.trim().trim_start_matches('#').trim_start_matches('＃');
             if reference.is_empty() {

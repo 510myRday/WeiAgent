@@ -60,6 +60,13 @@ pub async fn create_task(
     State(state): State<AppState>,
     Json(request): Json<CreateTaskRequest>,
 ) -> AppResult<Json<AssistantTask>> {
+    let (source, source_conversation_id) = match request.source_conversation_id {
+        Some(conversation_id) => {
+            state.store.get_conversation(conversation_id).await?;
+            (AssistantTaskSource::Agent, Some(conversation_id))
+        }
+        None => (AssistantTaskSource::Web, None),
+    };
     Ok(Json(
         state
             .store
@@ -68,8 +75,8 @@ pub async fn create_task(
                 notes: request.notes,
                 due_at: request.due_at,
                 remind_at: request.remind_at,
-                source: AssistantTaskSource::Web,
-                source_conversation_id: None,
+                source,
+                source_conversation_id,
                 source_channel_id: None,
                 executor_agent_id: request.executor_agent_id,
                 default_instruction: request.default_instruction,
@@ -164,6 +171,96 @@ pub async fn start_task_run(
     ))
 }
 
+pub async fn cancel_running_task_run(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+) -> AppResult<Json<AssistantTaskRun>> {
+    let task = state.store.find_task(&task_id).await?;
+    let run = state
+        .store
+        .list_task_runs(task.id)
+        .await?
+        .into_iter()
+        .find(|run| run.status == "running")
+        .ok_or_else(|| AppError::Conflict("task has no running execution".to_string()))?;
+    cancel_task_run_record(state, task.id, run).await
+}
+
+pub async fn cancel_task_run(
+    State(state): State<AppState>,
+    Path((task_id, run_id)): Path<(String, Uuid)>,
+) -> AppResult<Json<AssistantTaskRun>> {
+    let task = state.store.find_task(&task_id).await?;
+    let run = state
+        .store
+        .list_task_runs(task.id)
+        .await?
+        .into_iter()
+        .find(|run| run.id == run_id)
+        .ok_or(AppError::NotFound)?;
+    cancel_task_run_record(state, task.id, run).await
+}
+
+async fn cancel_task_run_record(
+    state: AppState,
+    task_id: Uuid,
+    run: AssistantTaskRun,
+) -> AppResult<Json<AssistantTaskRun>> {
+    if run.status == "cancelled" {
+        return Ok(Json(run));
+    }
+    if run.status != "running" {
+        return Err(AppError::Conflict(format!(
+            "task run is already {}",
+            run.status
+        )));
+    }
+    if let Some(active) = state.run_manager.active_for_conversation(run.conversation_id) {
+        state.run_manager.cancel_and_wait(active.id).await?;
+    }
+    // The background task-run waiter records the terminal status after the
+    // agent run settles. Wait briefly for that bookkeeping before returning;
+    // fall back to recording the cancellation directly if it was interrupted.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let updated = state
+            .store
+            .list_task_runs(task_id)
+            .await?
+            .into_iter()
+            .find(|item| item.id == run.id)
+            .ok_or(AppError::NotFound)?;
+        if updated.status != "running" {
+            if updated.status != "completed" {
+                state.store.reopen_task_after_failed_run(task_id).await?;
+            }
+            return Ok(Json(updated));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    state
+        .store
+        .finish_task_run(
+            run.id,
+            "cancelled",
+            Some("cancelled by user".to_string()),
+            None,
+        )
+        .await?;
+    state.store.reopen_task_after_failed_run(task_id).await?;
+    let updated = state
+        .store
+        .list_task_runs(task_id)
+        .await?
+        .into_iter()
+        .find(|item| item.id == run.id)
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(updated))
+}
+
 /// Shared execution entry used by the HTTP API and channel commands.
 ///
 /// A completed agent run leaves the task in `doing`: the user confirms the
@@ -252,44 +349,46 @@ pub async fn run_task_record(
     let task_title = task.title.clone();
     let run_id = run.id;
     let conversation_id = conversation.id;
-    tokio::spawn(async move {
-        let request = SendMessageRequest {
-            mention_agent_id: None,
-            mention_agent_ids: Vec::new(),
-            content: instruction,
-            attachments: Vec::new(),
-            thinking_level: ThinkingLevel::default(),
-            stream: false,
-            restart_from_message_id: None,
-            shortcut_actions: Vec::new(),
-            plan_mode: false,
-            goal_mode: None,
-        };
-        let terminal = match start_message_run(background_state.clone(), conversation_id, request).await
-        {
-            Ok(started) => background_state.run_manager.wait_for_terminal(started.id).await,
-            Err(error) => {
-                let message = error.to_string();
-                let _ = background_state
-                    .store
-                    .finish_task_run(run_id, "failed", Some(message.clone()), None)
-                    .await;
-                let _ = background_state
-                    .store
-                    .reopen_task_after_failed_run(task_id)
-                    .await;
-                notify_run_result(
-                    &background_state,
-                    notify_channel_id,
-                    run_id,
-                    &task_title,
-                    false,
-                    &message,
-                )
+    let request = SendMessageRequest {
+        mention_agent_id: None,
+        mention_agent_ids: Vec::new(),
+        content: instruction,
+        attachments: Vec::new(),
+        thinking_level: ThinkingLevel::default(),
+        stream: false,
+        restart_from_message_id: None,
+        shortcut_actions: Vec::new(),
+        plan_mode: false,
+        goal_mode: None,
+    };
+    // Register the underlying Agent run before returning the task run so a
+    // caller can inspect or cancel it immediately without racing startup.
+    let agent_run = match start_message_run(background_state.clone(), conversation_id, request).await {
+        Ok(started) => started,
+        Err(error) => {
+            let message = error.to_string();
+            let _ = background_state
+                .store
+                .finish_task_run(run_id, "failed", Some(message.clone()), None)
                 .await;
-                return;
-            }
-        };
+            let _ = background_state
+                .store
+                .reopen_task_after_failed_run(task_id)
+                .await;
+            notify_run_result(
+                &background_state,
+                notify_channel_id,
+                run_id,
+                &task_title,
+                false,
+                &message,
+            )
+            .await;
+            return Err(error);
+        }
+    };
+    tokio::spawn(async move {
+        let terminal = background_state.run_manager.wait_for_terminal(agent_run.id).await;
         let (status, error, preview) = match terminal {
             Ok(agent_run) => {
                 let preview = task_output_preview(&background_state, conversation_id).await;

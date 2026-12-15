@@ -671,7 +671,7 @@ async fn restarting_from_user_message_replaces_it_and_following_history() {
 
 #[tokio::test]
 async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
-    let (app, agent_id, _, _) = test_app().await;
+    let (app, agent_id, _, conversation_id) = test_app().await;
     let (status, created) = json_api_request(
         &app,
         "POST",
@@ -679,11 +679,14 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
         Some(json!({
             "title": "Prepare the release checklist",
             "notes": "Include rollback steps",
-            "remind_at": "2030-01-02T09:00:00Z"
+            "remind_at": "2030-01-02T09:00:00Z",
+            "source_conversation_id": conversation_id
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["source"], "agent");
+    assert_eq!(created["source_conversation_id"], json!(conversation_id));
     let task_id = created["id"].as_str().unwrap().to_string();
     let public_id = created["public_id"].as_str().unwrap().to_string();
 
@@ -703,25 +706,26 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let run_status = loop {
-        let (status, runs) = json_api_request(
-            &app,
-            "GET",
-            &format!("/api/tasks/{public_id}/runs"),
-            None,
-        )
-        .await;
+        let (status, runs) =
+            json_api_request(&app, "GET", &format!("/api/tasks/{public_id}/runs"), None).await;
         assert_eq!(status, StatusCode::OK);
         let current = runs[0]["status"].as_str().unwrap_or_default().to_string();
         if current != "running" {
             break current;
         }
-        assert!(std::time::Instant::now() < deadline, "task run did not finish");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "task run did not finish"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(run_status, "completed");
 
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{public_id}"), None).await;
-    assert_eq!(task["status"], "doing", "a finished run must await user confirmation");
+    assert_eq!(
+        task["status"], "doing",
+        "a finished run must await user confirmation"
+    );
 
     let (status, task) = json_api_request(
         &app,
@@ -736,6 +740,79 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
 
     let (_, done) = json_api_request(&app, "GET", "/api/tasks?view=done", None).await;
     assert_eq!(done.as_array().unwrap()[0]["id"], task_id);
+}
+
+#[tokio::test]
+async fn task_cancel_stops_running_execution_and_reopens_task() {
+    let client = Arc::new(GatedChatClient {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        calls: AtomicUsize::new(0),
+        received: Mutex::new(Vec::new()),
+    });
+    let (app, agent_id, _, _) = test_app_with_client(client.clone(), false).await;
+    let (status, created) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title": "Run and cancel",
+            "executor_agent_id": agent_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let task_id = created["id"].as_str().unwrap().to_string();
+
+    let (status, run) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/tasks/{task_id}/runs"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(run["status"], "running");
+    let run_id = run["id"].as_str().unwrap().to_string();
+    let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
+    assert_eq!(task["status"], "doing");
+
+    tokio::time::timeout(Duration::from_secs(5), client.started.notified())
+        .await
+        .unwrap();
+    let (status, cancelled) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/tasks/{task_id}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cancelled["id"], run_id);
+    assert_eq!(cancelled["status"], "cancelled");
+
+    let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
+    assert_eq!(task["status"], "open");
+    let (_, runs) =
+        json_api_request(&app, "GET", &format!("/api/tasks/{task_id}/runs"), None).await;
+    assert_eq!(runs[0]["status"], "cancelled");
+    let (status, again) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/tasks/{task_id}/runs/{run_id}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["status"], "cancelled");
+    let (status, _) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/tasks/{task_id}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
@@ -874,9 +951,8 @@ impl ChatClient for ScriptedChatClient {
         tools: Option<Vec<ToolDefinition>>,
     ) -> AppResult<ChatCompletionOutput> {
         if let Some(list) = &tools {
-            // Four task-memory tools, three terminal tools, three web-search
-            // tools, and one Skill tool.
-            assert_eq!(list.len(), 11);
+            // Three terminal tools, three web-search tools, and one Skill tool.
+            assert_eq!(list.len(), 7);
         }
         self.complete_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1842,9 +1918,8 @@ impl ChatClient for StreamingToolClient {
         _options: crate::llm::client::RequestOptions,
         tools: Option<Vec<ToolDefinition>>,
     ) -> AppResult<ChatStream> {
-        // Four task-memory tools, three terminal tools, three web-search
-        // tools, and one Skill tool.
-        assert_eq!(tools.as_ref().map(Vec::len), Some(11));
+        // Three terminal tools, three web-search tools, and one Skill tool.
+        assert_eq!(tools.as_ref().map(Vec::len), Some(7));
         let events =
             self.streams.lock().unwrap().pop_front().ok_or_else(|| {
                 crate::error::AppError::Llm("stream script exhausted".to_string())

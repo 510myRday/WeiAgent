@@ -76,6 +76,7 @@
       "runAgent": "执行 Agent",
       "runningWith": "正在由 {name} 执行",
       "run": "交给 AI 执行",
+      "cancelRun": "取消执行",
       "runs": "执行记录",
       "noRuns": "还没有执行记录。",
       "openRun": "打开执行会话",
@@ -104,6 +105,8 @@
     "deleteConfirm": "确定删除「{title}」吗？",
     "runStarted": "已交给 AI 执行，可在执行记录中查看进度。",
     "runFailed": "任务执行失败",
+    "runCancelled": "已取消任务执行。",
+    "cancelFailed": "取消任务执行失败",
     "commandUsage": "用法：/task 要做的事情",
     "commandCreated": "已记下任务 #{id}",
     "commandIdRequired": "请提供任务编号",
@@ -870,21 +873,6 @@
       "loading": "加载任务规划配置...",
       "loadFailed": "任务规划配置加载失败",
       "saveFailed": "任务规划配置保存失败",
-      "agentRequired": "缺少要配置的智能体"
-    },
-    "taskMemory": {
-      "name": "任务收件箱",
-      "description": "让 AI 记录、查看和更新跨会话的个人任务与提醒。",
-      "basicSettings": "使用设置",
-      "agentConfigTitle": "任务收件箱配置",
-      "agentConfigDesc": "控制这个智能体是否可以读写你的个人任务收件箱。",
-      "enabled": "启用",
-      "enabledDesc": "允许 AI 在你明确要求时记录任务、查看任务和更新任务状态",
-      "infoTitle": "AI 不能自动完成任务",
-      "infoDesc": "AI 可以把任务设为待办或进行中，但完成必须由你在任务页或渠道里确认。",
-      "loading": "加载任务收件箱配置...",
-      "loadFailed": "任务收件箱配置加载失败",
-      "saveFailed": "任务收件箱配置保存失败",
       "agentRequired": "缺少要配置的智能体"
     },
     "codingAgent": {

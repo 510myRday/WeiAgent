@@ -109,7 +109,8 @@ pub struct AgentToolsConfig {
     pub evidence_storage: EvidenceStorageConfig,
     #[serde(default)]
     pub task_planning: TaskPlanningToolConfig,
-    #[serde(default)]
+    /// Legacy/unused: retained for historical storage compatibility; controls no tools.
+    #[serde(default, skip_serializing)]
     pub task_memory: TaskMemoryToolConfig,
     #[serde(default)]
     pub image_generation: ImageGenerationToolConfig,
@@ -277,7 +278,8 @@ pub struct AgentToolsOverrides {
     pub web_search: WebSearchToolOverrides,
     #[serde(default)]
     pub task_planning: TaskPlanningToolOverrides,
-    #[serde(default)]
+    /// Legacy/unused: retained for historical storage compatibility; controls no tools.
+    #[serde(default, skip_serializing)]
     pub task_memory: TaskMemoryToolOverrides,
     #[serde(default)]
     pub image_generation: ImageGenerationToolOverrides,
@@ -1066,6 +1068,36 @@ mod tests {
         assert_eq!(
             source.api_keys,
             vec!["key-a-1234".to_string(), "key-c-9012".to_string()]
+        );
+    }
+}
+
+#[cfg(test)]
+mod legacy_task_memory_tests {
+    use super::*;
+    #[test]
+    fn legacy_task_memory_deserializes_but_is_not_serialized() {
+        let config: AgentToolsConfig = serde_json::from_value(serde_json::json!({
+            "task_memory": {"enabled": true}
+        }))
+        .unwrap();
+        let overrides: AgentToolsOverrides = serde_json::from_value(serde_json::json!({
+            "task_memory": {"enabled": false}
+        }))
+        .unwrap();
+        assert_eq!(overrides.task_memory.enabled, Some(false));
+        assert!(
+            serde_json::to_value(overrides)
+                .unwrap()
+                .get("task_memory")
+                .is_none()
+        );
+        assert!(config.task_memory.enabled);
+        assert!(
+            serde_json::to_value(config)
+                .unwrap()
+                .get("task_memory")
+                .is_none()
         );
     }
 }

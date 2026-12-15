@@ -1,3 +1,4 @@
+// Legacy task_memory_enabled is retained and read/written for schema compatibility only; it controls no tools.
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::sql_util::{column_exists, now_rfc3339};

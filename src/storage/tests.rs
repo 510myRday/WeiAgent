@@ -68,7 +68,14 @@ async fn initializes_settings_and_database() {
     assert!(defaults.terminal.enabled);
     assert!(defaults.web_search.enabled);
     assert!(defaults.task_planning.enabled);
+    // Legacy storage remains populated, but the obsolete switch is absent from API JSON.
     assert!(defaults.task_memory.enabled);
+    assert!(
+        serde_json::to_value(&defaults)
+            .unwrap()
+            .get("task_memory")
+            .is_none()
+    );
     assert_eq!(
         defaults.task_planning.progress_interval,
         crate::domain::tools::DEFAULT_TASK_PLAN_PROGRESS_INTERVAL

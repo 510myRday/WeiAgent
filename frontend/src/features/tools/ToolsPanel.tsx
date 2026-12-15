@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Bot, Cable, CircleCheck, CircleOff, Globe, Image as ImageIcon, ListChecks, ListTodo, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Bot, Cable, CircleCheck, CircleOff, Globe, Image as ImageIcon, ListChecks, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
 
 import type { Agent, ModelProvider } from '../../types';
 import type { McpAuthState, McpServer, McpServerDraft, McpTransport } from '../../toolTypes';
@@ -12,7 +12,6 @@ import { Button, IconButton, ListItem, PaneHeader, useFeedback } from '../../com
 import { AgentToolsOverview } from '../settings/TerminalToolSettings';
 import { WebSearchToolSettings } from '../settings/WebSearchToolSettings';
 import { TaskPlanningToolSettings } from '../settings/TaskPlanningToolSettings';
-import { TaskMemoryToolSettings } from '../settings/TaskMemoryToolSettings';
 import { McpServerDialog } from './McpServerDialog';
 import { McpServerIcon } from './McpServerIcon';
 import { McpServerSettings } from './McpServerSettings';
@@ -26,7 +25,7 @@ interface ToolsPanelProps {
   onBackToList: () => void;
   onOpenIpProxies: () => void;
 }
-type BuiltinToolKey = 'terminal' | 'web_search' | 'task_planning' | 'task_memory' | 'image_generation' | 'coding_agent';
+type BuiltinToolKey = 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'coding_agent';
 type ActiveTool = { kind: 'builtin'; key: BuiltinToolKey } | { kind: 'mcp'; id: string };
 
 const toolDefs: {
@@ -38,7 +37,6 @@ const toolDefs: {
   { key: 'terminal', icon: Terminal, getLabel: (t) => t('tools.terminal.name'), getDesc: (t) => t('tools.terminal.description') },
   { key: 'web_search', icon: Globe, getLabel: (t) => t('tools.webSearch.name'), getDesc: (t) => t('tools.webSearch.description') },
   { key: 'task_planning', icon: ListChecks, getLabel: (t) => t('tools.taskPlanning.name'), getDesc: (t) => t('tools.taskPlanning.description') },
-  { key: 'task_memory', icon: ListTodo, getLabel: (t) => t('tools.taskMemory.name'), getDesc: (t) => t('tools.taskMemory.description') },
   { key: 'image_generation', icon: ImageIcon, getLabel: (t) => t('tools.imageGeneration.name'), getDesc: (t) => t('tools.imageGeneration.description') },
   { key: 'coding_agent', icon: Bot, getLabel: (t) => t('tools.codingAgent.name'), getDesc: (t) => t('tools.codingAgent.description') },
 ];
@@ -71,6 +69,12 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [t, reload]);
+
+  useEffect(() => {
+    if (activeTool.kind === 'builtin' && !toolDefs.some((tool) => tool.key === activeTool.key)) {
+      setActiveTool({ kind: 'builtin', key: 'terminal' });
+    }
+  }, [activeTool, setActiveTool]);
 
   const builtin = activeTool.kind === 'builtin' ? toolDefs.find((item) => item.key === activeTool.key) : undefined;
   const activeServer = activeTool.kind === 'mcp' ? servers.find((server) => server.id === activeTool.id) : undefined;
@@ -294,7 +298,6 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
                 {activeTool.kind === 'builtin' && activeTool.key === 'terminal' ? <AgentToolsOverview scope="defaults" agents={agents} providers={providers} onOpenIpProxies={onOpenIpProxies} /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'web_search' ? <WebSearchToolSettings scope="defaults" agents={agents} onOpenIpProxies={onOpenIpProxies} /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'task_planning' ? <TaskPlanningToolSettings scope="defaults" agents={agents} /> : null}
-                {activeTool.kind === 'builtin' && activeTool.key === 'task_memory' ? <TaskMemoryToolSettings scope="defaults" /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'image_generation' ? <ImageGenerationToolSettings scope="defaults" providers={providers} /> : null}
                 {activeTool.kind === 'builtin' && activeTool.key === 'coding_agent' ? <CodingAgentToolSettings scope="defaults" /> : null}
               </>

@@ -7,6 +7,7 @@ import {
   Play,
   RotateCcw,
   Save,
+  Square,
   Trash2,
 } from 'lucide-react';
 
@@ -31,6 +32,7 @@ interface TaskDetailProps {
   onSave: (payload: UpdateTaskPayload) => Promise<void>;
   onDelete: () => void;
   onRun: (agentId: string | undefined) => Promise<void>;
+  onCancelRun: (run: AssistantTaskRun) => Promise<void>;
   onReopen: () => Promise<void>;
   onComplete: () => Promise<void>;
   onOpenConversation: (agentId: string, conversationId: string) => void;
@@ -74,6 +76,7 @@ export function TaskDetail({
   onSave,
   onDelete,
   onRun,
+  onCancelRun,
   onReopen,
   onComplete,
   onOpenConversation,
@@ -225,6 +228,17 @@ export function TaskDetail({
               <div className="task-run-progress" role="status">
                 <span className="pulse-dot" />
                 {t('tasks.detail.runningWith', { name: agents.find((agent) => agent.id === activeRun.agent_id)?.name ?? activeRun.agent_id })}
+                <Button
+                  className="task-run-cancel"
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  icon={<Square size={13} />}
+                  disabled={saving}
+                  onClick={() => void onCancelRun(activeRun)}
+                >
+                  {t('tasks.detail.cancelRun')}
+                </Button>
               </div>
             ) : (
               <>

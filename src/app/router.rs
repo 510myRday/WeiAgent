@@ -106,6 +106,11 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             "/api/tasks/{task_id}/runs",
             get(tasks::list_task_runs).post(tasks::start_task_run),
         )
+        .route("/api/tasks/{task_id}/cancel", post(tasks::cancel_running_task_run))
+        .route(
+            "/api/tasks/{task_id}/runs/{run_id}/cancel",
+            post(tasks::cancel_task_run),
+        )
         .route(
             "/api/settings",
             get(settings::read_settings).put(settings::update_settings),

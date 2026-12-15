@@ -20,6 +20,7 @@ import type {
   UpdateTaskSettingsPayload,
 } from '../../types';
 import {
+  cancelTaskRun,
   createTask,
   deleteTask,
   listTaskRuns,
@@ -246,6 +247,21 @@ export function TasksPanel({
     }
   }
 
+  async function handleCancelRun(run: AssistantTaskRun) {
+    if (!selectedTask || busy) return;
+    setBusy(true);
+    try {
+      await cancelTaskRun(selectedTask.id, run.id);
+      toast.success(t('tasks.runCancelled'));
+      await refreshSelected();
+      await loadList();
+    } catch (error) {
+      setDetailError(error instanceof Error ? error.message : t('tasks.cancelFailed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleDelete() {
     if (!selectedTask || busy) return;
     const confirmed = await confirm({
@@ -388,6 +404,7 @@ export function TasksPanel({
               onSave={handleSave}
               onDelete={() => void handleDelete()}
               onRun={handleRun}
+              onCancelRun={(run) => handleCancelRun(run)}
               onReopen={() => handleStatus('open')}
               onComplete={() => handleStatus('done')}
               onOpenConversation={onOpenConversation}
