@@ -30,7 +30,7 @@ Client commands automatically connect to the default `http://127.0.0.1:18283` or
 
 The token can also come from `WEIAGENT_API_TOKEN`; the server URL can come from `WEIAGENT_SERVER_URL`.
 
-The client also accepts `--timeout SECONDS` (default `30`), `--quiet`, `--verbose`, and `--no-color`. Global options may appear before the resource command. Token lookup uses `--token`, `WEIAGENT_API_TOKEN`, or the selected data directory's runtime token file.
+The client accepts `--timeout SECONDS` (default `30`) for ordinary HTTP requests and stream connection setup. It does not impose a total duration on Agent execution streams. Global options may appear before the resource command. Token lookup uses `--token`, `WEIAGENT_API_TOKEN`, or the selected data directory's runtime token file.
 
 ## Output options
 
@@ -41,7 +41,7 @@ The client also accepts `--timeout SECONDS` (default `30`), `--quiet`, `--verbos
 --no-color
 ```
 
-Use `--format json` whenever a result will be parsed or passed to another command. `--quiet` suppresses nonessential client messages. Errors go to standard error and the process exits nonzero.
+Use `--format json` whenever a result will be parsed or passed to another command. `--quiet` suppresses standard output, including JSON results, so leave it off for verification and parsing. `--verbose` and `--no-color` are accepted compatibility flags; they currently add no diagnostics or formatting behavior. Errors go to standard error and the process exits nonzero.
 
 ## File-based writes
 
@@ -58,18 +58,18 @@ weiagent --format json RESOURCE show ID
 
 Use a temporary file for generated JSON. Do not put long JSON or credentials directly in command-line arguments.
 
-When the prompt is omitted from `agent run`, `skill run`, `cron create`, `cron edit`, or `heartbeat set`, the command reads it from stdin. Use `--prompt-file PATH` for a long prompt; do not put multiline instructions or secrets in shell history.
+When the prompt is omitted from `agent run`, `skill run`, `cron create`, or `heartbeat set`, the command reads it from stdin. Cron create/edit and Heartbeat set support `--prompt-file PATH`; Agent/Skill runs can take long prompts via stdin redirection. A Cron edit with no prompt argument/file preserves the existing prompt and does not read stdin. Do not put multiline instructions or secrets in shell history.
 
 ## Structured completion contract
 
 Mutations that return an empty HTTP response are represented as `{"ok":true}`. Streamed Agent runs use one JSON object per line, for example:
 
-```json
+```jsonl
 {"event":"delta","text":"TEXT"}
 {"event":"done","data":"ok"}
 ```
 
-The human stream ends with `done` or `cancelled`; treat an explicit `error` event or nonzero process exit as failure. A non-streaming JSON result contains the run ID, final content, and terminal status.
+An Agent command waits for a terminal event in both output modes. A non-streaming JSON result contains `run_id`, `content`, and `status` (`completed` or `cancelled`). JSON streams include terminal `done`/`cancelled` events. Treat cancellation as unfinished work; an explicit `error` event or EOF without a terminal event exits nonzero. If the connection is lost, completion is unknown: do not blindly rerun the task.
 
 ## Common recovery loop
 
@@ -79,7 +79,7 @@ The human stream ends with `done` or `cancelled`; treat an explicit `error` even
 4. Apply the edit or reload.
 5. Verify again.
 
-Use `--verbose` for client connection diagnostics. Use `--no-start` to distinguish a service startup problem from a command or API problem.
+Use the returned HTTP/connection error for diagnostics. Use `--no-start` to distinguish a service startup problem from a command or API problem.
 
 The CLI has no general `conversation list/show` command. Conversation creation and run streaming are part of `agent run`; use an explicit conversation UUID only when the caller already has one.
 

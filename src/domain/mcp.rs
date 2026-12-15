@@ -387,8 +387,8 @@ impl McpTransport {
         match (&mut merged, previous) {
             (Self::Stdio { env: current, .. }, Self::Stdio { env: old, .. }) => {
                 for (key, value) in current.iter_mut() {
-                    if value == "__preserve__"
-                        && let Some(previous_value) = old.get(key)
+                    if let Some(previous_value) = old.get(key)
+                        && preserves_secret(value, Some(previous_value))
                     {
                         *value = previous_value.clone();
                     }
@@ -426,30 +426,41 @@ impl McpTransport {
                     ..
                 },
             ) => {
-                if current_token.as_deref() == Some("__preserve__") {
+                if current_token
+                    .as_deref()
+                    .is_some_and(|value| preserves_secret(value, old_token.as_deref()))
+                {
                     *current_token = old_token.clone();
                 }
                 for (key, value) in current.iter_mut() {
-                    if value == "__preserve__"
-                        && let Some(previous_value) = old.get(key)
+                    if let Some(previous_value) = old.get(key)
+                        && preserves_secret(value, Some(previous_value))
                     {
                         *value = previous_value.clone();
                     }
                 }
-                if let Some(identity) = current_identity
-                    .as_mut()
-                    .filter(|identity| identity.value == "__preserve__")
-                {
+                if let Some(identity) = current_identity.as_mut().filter(|identity| {
+                    preserves_secret(
+                        &identity.value,
+                        old_identity.as_ref().map(|old| old.value.as_str()),
+                    )
+                }) {
                     if let Some(previous) = old_identity {
                         identity.value = previous.value.clone();
                     } else {
                         identity.value.clear();
                     }
                 }
-                if let Some(oauth) = current_oauth
-                    .as_mut()
-                    .filter(|oauth| oauth.client_secret.as_deref() == Some("__preserve__"))
-                {
+                if let Some(oauth) = current_oauth.as_mut().filter(|oauth| {
+                    oauth.client_secret.as_deref().is_some_and(|value| {
+                        preserves_secret(
+                            value,
+                            old_oauth
+                                .as_ref()
+                                .and_then(|old| old.client_secret.as_deref()),
+                        )
+                    })
+                }) {
                     oauth.client_secret = old_oauth
                         .as_ref()
                         .and_then(|previous| previous.client_secret.clone());
@@ -459,6 +470,11 @@ impl McpTransport {
         }
         merged
     }
+}
+
+fn preserves_secret(value: &str, previous: Option<&str>) -> bool {
+    value == "__preserve__"
+        || previous.is_some_and(|previous| !previous.is_empty() && value == mask_secret(previous))
 }
 
 fn mask_secret(value: &str) -> String {
@@ -549,6 +565,39 @@ mod tests {
     }
 
     #[test]
+    fn redacted_transport_round_trip_preserves_each_secret_field() {
+        let stdio: McpTransport = serde_json::from_value(serde_json::json!({
+            "type": "stdio", "command": "server", "env": {"API_KEY": "stdio-secret", "EMPTY": ""}
+        }))
+        .unwrap();
+        assert_eq!(stdio.redacted().merge_redacted_secrets(&stdio), stdio);
+        for transport_type in ["sse", "streamable_http"] {
+            let transport: McpTransport = serde_json::from_value(serde_json::json!({
+                "type": transport_type, "url": "https://example.test/mcp", "bearer_token": "bearer-secret",
+                "headers": {"X-Key": "header-secret", "Empty": ""},
+                "identity_header": {"name": "Identity", "value": "identity-secret"},
+                "oauth": {"authorize_url": "https://example.test/auth", "token_url": "https://example.test/token", "client_id": "client", "client_secret": "oauth-secret"}
+            })).unwrap();
+            assert_eq!(
+                transport.redacted().merge_redacted_secrets(&transport),
+                transport
+            );
+            let mut changed = serde_json::to_value(transport.redacted()).unwrap();
+            changed["bearer_token"] = serde_json::json!("replacement");
+            changed["headers"]["X-Key"] = serde_json::json!("");
+            let merged = serde_json::to_value(
+                serde_json::from_value::<McpTransport>(changed)
+                    .unwrap()
+                    .merge_redacted_secrets(&transport),
+            )
+            .unwrap();
+            assert_eq!(merged["bearer_token"], "replacement");
+            assert_eq!(merged["headers"]["X-Key"], "");
+            assert_eq!(merged["oauth"]["client_secret"], "oauth-secret");
+        }
+    }
+
+    #[test]
     fn redacts_and_restores_http_secrets() {
         let transport = McpTransport::StreamableHttp {
             url: "https://example.test/mcp".to_string(),
@@ -563,6 +612,10 @@ mod tests {
             timeout_ms: 30_000,
         };
         let redacted = transport.redacted();
+        assert_eq!(
+            redacted.clone().merge_redacted_secrets(&transport),
+            transport
+        );
         assert_eq!(
             redacted,
             McpTransport::StreamableHttp {

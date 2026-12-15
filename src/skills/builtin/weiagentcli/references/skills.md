@@ -22,7 +22,7 @@ weiagent --format json skill run SKILL_NAME "TASK"
 weiagent --format json skill run SKILL_NAME --agent AGENT_ID "TASK"
 ```
 
-If `--agent` is omitted, the CLI selects the built-in Agent. Use an explicit Agent whenever the task depends on a particular model, workspace, or permission set. `skill run` invokes the Skill as an Agent prompt; it does not install, reload, or edit the Skill.
+If `--agent` is omitted, the CLI selects the built-in Agent. Use an explicit Agent whenever the task depends on a particular model, workspace, or permission set. `skill run` checks that the Skill exists and is enabled for the selected Agent, then invokes it as an Agent prompt; it does not install, reload, or edit the Skill.
 
 For AI use, prefer this progressive-disclosure sequence:
 
@@ -41,9 +41,9 @@ weiagent skill reload
 
 Installation is service-first: use `weiagent skill install SOURCE` to place the Skill into the current WeiAgent service, then verify it with `skill list` or `skill show`. A downloaded source directory or archive is an input to installation; the workflow is complete after the Skill appears in the service catalog.
 
-`SOURCE` can be a local Skill directory, archive, or supported URL. A valid Skill directory contains a regular `SKILL.md` with `name` and `description` frontmatter. Network imports can use a configured proxy.
+`SOURCE` can be a local Skill directory, archive, or supported URL. Local sources must be accessible on the service host; prefer absolute paths because relative source paths resolve in the service process, not the CLI shell. The client does not upload a local directory to a remote service. A valid Skill directory contains a regular `SKILL.md` with `name` and `description` frontmatter. Network imports can use a configured proxy.
 
-Installation is asynchronous. The CLI waits for the import task and prints the final result. If the result reports an error, inspect the source layout and retry with the narrowest supported source path. After a successful import, run `skill show` and load the content that will actually be used.
+Installation is asynchronous. The CLI waits for the import task and prints the final result. Failed or cancelled imports print the final task and exit nonzero. Inspect the source layout and error before retrying with the narrowest supported source path. A timeout can leave the service import running; inspect `skill list` before starting another import. After a successful import, run `skill show` and load the content that will actually be used.
 
 Reload rescans the Skill root and is useful after external files were changed. The built-in `weiagentcli` Skill is materialized by the service at startup and belongs to the protected `builtin` group.
 

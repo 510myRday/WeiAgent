@@ -12,7 +12,7 @@ const QUERY_INDEXES_SCHEMA_VERSION: i64 = 12;
 const TASK_PLANNING_DEFAULT_SCHEMA_VERSION: i64 = 11;
 const LLM_STREAM_LOG_CLEANUP_SCHEMA_VERSION: i64 = 26;
 #[cfg(test)]
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 41;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 42;
 
 const STORAGE_INDEXES_SCHEMA_VERSION: i64 = 31;
 const STORAGE_INDEXES_MARKER: &str = "storage_query_indexes_v31";
@@ -37,6 +37,7 @@ pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     ensure_schema_marker(conn, 19, "skills_groups_v1_runtime")?;
     ensure_schema_marker(conn, 20, "skills_groups_v1_complete")?;
     super::scheduling::migrate(conn)?;
+    super::scheduling::migrate_cron_semantics(conn)?;
     super::groups::migrate(conn)?;
     super::channels::migrate(conn)?;
     super::tasks::migrate(conn)?;

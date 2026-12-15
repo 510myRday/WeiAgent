@@ -1,9 +1,10 @@
-use std::{str::FromStr, time::Duration};
+use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, Local, Timelike, Utc};
-use cron::Schedule;
+use chrono::{DateTime, Duration as ChronoDuration, Local, Timelike, Utc};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+
+use crate::domain::cron_expression::{self, parse_timezone_offset};
 
 use crate::{
     app::{AppState, handlers::conversations::start_message_run},
@@ -225,17 +226,8 @@ fn parse_digest_time(value: &str) -> Option<(u32, u32)> {
 }
 
 pub fn normalize_schedule(expression: &str) -> AppResult<String> {
-    let fields = expression.split_whitespace().collect::<Vec<_>>();
-    if fields.len() != 5 {
-        return Err(AppError::BadRequest(
-            "schedule must use exactly five cron fields: minute hour day-of-month month day-of-week".to_string(),
-        ));
-    }
-    let normalized = format!("0 {}", fields.join(" "));
-    Schedule::from_str(&normalized).map_err(|error| {
-        AppError::BadRequest(format!("invalid cron schedule '{expression}': {error}"))
-    })?;
-    Ok(expression.trim().to_string())
+    cron_expression::parse(expression)?;
+    Ok(expression.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 pub fn local_timezone_offset() -> String {
@@ -258,41 +250,7 @@ pub fn next_run_at(
     timezone_offset: &str,
     after: DateTime<Utc>,
 ) -> AppResult<DateTime<Utc>> {
-    let normalized = normalize_schedule(expression)?;
-    let offset = parse_timezone_offset(timezone_offset)?;
-    let schedule = Schedule::from_str(&format!("0 {normalized}"))
-        .map_err(|error| AppError::BadRequest(error.to_string()))?;
-    let local_after = after.with_timezone(&offset);
-    schedule
-        .after(&local_after)
-        .next()
-        .map(|value| value.with_timezone(&Utc))
-        .ok_or_else(|| AppError::BadRequest("cron schedule has no future occurrence".to_string()))
-}
-
-fn parse_timezone_offset(value: &str) -> AppResult<FixedOffset> {
-    if value.len() != 6
-        || !matches!(value.as_bytes().first(), Some(b'+') | Some(b'-'))
-        || &value[3..4] != ":"
-    {
-        return Err(AppError::BadRequest(
-            "timezone_offset must use ±HH:MM format".to_string(),
-        ));
-    }
-    let hours = value[1..3]
-        .parse::<i32>()
-        .map_err(|_| AppError::BadRequest("invalid timezone hour".to_string()))?;
-    let minutes = value[4..6]
-        .parse::<i32>()
-        .map_err(|_| AppError::BadRequest("invalid timezone minute".to_string()))?;
-    if hours > 23 || minutes > 59 {
-        return Err(AppError::BadRequest(
-            "timezone_offset is out of range".to_string(),
-        ));
-    }
-    let seconds = (hours * 3600 + minutes * 60) * if &value[0..1] == "-" { -1 } else { 1 };
-    FixedOffset::east_opt(seconds)
-        .ok_or_else(|| AppError::BadRequest("timezone_offset is invalid".to_string()))
+    cron_expression::next_run_at(expression, timezone_offset, after)
 }
 
 fn format_offset(seconds: i32) -> String {
@@ -610,6 +568,36 @@ mod tests {
     fn accepts_five_field_cron_and_rejects_six_field_cron() {
         assert_eq!(normalize_schedule("0 9 * * *").unwrap(), "0 9 * * *");
         assert!(normalize_schedule("0 0 9 * * *").is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_timezone_offsets_without_panicking() {
+        for value in ["+中:0", "+0é:0", "+-1:00", "+08:-1", "+24:00", "+08:60"] {
+            assert!(normalize_timezone_offset(Some(value)).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn standard_cron_weekdays_and_day_field_union() {
+        let after = DateTime::parse_from_rfc3339("2026-12-15T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        for (expression, expected) in [
+            ("0 9 * * 1", "2026-12-21T01:00:00+00:00"),
+            ("0 9 * * 0", "2026-12-20T01:00:00+00:00"),
+            ("0 9 * * 7", "2026-12-20T01:00:00+00:00"),
+            ("0 9 * * MON-FRI", "2026-12-15T01:00:00+00:00"),
+            ("0 9 1 * 1", "2026-12-21T01:00:00+00:00"),
+            ("0 9 16 * 1", "2026-12-16T01:00:00+00:00"),
+        ] {
+            assert_eq!(
+                next_run_at(expression, "+08:00", after)
+                    .unwrap()
+                    .to_rfc3339(),
+                expected,
+                "{expression}"
+            );
+        }
     }
 
     #[test]

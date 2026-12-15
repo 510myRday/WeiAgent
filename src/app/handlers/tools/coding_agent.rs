@@ -14,7 +14,9 @@ use crate::{
         McpAuthState, McpServer, McpServerDraft, McpTransport,
     },
     error::{AppError, AppResult},
-    tools::registry::coding_agent::{T3_PROVIDER, is_t3_provider, load_capabilities},
+    tools::registry::coding_agent::{
+        T3_PROVIDER, call_t3_tool, interrupt_status, is_t3_provider, load_capabilities,
+    },
 };
 
 const DEFAULT_T3_MCP_URL: &str = "http://127.0.0.1:3773/mcp";
@@ -26,6 +28,13 @@ pub struct ConnectCodingAgentRequest {
     /// Optional loopback MCP endpoint. Defaults to T3 Code's local endpoint.
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub mcp_server_id: Option<Uuid>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CodingAgentConnectionQuery {
+    pub mcp_server_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,23 +90,28 @@ pub struct CodingAgentThreadInterruptResponse {
 
 /// Connect WeiAgent to a local T3 Code orchestrator without exposing the raw
 /// T3 MCP tools to the model. Reconnecting an existing T3 integration updates
-/// its endpoint in place and preserves any credentials configured by the user.
+/// its endpoint in place. Configured secrets are retained only for the same
+/// origin, and cached authorization is reset when the endpoint changes.
 pub async fn connect_coding_agent(
     State(state): State<AppState>,
     Json(request): Json<ConnectCodingAgentRequest>,
 ) -> AppResult<Json<CodingAgentConnection>> {
-    let url = normalize_t3_mcp_url(request.url.as_deref())?;
+    static CONNECT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = CONNECT_LOCK.lock().await;
     let servers = state.store.list_mcp_servers().await?;
-    let existing = servers
-        .iter()
-        .find(|server| is_t3_provider(server))
-        .or_else(|| {
-            servers
-                .iter()
-                .find(|server| server.name.eq_ignore_ascii_case("T3 Code"))
-        })
-        .cloned();
+    let existing = select_t3_connection(&servers, request.mcp_server_id)?.cloned();
+    let old_url = existing
+        .as_ref()
+        .and_then(|server| transport_url(&server.transport));
+    let url = normalize_t3_mcp_url(request.url.as_deref().or(old_url))?;
 
+    if let Some(server) = existing.as_ref()
+        && old_url.is_some_and(|old| old != url)
+    {
+        // OAuth discovery and tokens are keyed by server ID, so changing the
+        // endpoint must also discard the old endpoint's cached authorization.
+        state.mcp_manager.clear_auth(server.id).await?;
+    }
     let transport = t3_transport(existing.as_ref(), url);
     let mut tags = existing
         .as_ref()
@@ -140,9 +154,10 @@ pub async fn connect_coding_agent(
 /// MCP catalog. The coding-agent settings page uses this endpoint instead.
 pub async fn read_coding_agent_connection(
     State(state): State<AppState>,
+    Query(query): Query<CodingAgentConnectionQuery>,
 ) -> AppResult<Json<Option<CodingAgentConnection>>> {
     let servers = state.store.list_mcp_servers().await?;
-    let Some(existing) = servers.iter().find(|server| is_t3_provider(server)) else {
+    let Some(existing) = select_t3_connection(&servers, query.mcp_server_id)? else {
         return Ok(Json(None));
     };
     let server = state.mcp_manager.find_server(existing.id).await?.redacted();
@@ -262,19 +277,18 @@ pub async fn create_coding_agent_project(
             "project workspace root must be an absolute path".to_string(),
         ));
     }
-    state
-        .mcp_manager
-        .call_tool_json(
-            server.id,
-            "t3_project_create",
-            serde_json::json!({
-                "title": title,
-                "workspaceRoot": workspace_root,
-                "createWorkspaceRootIfMissing": request.create_workspace_root_if_missing
-            }),
-        )
-        .await
-        .map_err(|error| AppError::Process(format!("failed to create T3 project: {error}")))?;
+    call_t3_tool(
+        state.mcp_manager.as_ref(),
+        server.id,
+        "t3_project_create",
+        serde_json::json!({
+            "title": title,
+            "workspaceRoot": workspace_root,
+            "createWorkspaceRootIfMissing": request.create_workspace_root_if_missing
+        }),
+    )
+    .await
+    .map_err(|error| AppError::Process(format!("failed to create T3 project: {error}")))?;
     Ok(Json(
         load_capabilities(state.mcp_manager.as_ref(), server.id).await?,
     ))
@@ -303,11 +317,14 @@ pub async fn list_coding_agent_threads(
         }
         None => arguments["allProjects"] = serde_json::Value::Bool(true),
     }
-    let response = state
-        .mcp_manager
-        .call_tool_json(server.id, "t3_thread_list", arguments)
-        .await
-        .map_err(|error| AppError::Process(format!("failed to list T3 threads: {error}")))?;
+    let response = call_t3_tool(
+        state.mcp_manager.as_ref(),
+        server.id,
+        "t3_thread_list",
+        arguments,
+    )
+    .await
+    .map_err(|error| AppError::Process(format!("failed to list T3 threads: {error}")))?;
     let items = response
         .get("threads")
         .and_then(serde_json::Value::as_array)
@@ -371,26 +388,21 @@ pub async fn interrupt_coding_agent_thread(
             "thread_id must contain 1 to 512 characters".to_string(),
         ));
     }
-    let response = state
-        .mcp_manager
-        .call_tool_json(
-            server.id,
-            "t3_thread_interrupt",
-            serde_json::json!({
-                "threadId": thread_id,
-                "stop": true,
-                "reason": "Stopped from WeiAgent"
-            }),
-        )
-        .await
-        .map_err(|error| AppError::Process(format!("failed to stop T3 thread: {error}")))?;
+    let response = call_t3_tool(
+        state.mcp_manager.as_ref(),
+        server.id,
+        "t3_thread_interrupt",
+        serde_json::json!({
+            "threadId": thread_id,
+            "stop": true,
+            "reason": "Stopped from WeiAgent"
+        }),
+    )
+    .await
+    .map_err(|error| AppError::Process(format!("failed to stop T3 thread: {error}")))?;
     Ok(Json(CodingAgentThreadInterruptResponse {
         thread_id: thread_id.to_string(),
-        status: response
-            .get("status")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("interrupt_requested")
-            .to_string(),
+        status: interrupt_status(&response)?.to_string(),
     }))
 }
 
@@ -407,6 +419,31 @@ async fn require_t3_server(state: &AppState, server_id: Uuid) -> AppResult<McpSe
         ));
     }
     Ok(server)
+}
+
+fn select_t3_connection(servers: &[McpServer], id: Option<Uuid>) -> AppResult<Option<&McpServer>> {
+    if let Some(id) = id {
+        return servers
+            .iter()
+            .find(|server| server.id == id && is_t3_provider(server))
+            .map(Some)
+            .ok_or(AppError::NotFound);
+    }
+    let mut matches = servers.iter().filter(|server| is_t3_provider(server));
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(AppError::BadRequest(
+            "multiple T3 Code connections exist; select mcp_server_id".to_string(),
+        ));
+    }
+    Ok(first)
+}
+
+fn transport_url(transport: &McpTransport) -> Option<&str> {
+    match transport {
+        McpTransport::StreamableHttp { url, .. } | McpTransport::Sse { url, .. } => Some(url),
+        _ => None,
+    }
 }
 
 fn normalize_t3_mcp_url(raw: Option<&str>) -> AppResult<String> {
@@ -454,7 +491,15 @@ fn normalize_t3_mcp_url(raw: Option<&str>) -> AppResult<String> {
 }
 
 fn t3_transport(existing: Option<&McpServer>, url: String) -> McpTransport {
-    match existing.map(|server| &server.transport) {
+    let same_origin = existing
+        .and_then(|server| transport_url(&server.transport))
+        .and_then(|old| reqwest::Url::parse(old).ok())
+        .zip(reqwest::Url::parse(&url).ok())
+        .is_some_and(|(old, new)| old.origin() == new.origin());
+    match existing
+        .filter(|_| same_origin)
+        .map(|server| &server.transport)
+    {
         Some(McpTransport::StreamableHttp {
             bearer_token,
             headers,
@@ -507,6 +552,50 @@ fn t3_transport(existing: Option<&McpServer>, url: String) -> McpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn server(url: &str, provider: &str) -> McpServer {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "name": "T3 Code", "provider": provider,
+            "transport": {"type": "streamable_http", "url": url, "bearer_token": "existing-secret"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn connection_selection_does_not_hijack_names_or_guess_between_servers() {
+        let ordinary = server(DEFAULT_T3_MCP_URL, "other");
+        assert!(select_t3_connection(&[ordinary], None).unwrap().is_none());
+        let first = server(DEFAULT_T3_MCP_URL, "t3code");
+        let second = server("http://127.0.0.1:4000/mcp", "t3code");
+        let id = second.id;
+        let servers = [first, second];
+        assert!(select_t3_connection(&servers, None).is_err());
+        assert_eq!(
+            select_t3_connection(&servers, Some(id))
+                .unwrap()
+                .unwrap()
+                .id,
+            id
+        );
+    }
+
+    #[test]
+    fn reconnect_preserves_credentials_only_for_the_same_origin() {
+        let server = server(DEFAULT_T3_MCP_URL, "t3code");
+        let same = t3_transport(Some(&server), DEFAULT_T3_MCP_URL.into());
+        assert!(
+            matches!(same, McpTransport::StreamableHttp { bearer_token: Some(token), .. } if token == "existing-secret")
+        );
+        let changed = t3_transport(Some(&server), "http://127.0.0.1:4000/mcp".into());
+        assert!(matches!(
+            changed,
+            McpTransport::StreamableHttp {
+                bearer_token: None,
+                oauth: None,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn normalizes_default_and_loopback_t3_urls() {

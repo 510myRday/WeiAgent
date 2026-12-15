@@ -486,17 +486,26 @@ impl AgentToolsOverrides {
                     .coding_agent
                     .project_id
                     .clone()
-                    .or_else(|| defaults.coding_agent.project_id.clone()),
+                    .unwrap_or_else(|| defaults.coding_agent.project_id.clone()),
                 provider_instance_id: self
                     .coding_agent
                     .provider_instance_id
                     .clone()
-                    .or_else(|| defaults.coding_agent.provider_instance_id.clone()),
-                model: self
-                    .coding_agent
-                    .model
-                    .clone()
-                    .or_else(|| defaults.coding_agent.model.clone()),
+                    .unwrap_or_else(|| defaults.coding_agent.provider_instance_id.clone()),
+                model: self.coding_agent.model.clone().unwrap_or_else(|| {
+                    if self
+                        .coding_agent
+                        .provider_instance_id
+                        .as_ref()
+                        .is_some_and(|provider| {
+                            provider != &defaults.coding_agent.provider_instance_id
+                        })
+                    {
+                        None
+                    } else {
+                        defaults.coding_agent.model.clone()
+                    }
+                }),
                 runtime_mode: self
                     .coding_agent
                     .runtime_mode
@@ -560,9 +569,9 @@ impl AgentToolsOverrides {
             coding_agent: crate::domain::CodingAgentToolOverrides {
                 enabled: Some(config.coding_agent.enabled),
                 mcp_server_id: config.coding_agent.mcp_server_id,
-                project_id: config.coding_agent.project_id.clone(),
-                provider_instance_id: config.coding_agent.provider_instance_id.clone(),
-                model: config.coding_agent.model.clone(),
+                project_id: Some(config.coding_agent.project_id.clone()),
+                provider_instance_id: Some(config.coding_agent.provider_instance_id.clone()),
+                model: Some(config.coding_agent.model.clone()),
                 runtime_mode: Some(config.coding_agent.runtime_mode.clone()),
                 allow_full_access: Some(config.coding_agent.allow_full_access),
                 timeout_seconds: Some(config.coding_agent.timeout_seconds),
@@ -670,9 +679,9 @@ mod tests {
             coding_agent: crate::domain::CodingAgentToolOverrides {
                 enabled: Some(true),
                 mcp_server_id: Some(mcp_server_id),
-                project_id: Some("project-a".to_string()),
-                provider_instance_id: Some("codex".to_string()),
-                model: Some("gpt-5".to_string()),
+                project_id: Some(Some("project-a".to_string())),
+                provider_instance_id: Some(Some("codex".to_string())),
+                model: Some(Some("gpt-5".to_string())),
                 runtime_mode: Some(crate::domain::CodingAgentRuntimeMode::FullAccess),
                 allow_full_access: Some(true),
                 timeout_seconds: Some(180),

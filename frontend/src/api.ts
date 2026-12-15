@@ -543,20 +543,21 @@ export function stopToolProcess(processId: string, agentId: string): Promise<Too
   });
 }
 
-export function connectCodingAgent(url?: string): Promise<CodingAgentConnection> {
+export function connectCodingAgent(url?: string, mcpServerId?: string | null): Promise<CodingAgentConnection> {
   return request<CodingAgentConnection>(
     '/api/tools/coding-agent/connect',
     {
       method: 'POST',
-      body: JSON.stringify({ url: url?.trim() || null }),
+      body: JSON.stringify({ url: url?.trim() || null, mcp_server_id: mcpServerId ?? undefined }),
     },
     undefined,
     120000,
   );
 }
 
-export function readCodingAgentConnection(): Promise<CodingAgentConnection | null> {
-  return request<CodingAgentConnection | null>('/api/tools/coding-agent/connection', undefined, undefined, 60000);
+export function readCodingAgentConnection(mcpServerId?: string | null): Promise<CodingAgentConnection | null> {
+  const query = mcpServerId ? `?mcp_server_id=${encodeURIComponent(mcpServerId)}` : '';
+  return request<CodingAgentConnection | null>(`/api/tools/coding-agent/connection${query}`, undefined, undefined, 60000);
 }
 
 export function readCodingAgentCapabilities(mcpServerId: string): Promise<CodingAgentCapabilities> {

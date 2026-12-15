@@ -1017,6 +1017,8 @@
       "threadStopConfirm": "停止线程“{title}”？正在执行的任务会被中断。",
       "threadStopped": "已请求停止。",
       "threadStatuses": {
+        "preparing": "准备中",
+        "starting": "启动中",
         "idle": "空闲",
         "running": "运行中",
         "queued": "排队中",

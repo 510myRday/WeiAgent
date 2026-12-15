@@ -1179,7 +1179,7 @@ async fn skill_bodies_stay_out_of_default_system_prompt() {
     assert!(
         !prepared
             .system_prompt
-            .contains("# WeiAgent CLI Operating Guide")
+            .contains(include_str!("../skills/builtin/weiagentcli/SKILL.md"))
     );
     assert!(!prepared.system_prompt.contains("weiagent agent list"));
     assert!(
@@ -1241,11 +1241,11 @@ async fn explicit_skill_command_loads_body_for_current_task_only() {
     assert!(
         !prepared
             .system_prompt
-            .contains("# WeiAgent CLI Operating Guide")
+            .contains(include_str!("../skills/builtin/weiagentcli/SKILL.md"))
     );
     assert!(prepared.messages_for_llm.iter().any(|message| {
         message.role == crate::domain::ChatRole::User
-            && message.content.contains("# WeiAgent CLI Operating Guide")
+            && message.content.contains(include_str!("../skills/builtin/weiagentcli/SKILL.md"))
             && message.content.contains("Current task:\nlist agents")
     }));
 }
@@ -3418,6 +3418,40 @@ async fn accepted_guidance_is_saved_even_if_the_run_is_cancelled_before_consumin
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn cron_rebinding_cannot_invalidate_its_source_conversation() {
+    let (app, agent_id, provider_id, conversation_id) = test_app().await;
+    let (status, task) = json_api_request(
+        &app,
+        "POST",
+        "/api/cron",
+        Some(json!({
+            "agent_id": agent_id, "source_conversation_id": conversation_id,
+            "schedule": "0 9 * * 1", "timezone_offset": "+08:00", "prompt": "test"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, other) = json_api_request(
+        &app,
+        "POST",
+        "/api/agents",
+        Some(json!({
+            "name": "Other", "description": "test", "model_provider_id": provider_id,
+            "model_id": "test-model", "avatar_icon": "star", "avatar_color": "#123456"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!("/api/cron/{}", task["id"].as_str().unwrap());
+    let (status, _) =
+        json_api_request(&app, "PATCH", &path, Some(json!({"agent_id": other["id"]}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, saved) = json_api_request(&app, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["agent_id"], agent_id.to_string());
 }
 
 mod channels;

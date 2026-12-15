@@ -150,6 +150,52 @@ pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
     Ok(())
 }
 
+// Rebuild the cached next occurrence once when switching from the cron crate's
+// weekday/intersection semantics to the public crontab semantics.
+pub(super) fn migrate_cron_semantics(conn: &mut Connection) -> AppResult<()> {
+    const VERSION: i64 = 42;
+    let applied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+        [VERSION],
+        |row| row.get(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    for task in list_tasks_conn(&tx)? {
+        let anchor = task
+            .last_run_at
+            .unwrap_or(task.created_at)
+            .max(task.updated_at);
+        match crate::domain::cron_expression::next_run_at(
+            &task.schedule_expr,
+            &task.timezone_offset,
+            anchor,
+        ) {
+            Ok(next) => {
+                tx.execute(
+                    "UPDATE scheduled_tasks SET next_run_at = ?2 WHERE id = ?1",
+                    params![task.id.to_string(), next.to_rfc3339()],
+                )?;
+            }
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, %error, "could not refresh legacy cron next occurrence")
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+        params![
+            VERSION,
+            "standard_cron_semantics_v42",
+            super::sql_util::now_rfc3339()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub(crate) fn validate_heartbeat_interval(seconds: u64) -> AppResult<()> {
     if !(HEARTBEAT_MIN_INTERVAL_SECONDS..=HEARTBEAT_MAX_INTERVAL_SECONDS).contains(&seconds) {
         return Err(AppError::BadRequest(format!(
@@ -941,5 +987,43 @@ impl Store {
         self.database
             .call(move |conn| mark_heartbeat_pending_conn(conn, conversation_id))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cron_semantics_migration_repairs_cached_dates_once() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::new(root.path()).await.unwrap();
+        let agent_id = store.list_agents().await.unwrap()[0].id;
+        let task_id = Uuid::new_v4();
+        store.database.call(move |conn| {
+            conn.execute("DELETE FROM app_schema_migrations WHERE version = 42", [])?;
+            conn.execute(
+                "INSERT INTO scheduled_tasks(id, agent_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, created_at, updated_at)
+                 VALUES (?1, ?2, '0 9 * * 1', '+08:00', 'legacy task', 1, '2026-12-20T01:00:00+00:00', '2026-12-15T00:00:00+00:00', '2026-12-15T00:00:00+00:00')",
+                params![task_id.to_string(), agent_id.to_string()],
+            )?;
+            let edited_id = Uuid::new_v4();
+            conn.execute(
+                "INSERT INTO scheduled_tasks(id, agent_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, created_at, updated_at)
+                 VALUES (?1, ?2, '0 9 * * 1', '+08:00', 'edited task', 1, '2026-12-27T01:00:00+00:00', '2026-12-01T00:00:00+00:00', '2026-12-22T00:00:00+00:00')",
+                params![edited_id.to_string(), agent_id.to_string()],
+            )?;
+            migrate_cron_semantics(conn)?;
+            assert_eq!(get_task_conn(conn, edited_id)?.next_run_at.to_rfc3339(), "2026-12-28T01:00:00+00:00");
+            let task = get_task_conn(conn, task_id)?;
+            assert_eq!(task.next_run_at.to_rfc3339(), "2026-12-21T01:00:00+00:00");
+            assert_eq!(task.prompt, "legacy task");
+            assert!(task.enabled);
+            // Subsequent startups must preserve times already advanced by runtime/manual execution.
+            conn.execute("UPDATE scheduled_tasks SET next_run_at = '2026-12-28T01:00:00+00:00' WHERE id = ?1", [task_id.to_string()])?;
+            migrate_cron_semantics(conn)?;
+            assert_eq!(get_task_conn(conn, task_id)?.next_run_at.to_rfc3339(), "2026-12-28T01:00:00+00:00");
+            Ok(())
+        }).await.unwrap();
     }
 }

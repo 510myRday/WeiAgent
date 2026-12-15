@@ -81,6 +81,14 @@ pub async fn update_cron_task(
     let current = state.store.get_scheduled_task(task_id).await?;
     if let Some(agent_id) = request.agent_id {
         state.store.get_agent(agent_id).await?;
+        if let Some(conversation_id) = current.source_conversation_id {
+            let conversation = state.store.get_conversation(conversation_id).await?;
+            if conversation.agent_id != agent_id {
+                return Err(AppError::BadRequest(
+                    "source conversation belongs to a different agent".to_string(),
+                ));
+            }
+        }
     }
     let schedule = request
         .schedule

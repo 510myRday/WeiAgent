@@ -14,7 +14,7 @@ Never mark a task completed on the user's behalf. Completion must be confirmed b
 - `remind_at` broadcasts a reminder to all connected channels when it becomes due. Set it whenever the user wants a reminder.
 - The daily digest defaults to 21:30 and lists today's and overdue tasks. Its time can be changed, or the digest disabled, in task settings.
 - The CLI accepts RFC3339 with an offset, local `YYYY-MM-DD HH:MM[:SS]` / `YYYY-MM-DDTHH:MM[:SS]`, or a local date-only `YYYY-MM-DD`. A date-only deadline means 23:59 local time; a date-only reminder means 09:00 local time. It sends UTC RFC3339; the service returns UTC RFC3339.
-- Before creating a task, resolve relative times such as “tomorrow at 9” to an absolute date and local time, repeat that time to the user, and confirm it.
+- Resolve relative times such as “tomorrow at 9” to an absolute date and time in the user’s timezone. Use RFC3339 with an explicit offset when the user and CLI host may differ. Ask for clarification if the date/time/timezone is ambiguous; an unambiguous request does not need a separate confirmation round.
 
 Tasks belong to the user's inbox in the current service instance and are shared across conversations. They are not bound to an Agent or conversation. `executor_agent_id` only selects the executor when the user asks AI to execute the task.
 
@@ -49,7 +49,7 @@ List views are `today`, `inbox` (default), `done`, and `all`. Limits must be 1�
 
 For creating a task:
 
-1. Establish the user's explicit request, title, and any deadline or reminder. Resolve and confirm relative times.
+1. Establish the user's explicit request, title, and any deadline or reminder. Resolve relative times and clarify ambiguities.
 2. Create the task with `--format json`.
 3. Run `task show ID` and verify the returned title, deadline, and reminder.
 4. Report the ID, title, and reminder time in the user's timezone. If no reminder was requested, explain that a deadline alone sends no notification.

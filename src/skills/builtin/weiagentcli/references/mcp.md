@@ -79,7 +79,7 @@ Streamable HTTP example:
 
 SSE uses the same HTTP fields with `"type": "sse"`. OAuth-capable servers may also include `oauth` with `authorize_url`, `token_url`, `client_id`, optional `client_secret`, `scopes`, `redirect_port`, and `redirect_uri`. Client certificates use `client_cert`, `client_key`, and an optional `identity_header`.
 
-Secrets are redacted by `show`. Keep them in a protected file or environment-backed generation step rather than shell arguments.
+Secrets are redacted by `show`. During edits, preserve the returned mask for an existing secret, or use `__preserve__` in the same secret field; the service retains its current value. This covers stdio environment values, bearer tokens, headers, identity-header values, and OAuth client secrets. Plaintext replaces a secret; an empty/null value clears it where supported. Keep secret-bearing JSON in a protected file rather than shell arguments.
 
 ## Lifecycle
 

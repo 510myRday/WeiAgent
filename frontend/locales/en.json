@@ -1398,6 +1398,8 @@
       "threadStopConfirm": "Stop “{title}”? The running task will be interrupted.",
       "threadStopped": "Stop requested.",
       "threadStatuses": {
+        "preparing": "Preparing",
+        "starting": "Starting",
         "idle": "Idle",
         "running": "Running",
         "queued": "Queued",

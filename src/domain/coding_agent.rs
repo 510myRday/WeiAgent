@@ -75,18 +75,42 @@ pub struct CodingAgentToolOverrides {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_server_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_instance_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    /// Missing inherits the global value; null explicitly uses automatic selection.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_selection_override"
+    )]
+    pub project_id: Option<Option<String>>,
+    /// Missing inherits the global value; null explicitly uses automatic selection.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_selection_override"
+    )]
+    pub provider_instance_id: Option<Option<String>>,
+    /// Missing inherits the global value; null explicitly uses automatic selection.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_selection_override"
+    )]
+    pub model: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_mode: Option<CodingAgentRuntimeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_full_access: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+}
+
+fn deserialize_selection_override<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 impl CodingAgentToolOverrides {
@@ -277,4 +301,56 @@ pub struct CodingAgentThread {
 pub struct CodingAgentLogTail {
     pub path: String,
     pub lines: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selection_overrides_distinguish_inherit_auto_and_explicit_values() {
+        let defaults = crate::domain::AgentToolsConfig {
+            coding_agent: CodingAgentToolConfig {
+                project_id: Some("global-project".into()),
+                provider_instance_id: Some("codex".into()),
+                model: Some("global-model".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let inherited: crate::domain::AgentToolsOverrides =
+            serde_json::from_value(json!({})).unwrap();
+        assert_eq!(
+            inherited.apply_to(&defaults).coding_agent.project_id,
+            Some("global-project".into())
+        );
+        let automatic: crate::domain::AgentToolsOverrides = serde_json::from_value(json!({"coding_agent": {"project_id": null, "provider_instance_id": null, "model": null}})).unwrap();
+        assert_eq!(automatic.apply_to(&defaults).coding_agent.project_id, None);
+        assert_eq!(
+            automatic
+                .apply_to(&defaults)
+                .coding_agent
+                .provider_instance_id,
+            None
+        );
+        assert_eq!(automatic.apply_to(&defaults).coding_agent.model, None);
+        let serialized = serde_json::to_value(&automatic).unwrap();
+        assert!(
+            serialized["coding_agent"]
+                .get("project_id")
+                .unwrap()
+                .is_null()
+        );
+        let reread: crate::domain::AgentToolsOverrides =
+            serde_json::from_value(serialized).unwrap();
+        assert_eq!(reread.coding_agent, automatic.coding_agent);
+        let switched: crate::domain::AgentToolsOverrides =
+            serde_json::from_value(json!({"coding_agent": {"provider_instance_id": "claude"}}))
+                .unwrap();
+        assert_eq!(switched.apply_to(&defaults).coding_agent.model, None);
+        let explicit: CodingAgentToolOverrides =
+            serde_json::from_value(json!({"project_id": "local"})).unwrap();
+        assert_eq!(explicit.project_id, Some(Some("local".into())));
+    }
 }

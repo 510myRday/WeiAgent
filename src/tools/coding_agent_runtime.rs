@@ -184,6 +184,7 @@ pub struct CodingAgentRuntimeManager {
     cache: RwLock<Option<CachedStatus>>,
     latest_release: RwLock<Option<CachedLatestRelease>>,
     refresh_lock: Mutex<()>,
+    lifecycle_lock: Mutex<()>,
 }
 
 impl CodingAgentRuntimeManager {
@@ -204,6 +205,7 @@ impl CodingAgentRuntimeManager {
             cache: RwLock::new(None),
             latest_release: RwLock::new(None),
             refresh_lock: Mutex::new(()),
+            lifecycle_lock: Mutex::new(()),
         })
     }
 
@@ -227,7 +229,23 @@ impl CodingAgentRuntimeManager {
     }
 
     pub async fn start(self: &std::sync::Arc<Self>) -> AppResult<CodingAgentRuntimeStatus> {
+        let _guard = self.lifecycle_lock.lock().await;
         if self.port_open().await {
+            if self.t3_responding().await {
+                return self.refresh().await;
+            }
+            return Err(AppError::Conflict(
+                "port 3773 is occupied by a service that is not T3 Code".to_string(),
+            ));
+        }
+        let child_running = {
+            let mut child = self.child.lock().await;
+            child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+        };
+        if child_running {
+            self.wait_until_listening().await?;
             return self.refresh().await;
         }
         let Some((executable, _source)) = self.find_t3_executable() else {
@@ -247,6 +265,7 @@ impl CodingAgentRuntimeManager {
     }
 
     pub async fn stop(self: &std::sync::Arc<Self>) -> AppResult<CodingAgentRuntimeStatus> {
+        let _guard = self.lifecycle_lock.lock().await;
         let mut child_guard = self.child.lock().await;
         let child_pid = match child_guard.as_mut() {
             Some(child) => child
@@ -260,11 +279,8 @@ impl CodingAgentRuntimeManager {
         let mut child = child_guard.take();
         drop(child_guard);
 
-        let persisted_pid = self
-            .read_persisted_process()
-            .await
-            .map(|process| process.pid);
-        let pid = child_pid.or(persisted_pid);
+        let persisted = self.read_persisted_process().await;
+        let pid = child_pid.or_else(|| persisted.as_ref().map(|process| process.pid));
         let Some(pid) = pid else {
             if self.port_open().await {
                 return Err(AppError::BadRequest(
@@ -274,7 +290,16 @@ impl CodingAgentRuntimeManager {
             }
             return self.refresh().await;
         };
-        if child_pid.is_none() && !self.process_is_t3(pid).await {
+        if child_pid.is_none()
+            && !match persisted.as_ref() {
+                Some(process) => self.process_is_t3(process).await,
+                None => false,
+            }
+        {
+            let _ = tokio::fs::remove_file(self.process_file()).await;
+            if !self.port_open().await {
+                return self.refresh().await;
+            }
             return Err(AppError::BadRequest(format!(
                 "refusing to stop process {pid}: it is not a T3 Code process"
             )));
@@ -545,7 +570,8 @@ impl CodingAgentRuntimeManager {
                 .filter(|value| !value.is_empty()),
             None => None,
         };
-        let running = self.port_open().await;
+        let port_open = self.port_open().await;
+        let running = port_open && self.t3_responding().await;
         let mut child_pid = None;
         {
             let mut guard = self.child.lock().await;
@@ -563,7 +589,7 @@ impl CodingAgentRuntimeManager {
         }
         let persisted = self.read_persisted_process().await;
         let persisted_pid = match persisted.as_ref() {
-            Some(process) if self.process_is_alive(process.pid).await => Some(process.pid),
+            Some(process) if self.process_is_t3(process).await => Some(process.pid),
             _ => None,
         };
         if persisted.is_some() && persisted_pid.is_none() {
@@ -571,8 +597,12 @@ impl CodingAgentRuntimeManager {
         }
         let pid = child_pid.or(persisted_pid);
         let managed = pid.is_some();
-        let last_error = self.last_error.read().await.clone();
-        let (pairing_url, pairing_token) = if running {
+        let last_error = self.last_error.read().await.clone().or_else(|| {
+            (port_open && !running).then(|| {
+                "port 3773 is occupied by a service that is not responding as T3 Code".to_string()
+            })
+        });
+        let (pairing_url, pairing_token) = if running && managed {
             parse_pairing_info(&read_log_tail_sync(&self.log_path(), 800))
         } else {
             (None, None)
@@ -612,8 +642,7 @@ impl CodingAgentRuntimeManager {
     }
 
     async fn detect_providers(&self) -> Vec<CodingAgentVendorStatus> {
-        let mut providers = Vec::with_capacity(VENDORS.len());
-        for vendor in &VENDORS {
+        futures_util::future::join_all(VENDORS.iter().map(|vendor| async move {
             let candidates = self.vendor_candidates(vendor);
             let installed = candidates.iter().find(|(path, _)| path.is_file()).cloned();
             let mut version = None;
@@ -639,7 +668,7 @@ impl CodingAgentRuntimeManager {
                     login_detail = detail;
                 }
             }
-            providers.push(CodingAgentVendorStatus {
+            CodingAgentVendorStatus {
                 driver_kind: vendor.driver_kind.to_string(),
                 display_name: vendor.display_name.to_string(),
                 installed: installed.is_some(),
@@ -656,9 +685,9 @@ impl CodingAgentRuntimeManager {
                 install_supported: self.install_supported(vendor),
                 install_hint: self.install_hint(vendor),
                 docs_url: vendor.docs_url.to_string(),
-            });
-        }
-        providers
+            }
+        }))
+        .await
     }
 
     fn install_supported(&self, vendor: &VendorSpec) -> bool {
@@ -744,7 +773,7 @@ impl CodingAgentRuntimeManager {
                 .filter_map(|entry| entry.file_name().into_string().ok())
                 .filter(|name| is_safe_version(name))
                 .collect::<Vec<_>>();
-            versions.sort();
+            versions.sort_by(|left, right| compare_versions(left, right));
             for version in versions.into_iter().rev().take(3) {
                 candidates.push((
                     root.join(version).join("bin").join(codex_binary_name()),
@@ -821,13 +850,24 @@ impl CodingAgentRuntimeManager {
             }
         }
         let versions_root = home.join(".t3").join("runtime").join("versions");
+        if let Ok(contents) = std::fs::read_to_string(home.join(".t3/runtime/active.json"))
+            && let Ok(active) = serde_json::from_str::<ActiveRelease>(&contents)
+            && is_safe_version(&active.version)
+        {
+            let path = versions_root
+                .join(active.version)
+                .join(executable_name("t3"));
+            if path.is_file() {
+                return Some((path, "managed"));
+            }
+        }
         let entries = std::fs::read_dir(&versions_root).ok()?;
         let mut versions = entries
             .flatten()
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
             .collect::<Vec<_>>();
-        versions.sort();
+        versions.sort_by(|left, right| compare_versions(left, right));
         versions
             .into_iter()
             .rev()
@@ -924,6 +964,10 @@ impl CodingAgentRuntimeManager {
         .is_ok_and(|result| result.is_ok())
     }
 
+    async fn t3_responding(&self) -> bool {
+        probe_t3_http(T3_WEB_URL).await
+    }
+
     async fn spawn_t3(&self, executable: &Path) -> AppResult<()> {
         tokio::fs::create_dir_all(&self.log_dir).await?;
         let log_path = self.log_path();
@@ -986,7 +1030,7 @@ impl CodingAgentRuntimeManager {
     async fn wait_until_listening(&self) -> AppResult<()> {
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
-            if self.port_open().await {
+            if self.t3_responding().await {
                 return Ok(());
             }
             let exited = {
@@ -1240,78 +1284,96 @@ impl CodingAgentRuntimeManager {
         ))
     }
 
-    async fn process_is_alive(&self, pid: u32) -> bool {
+    async fn process_is_t3(&self, process: &PersistedProcess) -> bool {
         #[cfg(unix)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("ps");
+            command.args(["-p", &process.pid.to_string(), "-o", "command="]);
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("powershell.exe");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", &format!(
+                "Get-CimInstance Win32_Process -Filter 'ProcessId = {}' | Select-Object -ExpandProperty CommandLine", process.pid
+            )]);
+            command
+        };
+        #[cfg(any(unix, windows))]
         {
-            return tokio::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
+            command
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
-                .status()
+                .kill_on_drop(true);
+            return tokio::time::timeout(PROBE_TIMEOUT, command.output())
                 .await
-                .is_ok_and(|status| status.success());
-        }
-        #[cfg(windows)]
-        {
-            let output = tokio::process::Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
-                .await;
-            return output.is_ok_and(|output| {
-                let text = String::from_utf8_lossy(&output.stdout);
-                output.status.success() && !text.to_ascii_lowercase().contains("no tasks")
-            });
+                .is_ok_and(|output| {
+                    output.is_ok_and(|output| {
+                        output.status.success()
+                            && managed_command_matches(
+                                &String::from_utf8_lossy(&output.stdout),
+                                &process.executable,
+                            )
+                    })
+                });
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = pid;
+            let _ = process;
             false
         }
     }
+}
 
-    async fn process_is_t3(&self, pid: u32) -> bool {
-        #[cfg(unix)]
+async fn probe_t3_http(base_url: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(1500))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(response) = client.get(base_url).send().await else {
+        return false;
+    };
+    if !response.status().is_success() {
+        return false;
+    }
+    use futures_util::StreamExt;
+    let mut chunks = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(Ok(chunk)) = chunks.next().await {
+        let remaining = (64 * 1024usize).saturating_sub(body.len());
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        let html = String::from_utf8_lossy(&body);
+        if let Some(title) = html
+            .split("<title>")
+            .nth(1)
+            .and_then(|tail| tail.split("</title>").next())
         {
-            let output = tokio::process::Command::new("ps")
-                .args(["-p", &pid.to_string(), "-o", "command="])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
-                .await;
-            return output.is_ok_and(|output| {
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout)
-                        .to_ascii_lowercase()
-                        .contains("t3")
-            });
+            return title == "T3 Code" || title.starts_with("T3 Code (");
         }
-        #[cfg(windows)]
-        {
-            let output = tokio::process::Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
-                .await;
-            return output.is_ok_and(|output| {
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout)
-                        .to_ascii_lowercase()
-                        .contains("t3")
-            });
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = pid;
-            false
+        if body.len() >= 64 * 1024 {
+            break;
         }
     }
+    false
+}
+
+fn managed_command_matches(command: &str, executable: &str) -> bool {
+    let command = command.trim();
+    let remainder = command
+        .strip_prefix(executable)
+        .or_else(|| command.strip_prefix(&format!("\"{executable}\"")));
+    remainder.is_some_and(|args| {
+        if !args.starts_with(char::is_whitespace) {
+            return false;
+        }
+        let args = args.split_whitespace().collect::<Vec<_>>();
+        args == ["serve", "--host", "127.0.0.1", "--port", "3773"]
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1477,6 +1539,9 @@ fn parse_pairing_info(text: &str) -> (Option<String>, Option<String>) {
     let mut pairing_token = None;
     for line in text.lines().rev() {
         let line = line.trim();
+        if line.contains("] starting ") || line == "T3 Code server is ready." {
+            break;
+        }
         if pairing_url.is_none()
             && let Some(value) = line.strip_prefix("Pairing URL:")
         {
@@ -1495,8 +1560,7 @@ fn parse_pairing_info(text: &str) -> (Option<String>, Option<String>) {
             }
         }
     }
-    if pairing_token.is_none()
-        && let Some(url) = pairing_url.as_deref()
+    if let Some(url) = pairing_url.as_deref()
         && let Some((_, token)) = url.split_once("#token=")
         && !token.is_empty()
     {
@@ -1521,17 +1585,26 @@ fn parse_version(value: &str) -> Option<(u64, u64, u64, bool)> {
     Some((major, minor, patch, token.contains('-')))
 }
 
+fn semantic_version(value: &str) -> Option<semver::Version> {
+    value.split_whitespace().find_map(|token| {
+        let token = token.trim_start_matches(['v', 'V']);
+        semver::Version::parse(token).ok().or_else(|| {
+            let (major, minor, patch, _) = parse_version(token)?;
+            (!token.contains(['-', '+'])).then(|| semver::Version::new(major, minor, patch))
+        })
+    })
+}
+
+fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    semantic_version(left)
+        .cmp(&semantic_version(right))
+        .then_with(|| left.cmp(right))
+}
+
 fn version_is_older(current: &str, latest: &str) -> bool {
-    let Some((current_major, current_minor, current_patch, current_pre)) = parse_version(current)
-    else {
-        return false;
-    };
-    let Some((latest_major, latest_minor, latest_patch, latest_pre)) = parse_version(latest) else {
-        return false;
-    };
-    let current_core = (current_major, current_minor, current_patch);
-    let latest_core = (latest_major, latest_minor, latest_patch);
-    current_core < latest_core || (current_core == latest_core && current_pre && !latest_pre)
+    semantic_version(current)
+        .zip(semantic_version(latest))
+        .is_some_and(|(current, latest)| current < latest)
 }
 
 fn install_hint() -> String {
@@ -1630,6 +1703,73 @@ fn read_log_tail_sync(path: &Path, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn runtime_probe_recognizes_t3_and_rejects_unrelated_http_listeners() {
+        for (body, expected) in [
+            ("<html><title>T3 Code (Beta)</title></html>", true),
+            ("<html><title>Other app</title></html>", false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::get(move || async move { axum::response::Html(body) }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            assert_eq!(probe_t3_http(&url).await, expected);
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn persisted_process_must_match_the_managed_executable_and_arguments() {
+        let executable = "/Applications/T3 Code/t3";
+        assert!(managed_command_matches(
+            "/Applications/T3 Code/t3 serve --host 127.0.0.1 --port 3773",
+            executable
+        ));
+        assert!(managed_command_matches(
+            "\"/Applications/T3 Code/t3\" serve --host 127.0.0.1 --port 3773",
+            executable
+        ));
+        for command in [
+            "/tmp/t3-helper serve --host 127.0.0.1 --port 3773",
+            "/Applications/T3 Code/t3serve --host 127.0.0.1 --port 3773",
+            "/Applications/T3 Code/t3 serve --port 4000",
+        ] {
+            assert!(!managed_command_matches(command, executable));
+        }
+    }
+
+    #[test]
+    fn managed_versions_and_prereleases_follow_semantic_order() {
+        let mut versions = ["1.9.0", "1.10.0", "1.10.0-beta.2", "1.10.0-beta.10"];
+        versions.sort_by(|a, b| compare_versions(a, b));
+        assert_eq!(
+            versions,
+            ["1.9.0", "1.10.0-beta.2", "1.10.0-beta.10", "1.10.0"]
+        );
+        assert!(version_is_older("t3 v0.1.15-beta.2", "v0.1.15-beta.10"));
+    }
+
+    #[test]
+    fn pairing_info_does_not_leak_from_previous_launch() {
+        let old = "Token: OLD\nPairing URL: http://127.0.0.1:3773/pair#token=OLD\n";
+        assert_eq!(
+            parse_pairing_info(&format!("{old}[now] starting /bin/t3 serve\n")),
+            (None, None)
+        );
+        assert_eq!(
+            parse_pairing_info(&format!(
+                "{old}T3 Code server is ready.\nPairing URL: http://127.0.0.1:3773/pair#token=NEW\n"
+            ))
+            .1,
+            Some("NEW".into())
+        );
+    }
 
     #[test]
     fn parses_codex_login_states() {

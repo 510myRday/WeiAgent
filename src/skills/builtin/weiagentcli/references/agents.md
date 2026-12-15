@@ -32,7 +32,7 @@ Resolve an ID from the list by exact name when possible. Do not guess UUIDs.
 
 ## Create and edit an Agent
 
-Small metadata changes can use flags:
+Small metadata changes can use flags. Avatar colors must be six-digit hex values such as `#22c55e`; the icon/color combination must be unique:
 
 ```bash
 weiagent agent create --name "NAME" --description "DESCRIPTION" \
@@ -52,7 +52,7 @@ For a complete document, use `--file`:
     "model_provider_id": "PROVIDER_ID",
     "model_id": "MODEL_ID",
     "avatar_icon": "bot",
-    "avatar_color": "blue"
+    "avatar_color": "#22c55e"
   },
   "workspace": {
     "personality": "PERSONALITY",
@@ -77,9 +77,9 @@ Creation returns the new Agent ID and changed sections by default. Add `--full` 
 weiagent agent delete AGENT_ID
 ```
 
-Creation applies the top-level Agent first and then applies any supplied profile, tools, MCP, and Skill documents. If a subdocument fails, the CLI removes the newly created Agent and returns the error. Editing a complete document uses the same section boundaries; it does not mean that omitted sections should be invented.
+Creation applies the top-level Agent first and then applies any supplied profile, tools, MCP, and Skill documents. If a subdocument fails, the CLI attempts to remove the newly created Agent and returns the error. If cleanup also fails, the error includes the Agent ID for inspection and cleanup. Editing a complete document uses the same section boundaries; it does not mean that omitted sections should be invented.
 
-Separate files are also supported: `--profile-file`, `--tools-file`, `--mcp-file`, and `--skills-file`. The complete document is merged by the CLI into the appropriate API requests.
+Separate files are also supported: `--profile-file`, `--tools-file`, `--mcp-file`, and `--skills-file`. The CLI reads and checks all supplied local subdocuments before applying requests. Tools, MCP, and Skill sections accept either an override object or their complete read response (the CLI extracts `overrides`). A server-side rejection during editing can leave earlier sections applied: re-read changed sections before retrying.
 
 ## Profile and behavior
 
@@ -109,7 +109,7 @@ weiagent agent tools show AGENT_ID
 weiagent agent tools edit AGENT_ID --file TOOLS.json
 ```
 
-The override shape supports `max_llm_iterations`, `terminal`, `web_search`, and `task_planning`:
+The override shape supports `max_llm_iterations`, `terminal`, `web_search`, `task_planning`, `image_generation`, and `coding_agent`. The read response contains `defaults`, `overrides`, and `effective`; change `overrides` and preserve every unrelated entry. File edits accept either that override object or the whole settings response:
 
 ```json
 {
@@ -130,11 +130,17 @@ The override shape supports `max_llm_iterations`, `terminal`, `web_search`, and 
   "task_planning": {
     "enabled": true,
     "progress_interval": 3
+  },
+  "image_generation": {
+    "enabled": false
+  },
+  "coding_agent": {
+    "enabled": false
   }
 }
 ```
 
-Read the existing settings before editing. Submit the complete override document so unrelated grants and source overrides remain intact.
+Submit the complete override document so unrelated grants and source overrides remain intact. Image generation binds through `provider_id` and `model_id` to an image Provider/model. Coding-agent configuration binds through `mcp_server_id` to the configured T3 Code MCP server and may include `project_id`, `provider_instance_id`, `model`, `runtime_mode`, `allow_full_access`, and `timeout_seconds`. Preserve these fields when editing other tools. `task_memory` is a legacy field and controls no current tool.
 
 `request_approval` keeps ordinary terminal work inside configured roots and requests approval for expanded access; `full_access` removes that approval boundary and should be treated as a high-impact policy change. `approval_grants` are exact, context-bound grants with optional expiry, so do not fabricate or broaden them. Enabling a tool only makes it available to the Agent; the service still enforces its runtime policy.
 
@@ -149,7 +155,7 @@ weiagent agent mcp tool-disable AGENT_ID SERVER_ID TOOL_NAME
 weiagent agent mcp edit AGENT_ID --file MCP_OVERRIDES.json
 ```
 
-The file shape is:
+Read responses contain `defaults`, `overrides`, and `effective`. Edit the `overrides` object; the file command also accepts the entire response. The override shape is:
 
 ```json
 {
@@ -186,6 +192,8 @@ weiagent agent skill edit AGENT_ID --file SKILLS_OVERRIDES.json
 }
 ```
 
+`agent skill show` also wraps per-Agent access in `overrides`. Preserve that object's individual and group entries; the file command accepts this object or the whole response. Enabling a group does not remove explicit per-Skill overrides.
+
 ## Run an Agent
 
 ```bash
@@ -199,7 +207,7 @@ weiagent agent run AGENT_ID --thinking-level high "PROMPT"
 weiagent agent run AGENT_ID --thinking-level x-high "PROMPT"
 ```
 
-If `PROMPT` is omitted, the CLI reads it from stdin. Without `--conversation`, the CLI creates a new conversation for the run; with it, the run continues the explicitly supplied conversation. `--stream` follows the run event stream until `done`, `cancelled`, or `error`. A successful request that only starts a run is not proof that the Agent completed its work; consume the stream and inspect the final status.
+If `PROMPT` is omitted, the CLI reads it from stdin. Without `--conversation`, the CLI creates a new conversation for the run; with it, the CLI validates that the conversation belongs to `AGENT_ID` before starting a run. `--stream` follows the run event stream until `done`, `cancelled`, or `error`. A successful request that only starts a run is not proof that the Agent completed its work; consume the stream and inspect the final status.
 
 ### Task planning and Plan Mode
 
@@ -208,6 +216,14 @@ Normal Agent runs may expose the `task_planning` tool when the Agent's tool sett
 The UI's **Plan Mode** is a separate interactive workflow. It exposes `plan_mode_interaction`, requires at least two focused clarification questions, permits inspection without changes, and waits for explicit UI approval before execution. Plan Mode disables `task_planning` for that turn; never mix the two protocols or emit their JSON/XML protocol payloads as ordinary assistant text.
 
 With `--format json`, streamed output is one JSON object per line, such as `delta`, `tool_call`, `tool_result`, `done`, `cancelled`, or `error` events.
+
+### T3 Code delegation
+
+When enabled, use `t3_code_config` to inspect or update the current Agent's T3 project/provider/model, and `t3_code_delegate` for execution. Runtime installation, login, pairing, and starting/stopping T3 are managed in the tool settings UI; there is no top-level `weiagent t3` command.
+
+For Agent tool override JSON, omitted `project_id`, `provider_instance_id`, and `model` inherit global defaults; explicit `null` selects automatically. Switching the provider without a model uses that provider's automatic model selection instead of inheriting another provider's model. A provider and a model may be selected independently. The config tool's empty-string convention removes an override and restores inheritance.
+
+Delegation can start a fresh thread (`thread: "new"`), continue the bound thread (`thread: "continue"`), or bind an exact thread ID. `action: "wait"` and `action: "cancel"` also accept an exact thread ID. Preserve returned thread/project/run IDs. An `interrupt_requested` response acknowledges a request; verify later before claiming cancellation finished. A wait timeout can leave work running; query the thread instead of submitting the task again. Pending approvals and questions must be handled in T3 Code, then followed with `action: "wait"`.
 
 ## Verification
 

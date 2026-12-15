@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowLeft, Bot, Check, CircleCheck, CircleOff, Copy, Cpu, Download,
   ExternalLink, FolderOpen, FolderPlus, KeyRound, Link2, ListChecks, LogOut, Package,
@@ -57,6 +57,8 @@ const MAX_TIMEOUT_SECONDS = 3600;
 type CodingAgentOverrideField = keyof CodingAgentToolOverrides;
 
 const ACTIVE_THREAD_STATUSES = new Set([
+  'preparing',
+  'starting',
   'running',
   'queued',
   'waiting',
@@ -86,6 +88,7 @@ export function CodingAgentToolSettings({
   const [capabilities, setCapabilities] = useState<CodingAgentCapabilities | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [connecting, setConnecting] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [loadingCapabilities, setLoadingCapabilities] = useState(false);
@@ -112,6 +115,17 @@ export function CodingAgentToolSettings({
   const [projectWorkspace, setProjectWorkspace] = useState('');
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectNotice, setProjectNotice] = useState('');
+  const latestConfig = useRef(config);
+  const latestSettings = useRef(settings);
+  const identity = `${scope}:${agentId ?? ''}`;
+  const activeIdentity = useRef(identity);
+  useEffect(() => {
+    activeIdentity.current = identity;
+    return () => { activeIdentity.current = ''; };
+  }, [identity]);
+  useEffect(() => { latestConfig.current = config; }, [config]);
+  useEffect(() => { latestSettings.current = settings; }, [settings]);
+
 
   const effective = scope === 'defaults' ? config?.coding_agent : settings?.effective.coding_agent;
   const overrides = settings?.overrides.coding_agent;
@@ -128,7 +142,7 @@ export function CodingAgentToolSettings({
     && overrides?.allow_full_access === undefined;
   const timeoutInherited = scope === 'agent' && overrides?.timeout_seconds === undefined;
   const selectedProvider = capabilities?.providers.find(
-    (provider) => provider.provider_instance_id === effective?.provider_instance_id,
+    (provider) => provider.provider_instance_id === (effective?.provider_instance_id ?? capabilities?.inherited_provider_instance_id),
   );
   const availableModels = selectedProvider?.models ?? [];
   const timeoutValid = Number.isInteger(Number(timeoutInput))
@@ -138,18 +152,22 @@ export function CodingAgentToolSettings({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setConfig(null);
+    setSettings(null);
     setError('');
     const configRequest = scope === 'defaults'
       ? readToolDefaults().then((value) => {
         if (!cancelled) setConfig(value);
+        return value.coding_agent.mcp_server_id;
       })
       : agentId
         ? readAgentToolsConfig(agentId).then((value) => {
           if (!cancelled) setSettings(value);
+          return value.effective.coding_agent.mcp_server_id;
         })
         : Promise.reject(new Error(t('tools.codingAgent.agentRequired')));
-    Promise.all([configRequest, readCodingAgentConnection()])
-      .then(([, connection]) => {
+    configRequest.then((id) => readCodingAgentConnection(id))
+      .then((connection) => {
         if (!cancelled) setServers(connection ? [connection.server] : []);
       })
       .catch((requestError: unknown) => {
@@ -282,6 +300,12 @@ export function CodingAgentToolSettings({
   }, [activeServer?.status, effective?.project_id, scope, serverId, t, threadsAttempt]);
 
   useEffect(() => {
+    if (scope !== 'defaults' || threadsLoading || !threads.some((thread) => ACTIVE_THREAD_STATUSES.has(thread.status))) return;
+    const timer = window.setTimeout(() => setThreadsAttempt((value) => value + 1), 5000);
+    return () => window.clearTimeout(timer);
+  }, [scope, threads, threadsLoading]);
+
+  useEffect(() => {
     if (!logsVisible) return;
     let cancelled = false;
     const load = () => {
@@ -307,49 +331,60 @@ export function CodingAgentToolSettings({
   }, [logsVisible, runtime?.operation?.in_progress, runtime?.t3_code.log_path, t]);
 
   async function persist(nextConfig: AgentToolsConfig | null, nextSettings: AgentToolsSettings | null) {
-    if (saving) return;
+    if (savingRef.current || activeIdentity.current !== identity) return;
+    savingRef.current = true;
+    const previousConfig = latestConfig.current;
+    const previousSettings = latestSettings.current;
     setSaving(true);
     setError('');
     try {
       if (scope === 'defaults' && nextConfig) {
-        setConfig(await updateToolDefaults(nextConfig));
+        const saved = await updateToolDefaults(nextConfig);
+        if (activeIdentity.current === identity) setConfig(saved);
       } else if (agentId && nextSettings) {
-        setSettings(await updateAgentToolsConfig(agentId, nextSettings.overrides));
+        const saved = await updateAgentToolsConfig(agentId, nextSettings.overrides);
+        if (activeIdentity.current === identity) setSettings(saved);
       }
     } catch (saveError) {
+      if (activeIdentity.current !== identity) return;
+      setConfig(previousConfig);
+      setSettings(previousSettings);
       setError(saveError instanceof Error ? saveError.message : t('tools.codingAgent.saveFailed'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   function updateCoding(patch: Partial<AgentToolsConfig['coding_agent']>) {
-    if (!effective) return;
-    if (scope === 'defaults' && config) {
+    if (!effective || savingRef.current || activeIdentity.current !== identity) return;
+    const currentConfig = latestConfig.current;
+    const currentSettings = latestSettings.current;
+    if (scope === 'defaults' && currentConfig) {
       const next = {
-        ...config,
-        coding_agent: { ...config.coding_agent, ...patch },
+        ...currentConfig,
+        coding_agent: { ...currentConfig.coding_agent, ...patch },
       };
       setConfig(next);
       void persist(next, null);
       return;
     }
-    if (!settings) return;
+    if (!currentSettings) return;
     const nextOverrides: AgentToolsOverrides = {
-      ...settings.overrides,
-      coding_agent: { ...settings.overrides.coding_agent, ...patch },
+      ...currentSettings.overrides,
+      coding_agent: { ...currentSettings.overrides.coding_agent, ...patch },
     };
     const nextSettings = {
-      ...settings,
+      ...currentSettings,
       overrides: nextOverrides,
-      effective: mergeToolsConfig(settings.defaults, nextOverrides),
+      effective: mergeToolsConfig(currentSettings.defaults, nextOverrides),
     };
     setSettings(nextSettings);
     void persist(null, nextSettings);
   }
 
   function setFieldInherited(field: CodingAgentOverrideField, inherited: boolean) {
-    if (!settings || !effective || scope !== 'agent') return;
+    if (!settings || !effective || scope !== 'agent' || savingRef.current) return;
     const nextCoding = { ...settings.overrides.coding_agent };
     if (inherited) {
       delete nextCoding[field];
@@ -367,7 +402,7 @@ export function CodingAgentToolSettings({
   }
 
   function setSelectionInherited(inherited: boolean) {
-    if (!settings || !effective || scope !== 'agent') return;
+    if (!settings || !effective || scope !== 'agent' || savingRef.current) return;
     const nextCoding = { ...settings.overrides.coding_agent };
     if (inherited) {
       delete nextCoding.project_id;
@@ -389,7 +424,7 @@ export function CodingAgentToolSettings({
   }
 
   function setRuntimeInherited(inherited: boolean) {
-    if (!settings || !effective || scope !== 'agent') return;
+    if (!settings || !effective || scope !== 'agent' || savingRef.current) return;
     const nextCoding = { ...settings.overrides.coding_agent };
     if (inherited) {
       delete nextCoding.runtime_mode;
@@ -413,7 +448,8 @@ export function CodingAgentToolSettings({
     setConnecting(true);
     setError('');
     try {
-      const connection = await connectCodingAgent(connectionUrl);
+      const connection = await connectCodingAgent(connectionUrl, serverId);
+      if (activeIdentity.current !== identity) return;
       setServers((current) => {
         const existing = current.find((server) => server.id === connection.server.id);
         return existing
@@ -429,6 +465,7 @@ export function CodingAgentToolSettings({
         setError(connection.server.last_error);
       }
     } catch (connectError) {
+      if (activeIdentity.current !== identity) return;
       setError(connectError instanceof Error ? connectError.message : t('tools.codingAgent.connectFailed'));
     } finally {
       setConnecting(false);
@@ -441,7 +478,7 @@ export function CodingAgentToolSettings({
     setError('');
     try {
       setAuthState(await reauthorizeMcpServer(activeServer.id));
-      const connection = await readCodingAgentConnection();
+      const connection = await readCodingAgentConnection(serverId);
       if (connection) setServers([connection.server]);
       setCapabilitiesAttempt((value) => value + 1);
     } catch (authorizeError) {
@@ -1469,7 +1506,7 @@ export function CodingAgentToolSettings({
                 id="coding-agent-model"
                 value={effective.model ?? ''}
                 disabled={saving || selectionInherited || loadingCapabilities || !effective.mcp_server_id}
-                onChange={(event) => updateCoding({ model: event.target.value || null })}
+                onChange={(event) => updateCoding({ model: event.target.value || null, ...(event.target.value && !effective.provider_instance_id && selectedProvider ? { provider_instance_id: selectedProvider.provider_instance_id } : {}) })}
               >
                 <option value="">{t('tools.codingAgent.autoModel')}</option>
                 {effective.model && !availableModels.some((model) => model.id === effective.model) ? <option value={effective.model}>{effective.model}</option> : null}

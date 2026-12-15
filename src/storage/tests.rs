@@ -2359,7 +2359,7 @@ async fn coding_agent_defaults_are_opt_in_and_validate_safe_bindings() {
 
     config.coding_agent.timeout_seconds = 900;
     config.coding_agent.provider_instance_id = Some("codex".to_string());
-    assert!(store.update_tool_defaults(config.clone()).await.is_err());
+    assert!(store.update_tool_defaults(config.clone()).await.is_ok());
 
     config.coding_agent.model = Some("gpt-5".to_string());
     config.coding_agent.runtime_mode = CodingAgentRuntimeMode::FullAccess;

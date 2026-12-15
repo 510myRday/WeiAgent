@@ -1,3 +1,5 @@
+mod sse;
+
 use std::{
     io::IsTerminal,
     net::IpAddr,
@@ -131,7 +133,7 @@ pub struct CronCreateArgs {
     pub prompt_file: Option<PathBuf>,
     #[arg(long)]
     pub conversation: Option<Uuid>,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub timezone: Option<String>,
 }
 
@@ -143,12 +145,17 @@ pub struct CronEditArgs {
     pub prompt: Option<String>,
     #[arg(long)]
     pub prompt_file: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum HeartbeatCommand {
+    List,
+    Executions {
+        #[arg(long)]
+        conversation: Uuid,
+    },
     Show {
         #[arg(long)]
         conversation: Uuid,
@@ -176,6 +183,9 @@ pub enum HeartbeatCommand {
 pub struct HeartbeatSetArgs {
     #[arg(long)]
     pub conversation: Uuid,
+    /// Require the conversation to belong to this Agent before changing its heartbeat.
+    #[arg(long)]
+    pub agent: Option<Uuid>,
     #[arg(long)]
     pub interval: String,
     pub prompt: Option<String>,
@@ -646,9 +656,12 @@ impl ApiClient {
             .map_err(|error| {
                 AppError::Process(format!("failed to create CLI HTTP client: {error}"))
             })?;
-        let stream_http = reqwest::Client::builder().build().map_err(|error| {
-            AppError::Process(format!("failed to create CLI stream client: {error}"))
-        })?;
+        let stream_http = reqwest::Client::builder()
+            .connect_timeout(timeout_value)
+            .build()
+            .map_err(|error| {
+                AppError::Process(format!("failed to create CLI stream client: {error}"))
+            })?;
         let data_dir = cli.data_dir.clone().unwrap_or(resolve_data_dir(false)?);
         let token_path = api_token_path(&data_dir);
         let mut child = None;
@@ -818,72 +831,53 @@ impl ApiClient {
             )));
         }
         let mut chunks = response.bytes_stream();
-        let mut pending = String::new();
-        let mut event_name = String::new();
-        let mut event_data = String::new();
+        let mut decoder = sse::EventDecoder::default();
         let mut final_text = String::new();
-        let mut terminal_status = "completed";
-        while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
-            let chunk = chunk.map_err(|error| {
+        let terminal_status = 'events: loop {
+            let chunk = futures_util::StreamExt::next(&mut chunks).await.ok_or_else(|| {
+                AppError::Process(format!("run {run_id} event stream ended before a terminal event; completion is unknown"))
+            })?.map_err(|error| {
                 AppError::Process(format!("failed to read run events: {error}"))
             })?;
-            pending.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(newline) = pending.find('\n') {
-                let line = pending[..newline].trim_end_matches('\r').to_string();
-                pending.drain(..=newline);
-                if let Some(value) = line.strip_prefix("event:") {
-                    event_name = value.trim().to_string();
-                }
-                if let Some(value) = line.strip_prefix("data:") {
-                    event_data.push_str(value.trim());
-                }
-                if line.is_empty() {
-                    if !event_data.is_empty() {
-                        if event_name == "delta" {
-                            let text = serde_json::from_str::<Value>(&event_data)
-                                .ok()
-                                .and_then(|value| {
-                                    value
-                                        .get("text")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string)
-                                })
-                                .unwrap_or_default();
-                            final_text.push_str(&text);
-                            if stream_output && !quiet {
-                                match format {
-                                    OutputFormat::Human => print!("{text}"),
-                                    OutputFormat::Json => {
-                                        println!("{}", json!({"event": "delta", "text": text}))
-                                    }
-                                }
+            decoder.push(&chunk);
+            while let Some((event_name, event_data)) = decoder.next_event()? {
+                if event_name == "delta" {
+                    let value: Value = serde_json::from_str(&event_data)?;
+                    let text = value
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    final_text.push_str(text);
+                    if stream_output && !quiet {
+                        match format {
+                            OutputFormat::Human => print!("{text}"),
+                            OutputFormat::Json => {
+                                println!("{}", json!({"event": "delta", "text": text}))
                             }
-                        } else if event_name == "assistant" {
-                            if let Ok(value) = serde_json::from_str::<Value>(&event_data)
-                                && let Some(content) = value.get("content").and_then(Value::as_str)
-                            {
-                                final_text = content.to_string();
-                            }
-                        } else if event_name == "error" {
-                            return Err(AppError::Process(event_data.clone()));
-                        } else if stream_output && !quiet && matches!(format, OutputFormat::Json) {
-                            let data = serde_json::from_str::<Value>(&event_data)
-                                .unwrap_or_else(|_| Value::String(event_data.clone()));
-                            let line = json!({"event": event_name, "data": data});
-                            println!("{}", serde_json::to_string(&line)?);
-                        }
-                        if event_name == "done" || event_name == "cancelled" {
-                            if event_name == "cancelled" {
-                                terminal_status = "cancelled";
-                            }
-                            break;
                         }
                     }
-                    event_name.clear();
-                    event_data.clear();
+                } else {
+                    let data = serde_json::from_str::<Value>(&event_data)
+                        .unwrap_or_else(|_| Value::String(event_data.clone()));
+                    if event_name == "assistant"
+                        && let Some(content) = data.get("content").and_then(Value::as_str)
+                    {
+                        final_text = content.to_string();
+                    }
+                    if stream_output && !quiet && matches!(format, OutputFormat::Json) {
+                        println!("{}", json!({"event": event_name, "data": data}));
+                    }
+                    if event_name == "error" {
+                        return Err(AppError::Process(event_data));
+                    }
+                }
+                match event_name.as_str() {
+                    "done" => break 'events "completed",
+                    "cancelled" => break 'events "cancelled",
+                    _ => {}
                 }
             }
-        }
+        };
         if !quiet && stream_output && matches!(format, OutputFormat::Human) {
             println!();
         }
@@ -993,6 +987,9 @@ async fn service_reachable(http: &reqwest::Client, base_url: &str) -> bool {
 
 async fn read_prompt(prompt: Option<String>) -> AppResult<String> {
     if let Some(prompt) = prompt {
+        if prompt.trim().is_empty() {
+            return Err(AppError::BadRequest("prompt input is empty".to_string()));
+        }
         return Ok(prompt);
     }
     if std::io::stdin().is_terminal() {
@@ -1011,7 +1008,14 @@ async fn read_prompt(prompt: Option<String>) -> AppResult<String> {
 
 async fn file_json(path: &Path) -> AppResult<Value> {
     let content = tokio::fs::read_to_string(path).await?;
-    Ok(serde_json::from_str(&content)?)
+    let value: Value = serde_json::from_str(&content)?;
+    if !value.is_object() {
+        return Err(AppError::BadRequest(format!(
+            "{} must contain a JSON object",
+            path.display()
+        )));
+    }
+    Ok(value)
 }
 
 fn set_if_present(object: &mut Value, key: &str, value: Option<Value>) {
@@ -1221,11 +1225,14 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
         }
         AgentCommand::Create(args) => {
             let full = args.full;
-            let mut document = if let Some(path) = args.file.as_deref() {
-                file_json(path).await?
-            } else {
-                json!({})
-            };
+            let mut document = load_agent_document(
+                args.file.as_deref(),
+                args.profile_file.as_deref(),
+                args.tools_file.as_deref(),
+                args.mcp_file.as_deref(),
+                args.skills_file.as_deref(),
+            )
+            .await?;
             let mut body = agent_document_section(&document);
             set_if_present(&mut body, "name", args.name.map(Value::String));
             set_if_present(
@@ -1258,24 +1265,19 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
                 )
                 .await?;
             let agent_id = value_uuid(&created, "id")?;
-            if let Err(error) = apply_agent_subconfigs(
-                &client,
-                agent_id,
-                &document,
-                args.profile_file.as_deref(),
-                args.tools_file.as_deref(),
-                args.mcp_file.as_deref(),
-                args.skills_file.as_deref(),
-            )
-            .await
-            {
-                let _ = client
+            if let Err(error) = apply_agent_subconfigs(&client, agent_id, &document).await {
+                if let Err(cleanup_error) = client
                     .request_empty(
                         reqwest::Method::DELETE,
                         &format!("/api/agents/{agent_id}"),
                         None,
                     )
-                    .await;
+                    .await
+                {
+                    return Err(AppError::Process(format!(
+                        "Agent configuration failed: {error}; could not remove partially configured Agent {agent_id}: {cleanup_error}"
+                    )));
+                }
                 return Err(error);
             }
             let mut changed = vec!["agent"];
@@ -1307,11 +1309,14 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
         AgentCommand::Edit(args) => {
             let id = args.agent_id;
             let full = args.full;
-            let document = if let Some(path) = args.file.as_deref() {
-                file_json(path).await?
-            } else {
-                json!({})
-            };
+            let document = load_agent_document(
+                args.file.as_deref(),
+                args.profile_file.as_deref(),
+                args.tools_file.as_deref(),
+                args.mcp_file.as_deref(),
+                args.skills_file.as_deref(),
+            )
+            .await?;
             let mut changed = Vec::new();
             let mut body = agent_document_section(&document);
             set_if_present(&mut body, "name", args.name.map(Value::String));
@@ -1359,16 +1364,7 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
             if document.get("skills").is_some() || args.skills_file.is_some() {
                 changed.push("skills");
             }
-            apply_agent_subconfigs(
-                &client,
-                id,
-                &document,
-                args.profile_file.as_deref(),
-                args.tools_file.as_deref(),
-                args.mcp_file.as_deref(),
-                args.skills_file.as_deref(),
-            )
-            .await?;
+            apply_agent_subconfigs(&client, id, &document).await?;
             if full {
                 print_value(cli, &read_agent_full(&client, id).await?)
             } else {
@@ -1410,10 +1406,28 @@ fn value_uuid(value: &Value, key: &str) -> AppResult<Uuid> {
 }
 
 fn agent_document_section(document: &Value) -> Value {
-    document
-        .get("agent")
-        .cloned()
-        .unwrap_or_else(|| document.clone())
+    if let Some(agent) = document.get("agent") {
+        agent.clone()
+    } else {
+        let mut agent = document.clone();
+        if let Some(object) = agent.as_object_mut() {
+            for section in ["workspace", "profile", "tools", "mcp", "skills"] {
+                object.remove(section);
+            }
+        }
+        agent
+    }
+}
+
+// Reads include defaults/effective settings; writes must preserve only overrides.
+fn override_document(value: Value) -> AppResult<Value> {
+    let value = value.get("overrides").cloned().unwrap_or(value);
+    if !value.is_object() {
+        return Err(AppError::BadRequest(
+            "Agent overrides must be a JSON object".to_string(),
+        ));
+    }
+    Ok(value)
 }
 
 fn workspace_document_section(document: &Value) -> Option<Value> {
@@ -1447,11 +1461,61 @@ async fn read_agent_full(client: &ApiClient, agent_id: Uuid) -> AppResult<Value>
     }))
 }
 
-async fn read_optional_config(path: Option<&Path>) -> AppResult<Option<Value>> {
-    match path {
-        Some(path) => Ok(Some(file_json(path).await?)),
-        None => Ok(None),
+async fn load_agent_document(
+    file: Option<&Path>,
+    profile_file: Option<&Path>,
+    tools_file: Option<&Path>,
+    mcp_file: Option<&Path>,
+    skills_file: Option<&Path>,
+) -> AppResult<Value> {
+    let mut document = match file {
+        Some(path) => file_json(path).await?,
+        None => json!({}),
+    };
+    if let Some(path) = profile_file {
+        let value = file_json(path).await?;
+        document["workspace"] = value.get("workspace").cloned().unwrap_or(value);
+    } else if let Some(workspace) = workspace_document_section(&document) {
+        document["workspace"] = workspace;
     }
+    for (section, path) in [
+        ("tools", tools_file),
+        ("mcp", mcp_file),
+        ("skills", skills_file),
+    ] {
+        let value = match path {
+            Some(path) => Some(file_json(path).await?),
+            None => document.get(section).cloned(),
+        };
+        if let Some(value) = value {
+            let value = override_document(value)?;
+            // Deserialize before any mutation so malformed local inputs cannot partially edit an Agent.
+            match section {
+                "tools" => {
+                    serde_json::from_value::<crate::domain::AgentToolsOverrides>(value.clone())?;
+                }
+                "mcp" => {
+                    serde_json::from_value::<crate::domain::McpAgentOverrides>(value.clone())?;
+                }
+                "skills" => {
+                    serde_json::from_value::<crate::domain::SkillAgentOverridesRequest>(
+                        value.clone(),
+                    )?;
+                }
+                _ => unreachable!(),
+            }
+            document[section] = value;
+        }
+    }
+    if let Some(workspace) = document.get("workspace") {
+        serde_json::from_value::<crate::domain::AgentWorkspace>(workspace.clone())?;
+    }
+    if !agent_document_section(&document).is_object() {
+        return Err(AppError::BadRequest(
+            "Agent metadata must be a JSON object".to_string(),
+        ));
+    }
+    Ok(document)
 }
 
 fn profile_request(agent: Value, workspace: Value) -> Value {
@@ -1462,65 +1526,30 @@ async fn apply_agent_subconfigs(
     client: &ApiClient,
     agent_id: Uuid,
     document: &Value,
-    profile_file: Option<&Path>,
-    tools_file: Option<&Path>,
-    mcp_file: Option<&Path>,
-    skills_file: Option<&Path>,
 ) -> AppResult<()> {
-    let workspace = match read_optional_config(profile_file).await? {
-        Some(value) => Some(value.get("workspace").cloned().unwrap_or(value)),
-        None => workspace_document_section(document),
-    };
-    if let Some(workspace) = workspace {
+    if let Some(workspace) = document.get("workspace") {
         client
             .request::<Value>(
                 reqwest::Method::PUT,
                 &format!("/api/agents/{agent_id}/profile"),
-                Some(profile_request(json!({}), workspace)),
+                Some(profile_request(json!({}), workspace.clone())),
             )
             .await?;
     }
-
-    let tools = match read_optional_config(tools_file).await? {
-        Some(value) => Some(value),
-        None => document.get("tools").cloned(),
-    };
-    if let Some(tools) = tools {
-        client
-            .request::<Value>(
-                reqwest::Method::PUT,
-                &format!("/api/agents/{agent_id}/tools-config"),
-                Some(tools),
-            )
-            .await?;
-    }
-
-    let mcp = match read_optional_config(mcp_file).await? {
-        Some(value) => Some(value),
-        None => document.get("mcp").cloned(),
-    };
-    if let Some(mcp) = mcp {
-        client
-            .request::<Value>(
-                reqwest::Method::PUT,
-                &format!("/api/agents/{agent_id}/mcp-config"),
-                Some(mcp),
-            )
-            .await?;
-    }
-
-    let skills = match read_optional_config(skills_file).await? {
-        Some(value) => Some(value),
-        None => document.get("skills").cloned(),
-    };
-    if let Some(skills) = skills {
-        client
-            .request::<Value>(
-                reqwest::Method::PUT,
-                &format!("/api/agents/{agent_id}/skills-config"),
-                Some(skills),
-            )
-            .await?;
+    for (section, endpoint) in [
+        ("tools", "tools-config"),
+        ("mcp", "mcp-config"),
+        ("skills", "skills-config"),
+    ] {
+        if let Some(value) = document.get(section) {
+            client
+                .request::<Value>(
+                    reqwest::Method::PUT,
+                    &format!("/api/agents/{agent_id}/{endpoint}"),
+                    Some(value.clone()),
+                )
+                .await?;
+        }
     }
     Ok(())
 }
@@ -1580,7 +1609,7 @@ async fn run_agent_tools(
                 .request::<Value>(
                     reqwest::Method::PUT,
                     &format!("/api/agents/{agent_id}/tools-config"),
-                    Some(file_json(&file).await?),
+                    Some(override_document(file_json(&file).await?)?),
                 )
                 .await?,
         ),
@@ -1605,7 +1634,7 @@ async fn run_agent_mcp(cli: &Cli, client: ApiClient, command: AgentMcpCommand) -
                 .request::<Value>(
                     reqwest::Method::PUT,
                     &format!("/api/agents/{agent_id}/mcp-config"),
-                    Some(file_json(&file).await?),
+                    Some(override_document(file_json(&file).await?)?),
                 )
                 .await?,
         ),
@@ -1642,12 +1671,7 @@ async fn run_agent_mcp(cli: &Cli, client: ApiClient, command: AgentMcpCommand) -
     }
 }
 
-async fn read_agent_override_items(
-    client: &ApiClient,
-    agent_id: Uuid,
-    path: &str,
-    key: &str,
-) -> AppResult<Vec<Value>> {
+async fn read_agent_overrides(client: &ApiClient, agent_id: Uuid, path: &str) -> AppResult<Value> {
     let settings = client
         .request::<Value>(
             reqwest::Method::GET,
@@ -1655,12 +1679,21 @@ async fn read_agent_override_items(
             None,
         )
         .await?;
-    Ok(settings
+    settings
         .get("overrides")
-        .and_then(|value| value.get(key))
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or_else(|| {
+            AppError::Process("Agent settings response did not include overrides".to_string())
+        })
+}
+
+fn override_items(settings: &Value, key: &str) -> AppResult<Vec<Value>> {
+    settings
+        .get(key)
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default())
+        .ok_or_else(|| AppError::Process(format!("Agent overrides did not include {key}")))
 }
 
 fn replace_or_append_override(
@@ -1681,8 +1714,9 @@ async fn update_agent_mcp_server(
     server_id: Uuid,
     enabled: bool,
 ) -> AppResult<Value> {
-    let mut servers = read_agent_override_items(client, agent_id, "mcp-config", "servers").await?;
-    let tools = read_agent_override_items(client, agent_id, "mcp-config", "tools").await?;
+    let overrides = read_agent_overrides(client, agent_id, "mcp-config").await?;
+    let mut servers = override_items(&overrides, "servers")?;
+    let tools = override_items(&overrides, "tools")?;
     let server_key = server_id.to_string();
     replace_or_append_override(
         &mut servers,
@@ -1705,8 +1739,9 @@ async fn update_agent_mcp_tool(
     tool_name: &str,
     enabled: bool,
 ) -> AppResult<Value> {
-    let servers = read_agent_override_items(client, agent_id, "mcp-config", "servers").await?;
-    let mut tools = read_agent_override_items(client, agent_id, "mcp-config", "tools").await?;
+    let overrides = read_agent_overrides(client, agent_id, "mcp-config").await?;
+    let servers = override_items(&overrides, "servers")?;
+    let mut tools = override_items(&overrides, "tools")?;
     let server_key = server_id.to_string();
     replace_or_append_override(
         &mut tools,
@@ -1747,7 +1782,7 @@ async fn run_agent_skill(
                 .request::<Value>(
                     reqwest::Method::PUT,
                     &format!("/api/agents/{agent_id}/skills-config"),
-                    Some(file_json(&file).await?),
+                    Some(override_document(file_json(&file).await?)?),
                 )
                 .await?,
         ),
@@ -1782,8 +1817,9 @@ async fn update_agent_skill(
     skill_name: &str,
     enabled: bool,
 ) -> AppResult<Value> {
-    let mut skills = read_agent_override_items(client, agent_id, "skills-config", "skills").await?;
-    let groups = read_agent_override_items(client, agent_id, "skills-config", "groups").await?;
+    let overrides = read_agent_overrides(client, agent_id, "skills-config").await?;
+    let mut skills = override_items(&overrides, "skills")?;
+    let groups = override_items(&overrides, "groups")?;
     let normalized = skill_name.trim().to_ascii_lowercase();
     replace_or_append_override(
         &mut skills,
@@ -1805,8 +1841,9 @@ async fn update_agent_skill_group(
     group_id: &str,
     enabled: bool,
 ) -> AppResult<Value> {
-    let skills = read_agent_override_items(client, agent_id, "skills-config", "skills").await?;
-    let mut groups = read_agent_override_items(client, agent_id, "skills-config", "groups").await?;
+    let overrides = read_agent_overrides(client, agent_id, "skills-config").await?;
+    let skills = override_items(&overrides, "skills")?;
+    let mut groups = override_items(&overrides, "groups")?;
     replace_or_append_override(
         &mut groups,
         |item| {
@@ -1824,9 +1861,33 @@ async fn update_agent_skill_group(
         .await
 }
 
+async fn ensure_agent_conversation(
+    client: &ApiClient,
+    agent_id: Uuid,
+    conversation_id: Uuid,
+) -> AppResult<()> {
+    let conversations: Vec<Value> = client
+        .request(
+            reqwest::Method::GET,
+            &format!("/api/agents/{agent_id}/conversations"),
+            None,
+        )
+        .await?;
+    if !conversations
+        .iter()
+        .any(|conversation| conversation["id"] == conversation_id.to_string())
+    {
+        return Err(AppError::BadRequest(
+            "conversation does not belong to the selected Agent".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 async fn run_agent_task(cli: &Cli, client: ApiClient, args: AgentRunArgs) -> AppResult<()> {
     let prompt = read_prompt(args.prompt).await?;
     let conversation_id = if let Some(id) = args.conversation {
+        ensure_agent_conversation(&client, args.agent_id, id).await?;
         id
     } else {
         let conversation: Value = client
@@ -2061,11 +2122,28 @@ async fn run_skill(cli: &Cli, command: SkillCommand) -> AppResult<()> {
             task,
             agent,
         } => {
-            let agent_id = agent
-                .or(find_builtin_agent(&client).await?)
-                .ok_or_else(|| {
-                    AppError::BadRequest("no Agent is available for Skill execution".to_string())
-                })?;
+            let agent_id = match agent {
+                Some(id) => Some(id),
+                None => find_builtin_agent(&client).await?,
+            }
+            .ok_or_else(|| {
+                AppError::BadRequest("no Agent is available for Skill execution".to_string())
+            })?;
+            let settings: Value = client
+                .request(
+                    reqwest::Method::GET,
+                    &format!("/api/agents/{agent_id}/skills-config"),
+                    None,
+                )
+                .await?;
+            if !settings["effective"]
+                .as_array()
+                .is_some_and(|skills| skills.iter().any(|skill| skill["name"] == skill_name))
+            {
+                return Err(AppError::BadRequest(format!(
+                    "Skill '{skill_name}' was not found or is disabled for the selected Agent"
+                )));
+            }
             run_agent_task(
                 cli,
                 client,
@@ -2118,7 +2196,8 @@ async fn run_skill(cli: &Cli, command: SkillCommand) -> AppResult<()> {
                     if let Some(current) = tasks.into_iter().find(|item| item["id"] == task_id) {
                         let status = current["status"].as_str().unwrap_or_default();
                         if matches!(status, "completed" | "failed" | "cancelled") {
-                            return print_value(cli, &current);
+                            print_value(cli, &current)?;
+                            return validate_import_result(&current);
                         }
                     }
                     sleep(Duration::from_millis(400)).await;
@@ -2127,10 +2206,21 @@ async fn run_skill(cli: &Cli, command: SkillCommand) -> AppResult<()> {
                 Ok::<(), AppError>(())
             };
             timeout(IMPORT_POLL_TIMEOUT, poll).await.map_err(|_| {
-                AppError::Process("timed out waiting for Skill import".to_string())
+                AppError::Process(format!("timed out waiting for Skill import {task_id}; the service task may still be running"))
             })??;
             Ok(())
         }
+    }
+}
+
+fn validate_import_result(task: &Value) -> AppResult<()> {
+    match task["status"].as_str() {
+        Some("completed") => Ok(()),
+        status => Err(AppError::Process(format!(
+            "Skill import {}: {}",
+            status.unwrap_or("has unknown status"),
+            task["error"].as_str().unwrap_or("import did not complete"),
+        ))),
     }
 }
 
@@ -2807,11 +2897,7 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
         ),
         TaskCommand::Cancel { id, run } => {
             let path = match run {
-                Some(run_id) => format!(
-                    "/api/tasks/{}/runs/{}/cancel",
-                    task_path_id(&id),
-                    run_id
-                ),
+                Some(run_id) => format!("/api/tasks/{}/runs/{}/cancel", task_path_id(&id), run_id),
                 None => format!("/api/tasks/{}/cancel", task_path_id(&id)),
             };
             (Method::POST, path, None, Some(id))
@@ -3001,6 +3087,22 @@ async fn run_cron(cli: &Cli, command: CronCommand) -> AppResult<()> {
 async fn run_heartbeat(cli: &Cli, command: HeartbeatCommand) -> AppResult<()> {
     let (client, _child) = ApiClient::connect(cli).await?;
     match command {
+        HeartbeatCommand::List => print_value(
+            cli,
+            &client
+                .request::<Value>(reqwest::Method::GET, "/api/heartbeats", None)
+                .await?,
+        ),
+        HeartbeatCommand::Executions { conversation } => print_value(
+            cli,
+            &client
+                .request::<Value>(
+                    reqwest::Method::GET,
+                    &format!("/api/conversations/{conversation}/heartbeat/executions"),
+                    None,
+                )
+                .await?,
+        ),
         HeartbeatCommand::Show { conversation } => print_value(
             cli,
             &client
@@ -3012,6 +3114,9 @@ async fn run_heartbeat(cli: &Cli, command: HeartbeatCommand) -> AppResult<()> {
                 .await?,
         ),
         HeartbeatCommand::Set(args) => {
+            if let Some(agent_id) = args.agent {
+                ensure_agent_conversation(&client, agent_id, args.conversation).await?;
+            }
             let prompt = read_prompt_input(args.prompt, args.prompt_file).await?;
             let interval_seconds = parse_interval_seconds(&args.interval)?;
             print_value(
@@ -3074,6 +3179,273 @@ async fn run_heartbeat(cli: &Cli, command: HeartbeatCommand) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestServer {
+        cli: Cli,
+        client: ApiClient,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn test_server(router: axum::Router) -> TestServer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let router = router.route(
+            "/api/settings",
+            axum::routing::get(|| async { axum::Json(json!({})) }),
+        );
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let cli = Cli::try_parse_from([
+            "weiagent",
+            "--server",
+            &base_url,
+            "--no-start",
+            "--token",
+            "test",
+            "--quiet",
+        ])
+        .unwrap();
+        TestServer {
+            cli,
+            client: ApiClient {
+                base_url,
+                token: "test".to_string(),
+                http: reqwest::Client::new(),
+                stream_http: reqwest::Client::new(),
+            },
+            task,
+        }
+    }
+
+    #[tokio::test]
+    async fn run_stream_requires_a_terminal_event_and_stops_at_it() {
+        for (payload, keep_open, expected_error) in [
+            ("event: done\ndata: ok\n\n", true, None),
+            ("event: cancelled\ndata: ok\n\n", true, None),
+            (
+                "event: delta\ndata: {\"text\":\"你好\"}\n\n",
+                false,
+                Some("before a terminal event"),
+            ),
+            (
+                "event: error\ndata: execution failed\n\n",
+                false,
+                Some("execution failed"),
+            ),
+        ] {
+            let router = axum::Router::new().route(
+                "/api/runs/{id}/events",
+                axum::routing::get(move || async move {
+                    axum::body::Body::from_stream(async_stream::stream! {
+                        for byte in payload.as_bytes() {
+                            yield Ok::<_, std::io::Error>(vec![*byte]);
+                        }
+                        if keep_open { std::future::pending::<()>().await; }
+                    })
+                }),
+            );
+            let server = test_server(router).await;
+            let result = timeout(
+                Duration::from_secs(2),
+                server
+                    .client
+                    .stream_run(Uuid::new_v4(), false, OutputFormat::Json, true),
+            )
+            .await
+            .expect("CLI must stop at the terminal event without waiting for EOF");
+            match expected_error {
+                Some(message) => assert!(result.unwrap_err().to_string().contains(message)),
+                None => result.unwrap(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn aggregate_agent_snapshot_preserves_overrides_on_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent.json");
+        let server_id = Uuid::new_v4();
+        let snapshot = json!({
+            "agent": {"name": "Agent"},
+            "workspace": {"personality": "p", "memory": "m", "instructions": "i"},
+            "tools": {"defaults": {}, "effective": {}, "overrides": {"terminal": {"enabled": false}, "image_generation": {"enabled": true}, "coding_agent": {"enabled": false}}},
+            "mcp": {"defaults": [], "effective": [], "overrides": {"servers": [{"server_id": server_id, "enabled": true, "customized": true}], "tools": []}},
+            "skills": {"defaults": [], "effective": [], "overrides": {"skills": [{"name": "example", "enabled": true}], "groups": [{"group": "team", "enabled": false}]}}
+        });
+        tokio::fs::write(&path, snapshot.to_string()).await.unwrap();
+        let document = load_agent_document(Some(&path), None, None, None, None)
+            .await
+            .unwrap();
+        for section in ["tools", "mcp", "skills"] {
+            assert_eq!(document[section], snapshot[section]["overrides"]);
+        }
+        assert_eq!(
+            agent_document_section(&json!({"workspace": snapshot["workspace"]})),
+            json!({})
+        );
+        // An invalid later file is rejected before any earlier section can be applied.
+        let invalid = temp.path().join("invalid.json");
+        tokio::fs::write(&invalid, "[]").await.unwrap();
+        assert!(
+            load_agent_document(Some(&path), None, None, None, Some(&invalid))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn run_rejects_a_conversation_owned_by_another_agent() {
+        let conversation_id = Uuid::new_v4();
+        let router = axum::Router::new().route(
+            "/api/agents/{id}/conversations",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        );
+        let server = test_server(router).await;
+        let result = run_agent_task(
+            &server.cli,
+            server.client.clone(),
+            AgentRunArgs {
+                agent_id: Uuid::new_v4(),
+                prompt: Some("test".to_string()),
+                conversation: Some(conversation_id),
+                stream: false,
+                thinking_level: None,
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("does not belong"));
+    }
+
+    #[tokio::test]
+    async fn skill_run_rejects_unknown_or_disabled_skills_before_creating_a_conversation() {
+        let router = axum::Router::new().route(
+            "/api/agents/{id}/skills-config",
+            axum::routing::get(|| async { axum::Json(json!({"effective": []})) }),
+        );
+        let server = test_server(router).await;
+        let result = run_skill(
+            &server.cli,
+            SkillCommand::Run {
+                skill_name: "missing".to_string(),
+                task: Some("test".to_string()),
+                agent: Some(Uuid::new_v4()),
+            },
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("not found or is disabled")
+        );
+    }
+
+    #[tokio::test]
+    async fn skill_shortcut_preserves_unrelated_entries_from_one_snapshot() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let reads = Arc::new(AtomicUsize::new(0));
+        let get_reads = reads.clone();
+        let router = axum::Router::new().route("/api/agents/{id}/skills-config",
+            axum::routing::get(move || {
+                get_reads.fetch_add(1, Ordering::SeqCst);
+                async { axum::Json(json!({"overrides": {
+                    "skills": [{"name": "existing", "enabled": false}],
+                    "groups": [{"group": "team", "enabled": true}]
+                }})) }
+            }).put(|axum::Json(body): axum::Json<crate::domain::SkillAgentOverridesRequest>| async move { axum::Json(body) })
+        );
+        let server = test_server(router).await;
+        let result = update_agent_skill(&server.client, Uuid::new_v4(), "new", true)
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            result["skills"],
+            json!([{"name": "existing", "enabled": false}, {"name": "new", "enabled": true}])
+        );
+        assert_eq!(result["groups"][0]["group"], "team");
+        assert_eq!(result["groups"][0]["enabled"], true);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_set_checks_explicit_agent_ownership_before_writing() {
+        let router = axum::Router::new().route(
+            "/api/agents/{id}/conversations",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        );
+        let server = test_server(router).await;
+        let result = run_heartbeat(
+            &server.cli,
+            HeartbeatCommand::Set(HeartbeatSetArgs {
+                conversation: Uuid::new_v4(),
+                agent: Some(Uuid::new_v4()),
+                interval: "10m".to_string(),
+                prompt: Some("test".to_string()),
+                prompt_file: None,
+            }),
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("does not belong"));
+        assert!(read_prompt(Some("  ".to_string())).await.is_err());
+    }
+
+    #[test]
+    fn import_terminal_status_controls_exit_success() {
+        assert!(validate_import_result(&json!({"status": "completed"})).is_ok());
+        for status in ["failed", "cancelled", "unknown"] {
+            let error =
+                validate_import_result(&json!({"status": status, "error": "invalid source"}))
+                    .unwrap_err();
+            assert!(error.to_string().contains("invalid source"));
+        }
+    }
+
+    #[test]
+    fn cron_accepts_negative_timezone_offsets() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        for args in [
+            vec![
+                "weiagent",
+                "cron",
+                "create",
+                "--agent",
+                id,
+                "--schedule",
+                "0 9 * * *",
+                "--timezone",
+                "-08:00",
+                "test",
+            ],
+            vec!["weiagent", "cron", "edit", id, "--timezone", "-08:00"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+    }
+
+    #[test]
+    fn heartbeat_queries_parse() {
+        assert!(Cli::try_parse_from(["weiagent", "heartbeat", "list"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "weiagent",
+                "heartbeat",
+                "executions",
+                "--conversation",
+                "00000000-0000-0000-0000-000000000001"
+            ])
+            .is_ok()
+        );
+    }
 
     #[test]
     fn task_commands_parse_and_validate() {
@@ -3232,7 +3604,8 @@ mod tests {
         assert!(request.source_conversation_id.is_none());
 
         let conversation_id = Uuid::new_v4();
-        let body = task_create_body("Title", &TaskFields::default(), Some(conversation_id)).unwrap();
+        let body =
+            task_create_body("Title", &TaskFields::default(), Some(conversation_id)).unwrap();
         assert_eq!(body["source_conversation_id"], json!(conversation_id));
 
         let mut settings = json!({"daily_digest_enabled":true,"daily_digest_time":"21:30",
@@ -3275,7 +3648,11 @@ mod tests {
             parse_task_time("2026-12-20T09:00:00+08:00", "due-at", 23, 59).unwrap(),
             "2026-12-20T01:00:00+00:00"
         );
-        for input in ["2026-12-20 09:00", "2026-12-20T09:00", "2026-12-20 09:00:00"] {
+        for input in [
+            "2026-12-20 09:00",
+            "2026-12-20T09:00",
+            "2026-12-20 09:00:00",
+        ] {
             let local = parse_task_time(input, "due-at", 23, 59).unwrap();
             let parsed = chrono::DateTime::parse_from_rfc3339(&local)
                 .unwrap()

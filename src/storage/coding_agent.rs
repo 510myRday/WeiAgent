@@ -28,11 +28,6 @@ pub(super) fn validate_coding_agent_config(config: &CodingAgentToolConfig) -> Ap
             "coding agent requires a T3 Code MCP connection before it can be enabled".to_string(),
         ));
     }
-    if config.provider_instance_id.is_some() != config.model.is_some() {
-        return Err(AppError::BadRequest(
-            "coding agent provider and model must be selected together".to_string(),
-        ));
-    }
     if config.runtime_mode == CodingAgentRuntimeMode::FullAccess && !config.allow_full_access {
         return Err(AppError::BadRequest(
             "coding agent full-access mode requires allow_full_access".to_string(),

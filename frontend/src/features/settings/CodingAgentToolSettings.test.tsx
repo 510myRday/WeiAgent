@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 
@@ -25,6 +25,7 @@ import type {
   McpServer,
 } from '../../toolTypes';
 import { CodingAgentToolSettings } from './CodingAgentToolSettings';
+import { mergeToolsConfig } from './web-search/utils';
 
 vi.mock('../../api', () => ({
   connectCodingAgent: vi.fn(),
@@ -196,7 +197,7 @@ test('connects to a local T3 Code endpoint and enables the built-in tool', async
   const connect = await screen.findByRole('button', { name: '连接并检测' });
   await user.click(connect);
 
-  await waitFor(() => expect(connectCodingAgent).toHaveBeenCalledWith('http://127.0.0.1:3773/mcp'));
+  await waitFor(() => expect(connectCodingAgent).toHaveBeenCalledWith('http://127.0.0.1:3773/mcp', null));
   await waitFor(() => expect(updateToolDefaults).toHaveBeenCalledWith(expect.objectContaining({
     coding_agent: expect.objectContaining({
       enabled: true,
@@ -341,4 +342,53 @@ test('starts and reports the Codex CLI sign-in flow from the provider card', asy
   await waitFor(() => expect(loginCodingAgentProvider).toHaveBeenCalledWith('codex'));
   expect(await screen.findByText('正在登录 Codex，请在浏览器中完成...')).toBeInTheDocument();
   confirm.mockRestore();
+});
+
+
+test('automatic selection overrides global selections instead of inheriting them', () => {
+  const defaults = structuredClone(baseConfig);
+  defaults.coding_agent.project_id = 'global-project';
+  defaults.coding_agent.provider_instance_id = 'global-provider';
+  defaults.coding_agent.model = 'global-model';
+  const overrides: AgentToolsSettings['overrides'] = {
+    version: 1, terminal: { approval_grants: [] }, web_search: { source_overrides: [] },
+    task_planning: {}, image_generation: {}, coding_agent: { project_id: null, provider_instance_id: null, model: null },
+  };
+  const merged = mergeToolsConfig(defaults, overrides);
+  expect(merged.coding_agent.project_id).toBeNull();
+  expect(merged.coding_agent.provider_instance_id).toBeNull();
+  expect(merged.coding_agent.model).toBeNull();
+  delete overrides.coding_agent.project_id;
+  expect(mergeToolsConfig(defaults, overrides).coding_agent.project_id).toBe('global-project');
+  overrides.coding_agent = { provider_instance_id: 'different-provider' };
+  expect(mergeToolsConfig(defaults, overrides).coding_agent.model).toBeNull();
+
+});
+
+test('failed save restores the previously persisted enabled state', async () => {
+  const config = structuredClone(baseConfig);
+  config.coding_agent.mcp_server_id = t3Server.id;
+  vi.mocked(readToolDefaults).mockResolvedValue(config);
+  vi.mocked(updateToolDefaults).mockRejectedValue(new Error('save rejected'));
+  renderDefaults();
+  const enabled = await screen.findByRole('checkbox', { name: '启用 T3 Code' });
+  await userEvent.setup().click(enabled);
+  await screen.findAllByText('save rejected');
+  expect(enabled).not.toBeChecked();
+  expect(enabled).toBeEnabled();
+  expect(readCodingAgentConnection).toHaveBeenCalledWith(t3Server.id);
+});
+
+
+test('connecting preserves settings saved while the connection was pending', async () => {
+  let finishConnect!: (value: { server: McpServer; auth: { status: 'connected'; browser_opened: boolean } }) => void;
+  vi.mocked(connectCodingAgent).mockReturnValue(new Promise((resolve) => { finishConnect = resolve; }));
+  renderDefaults();
+  await userEvent.setup().click(await screen.findByRole('button', { name: '连接并检测' }));
+  const timeout = await screen.findByLabelText('等待时限');
+  fireEvent.change(timeout, { target: { value: '1200' } });
+  fireEvent.blur(timeout);
+  await waitFor(() => expect(updateToolDefaults).toHaveBeenCalledWith(expect.objectContaining({ coding_agent: expect.objectContaining({ timeout_seconds: 1200 }) })));
+  await act(async () => { finishConnect({ server: t3Server, auth: { status: 'connected', browser_opened: false } }); });
+  await waitFor(() => expect(updateToolDefaults).toHaveBeenLastCalledWith(expect.objectContaining({ coding_agent: expect.objectContaining({ mcp_server_id: t3Server.id, timeout_seconds: 1200 }) })));
 });
