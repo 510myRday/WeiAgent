@@ -100,6 +100,7 @@ pub struct AssistantTask {
     pub remind_at: Option<DateTime<Utc>>,
     pub reminder_queued_at: Option<DateTime<Utc>>,
     pub executor_agent_id: Option<Uuid>,
+    pub executor_group_id: Option<Uuid>,
     pub default_instruction: String,
     pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -111,6 +112,7 @@ pub struct AssistantTaskRun {
     pub id: Uuid,
     pub task_id: Uuid,
     pub agent_id: Uuid,
+    pub group_id: Option<Uuid>,
     pub conversation_id: Uuid,
     pub status: String,
     pub instruction: String,
@@ -125,6 +127,9 @@ pub struct AssistantTaskRun {
 pub struct AssistantTaskSummary {
     pub open: usize,
     pub doing: usize,
+    pub done: usize,
+    pub total: usize,
+    pub today: usize,
     pub overdue: usize,
     pub due_today: usize,
     pub added_today: usize,
@@ -136,8 +141,7 @@ pub struct AssistantTaskSummary {
 pub struct AssistantTaskSettings {
     pub daily_digest_enabled: bool,
     pub daily_digest_time: String,
-    pub reminders_enabled: bool,
-    pub default_executor_agent_id: Option<Uuid>,
+    pub reminder_channel_ids: Vec<Uuid>,
     pub last_digest_date: Option<String>,
 }
 
@@ -146,8 +150,7 @@ impl Default for AssistantTaskSettings {
         Self {
             daily_digest_enabled: true,
             daily_digest_time: DEFAULT_DAILY_DIGEST_TIME.to_string(),
-            reminders_enabled: true,
-            default_executor_agent_id: None,
+            reminder_channel_ids: Vec::new(),
             last_digest_date: None,
         }
     }
@@ -164,6 +167,8 @@ pub struct CreateTaskRequest {
     pub remind_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub executor_agent_id: Option<Uuid>,
+    #[serde(default)]
+    pub executor_group_id: Option<Uuid>,
     #[serde(default)]
     pub default_instruction: String,
     /// Set by CLI calls launched from an Agent terminal so the task can be
@@ -182,6 +187,7 @@ pub struct NewAssistantTask {
     pub source_conversation_id: Option<Uuid>,
     pub source_channel_id: Option<Uuid>,
     pub executor_agent_id: Option<Uuid>,
+    pub executor_group_id: Option<Uuid>,
     pub default_instruction: String,
 }
 
@@ -208,6 +214,8 @@ pub struct UpdateTaskRequest {
     pub remind_at: Option<Option<DateTime<Utc>>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub executor_agent_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub executor_group_id: Option<Option<Uuid>>,
     #[serde(default)]
     pub default_instruction: Option<String>,
 }
@@ -216,6 +224,8 @@ pub struct UpdateTaskRequest {
 pub struct RunTaskRequest {
     #[serde(default)]
     pub agent_id: Option<Uuid>,
+    #[serde(default)]
+    pub group_id: Option<Uuid>,
     #[serde(default)]
     pub instruction: Option<String>,
 }
@@ -227,9 +237,7 @@ pub struct UpdateTaskSettingsRequest {
     #[serde(default)]
     pub daily_digest_time: Option<String>,
     #[serde(default)]
-    pub reminders_enabled: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_some")]
-    pub default_executor_agent_id: Option<Option<Uuid>>,
+    pub reminder_channel_ids: Option<Vec<Uuid>>,
 }
 
 /// Six-character lowercase alphanumeric identifier used in chat commands.

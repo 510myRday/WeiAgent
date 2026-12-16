@@ -963,6 +963,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     source_conversation_id: Some(channel.conversation_id),
                     source_channel_id: Some(channel.id),
                     executor_agent_id: None,
+                    executor_group_id: None,
                     default_instruction: String::new(),
                 })
                 .await?;
@@ -1002,9 +1003,8 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     format!("🔄 已重新打开任务 #{}：{}", reopened.public_id, reopened.title)
                 }
                 _ => {
-                    let settings = state.store.task_settings().await?;
                     let fallback_agent_id = if task.executor_agent_id.is_none()
-                        && settings.default_executor_agent_id.is_none()
+                        && task.executor_group_id.is_none()
                     {
                         Some(
                             state

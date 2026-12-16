@@ -47,11 +47,8 @@ function getComposerDefaults(): ComponentProps<typeof ChatComposer> {
     isModelSavePending: false,
     draftKey: `chat-composer-test-${composerTestKey}`,
     supportsImages: true,
-    supportsThinking: true,
-    thinkingLevel: 'medium',
     usage,
     contextSize: 128000,
-    onThinkingLevelChange: vi.fn(),
     onUnsupportedImage: vi.fn(),
     onSend: vi.fn(),
     onSteer: vi.fn(),
@@ -59,10 +56,14 @@ function getComposerDefaults(): ComponentProps<typeof ChatComposer> {
   };
 }
 
-test('shows the thinking prefix beside the brain icon', () => {
-  renderComposer();
+test('does not duplicate the thinking selector in the composer toolbar', () => {
+  const { container } = renderComposer();
 
-  expect(screen.getByRole('button', { name: '思考' })).toHaveTextContent('思考·中');
+  const toolbar = container.querySelector('.composer-toolbar');
+  expect(toolbar).not.toBeNull();
+  expect(screen.queryByRole('button', { name: '思考' })).not.toBeInTheDocument();
+  expect(toolbar?.querySelector('.composer-settings-toggle')).toBeNull();
+  expect(toolbar?.querySelector('.composer-detail-controls')).toBeNull();
 });
 
 test('adds an image dropped onto the composer', async () => {

@@ -289,7 +289,7 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
             ) : (
               <>
                 <PaneHeader
-                  className="config-page-header"
+                  variant="page"
                   leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
                   eyebrow={t('tools.areaTitle')}
                   title={builtin?.getLabel(t) ?? t('tools.title')}

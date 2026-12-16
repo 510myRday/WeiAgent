@@ -11,7 +11,6 @@ import {
   type KeyboardEvent,
 } from 'react';
 import {
-  Brain,
   Check,
   ChevronDown,
   ChevronUp,
@@ -26,14 +25,12 @@ import {
   Target,
   Wrench,
   X,
-  SlidersHorizontal,
 } from 'lucide-react';
 
 import type {
   ConversationUsage,
   Agent,
   ImageAttachment,
-  ThinkingLevel,
   ChatShortcutAction,
 } from '../../types';
 import { AvatarBadge } from '../../components/AvatarPicker';
@@ -50,8 +47,6 @@ import {
 } from './imageAttachments';
 import { useImageAttachments } from './useImageAttachments';
 import { AttachmentImage } from './AttachmentImage';
-
-const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'x_high'];
 
 export type QueuedChatMessage = {
   id: string;
@@ -89,12 +84,9 @@ interface ChatComposerProps {
   isModelSavePending: boolean;
   draftKey: string;
   supportsImages: boolean;
-  supportsThinking: boolean;
-  thinkingLevel: ThinkingLevel;
   usage: ConversationUsage;
   /** Model context window size in tokens. */
   contextSize: number;
-  onThinkingLevelChange: (level: ThinkingLevel) => void;
   onUnsupportedImage: () => void;
   onSend: (
     content: string,
@@ -135,11 +127,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   isModelSavePending,
   draftKey,
   supportsImages,
-  supportsThinking,
-  thinkingLevel,
   usage,
   contextSize,
-  onThinkingLevelChange,
   onUnsupportedImage,
   onSend,
   onSteer,
@@ -166,11 +155,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionsDismissed, setMentionsDismissed] = useState(false);
   const mentionListId = useId();
-  const responseControlsId = useId();
   const showMentions = Boolean(!mentionsDismissed && mentionMembers && availableMembers.length > 0 && /^@[^\n]*$/.test(draft));
   const filteredMembers = availableMembers.filter((agent) => agentDisplayName(agent, t).toLowerCase().includes(draft.slice(1).toLowerCase()));
-  const [thinkingOpen, setThinkingOpen] = useState(false);
-  const [responseSettingsOpen, setResponseSettingsOpen] = useState(false);
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [shortcutActions, setShortcutActions] = useState<ChatShortcutAction[]>([]);
@@ -180,7 +166,6 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const shortcutStripRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const thinkingRef = useDismissiblePopover<HTMLDivElement>(thinkingOpen, () => setThinkingOpen(false));
   const shortcutRef = useDismissiblePopover<HTMLDivElement>(shortcutOpen, () => setShortcutOpen(false));
   const permissionRef = useDismissiblePopover<HTMLDivElement>(permissionOpen, () => setPermissionOpen(false));
   const {
@@ -261,7 +246,6 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     setMentionAgentIds([]);
     setAttachments([]);
     resetDragState();
-    setThinkingOpen(false);
     setPermissionOpen(false);
     setShortcutOpen(false);
     setPreviewAttachment(null);
@@ -620,49 +604,6 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
             >
               <ImagePlus size={18} />
             </button>
-            {supportsThinking ? <button type="button" className="composer-icon-button composer-settings-toggle" aria-expanded={responseSettingsOpen} aria-controls={responseControlsId} onClick={() => setResponseSettingsOpen((value) => !value)} title={t('ux.responseSettings')}><SlidersHorizontal size={18} /><span>{t('ux.responseSettings')}</span></button> : null}
-            <div id={responseControlsId} className={`composer-detail-controls${responseSettingsOpen ? ' is-expanded' : ''}`}>
-            {supportsThinking ? (
-              <div className="thinking-control" ref={thinkingRef}>
-                <button
-                  type="button"
-                  className={`thinking-button${thinkingLevel !== 'off' ? ' is-active' : ''}`}
-                  onClick={() => setThinkingOpen((open) => !open)}
-                  disabled={disabled || isSending}
-                  aria-expanded={thinkingOpen}
-                  aria-label={t('chat.thinking')}
-                  title={t('chat.thinking')}
-                >
-                  <Brain size={17} />
-                  <span>
-                    {t('chat.thinkingLevelLabel', {
-                      level: t(`chat.thinkingLevel.${thinkingLevel}`),
-                    })}
-                  </span>
-                </button>
-                {thinkingOpen ? (
-                  <Menu className="thinking-menu" onClose={() => { setThinkingOpen(false); setPermissionOpen(false); }}>
-                    {THINKING_LEVELS.map((level) => (
-                      <button
-                        key={level}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={thinkingLevel === level}
-                        className={thinkingLevel === level ? 'is-selected' : ''}
-                        onClick={() => {
-                          onThinkingLevelChange(level);
-                          setThinkingOpen(false);
-                        }}
-                      >
-                        <span>{t(`chat.thinkingLevel.${level}`)}</span>
-                        {thinkingLevel === level ? <Check size={15} /> : null}
-                      </button>
-                    ))}
-                  </Menu>
-                ) : null}
-              </div>
-            ) : null}
-            </div>
             </div>
             <div className={`composer-actions${terminalPermissionMode ? ' has-terminal-permission' : ''}`}>
             {onPlanModeChange ? (
@@ -699,7 +640,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   <span>{t(terminalPermissionMode === 'full_access' ? 'tools.terminal.fullAccess' : 'tools.terminal.requestApproval')}</span>
                 </button>
                 {permissionOpen ? (
-                  <Menu className="thinking-menu" onClose={() => { setThinkingOpen(false); setPermissionOpen(false); }}>
+                  <Menu className="thinking-menu" onClose={() => setPermissionOpen(false)}>
                     <div className="shortcut-menu-title">{t('chat.terminalPermission')}</div>
                     {(['request_approval', 'full_access'] as const).map((mode) => (
                       <button

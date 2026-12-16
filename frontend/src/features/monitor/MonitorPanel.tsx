@@ -680,7 +680,7 @@ export function MonitorPanel({
         main={(
           <div className="main-pane config-main monitor-main" aria-label={t('llmLogs.navTitle')}>
         <PaneHeader
-          className="config-page-header"
+          variant="page"
           leading={(
             <Button
               className="main-back-button"

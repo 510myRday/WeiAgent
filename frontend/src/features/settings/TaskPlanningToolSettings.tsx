@@ -10,7 +10,7 @@ import {
   updateToolDefaults,
 } from '../../api';
 import { useI18n } from '../../i18n';
-import { AutoSaveIndicator, Button, IconButton, useFeedback, InheritToggle } from '../../components/ui';
+import { AutoSaveIndicator, Button, IconButton, useFeedback, InheritToggle, ToggleField } from '../../components/ui';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
 
@@ -160,16 +160,14 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
           </div>
           <div className="card-body">
             {scope === 'defaults' ? (
-              <div className="setting-row">
-                <div className="setting-info">
-                  <label>{t('tools.taskPlanning.enabled')}</label>
-                  <p className="setting-desc">{t('tools.taskPlanning.enabledDesc')}</p>
-                </div>
-                <label className="toggle-switch" title={enabled ? t('tools.enabled') : t('tools.disabled')}>
-                  <input type="checkbox" checked={enabled} disabled={saving} onChange={(event) => void handleEnabledChange(event.target.checked)} aria-label={t('tools.taskPlanning.enabled')} />
-                  <span className="toggle-slider" />
-                </label>
-              </div>
+              <ToggleField
+                label={t('tools.taskPlanning.enabled')}
+                hint={t('tools.taskPlanning.enabledDesc')}
+                checked={enabled}
+                disabled={saving}
+                onChange={(checked) => void handleEnabledChange(checked)}
+                title={enabled ? t('tools.enabled') : t('tools.disabled')}
+              />
             ) : null}
             <div className="setting-row">
               <div className="setting-info">

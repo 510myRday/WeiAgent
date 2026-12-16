@@ -721,6 +721,7 @@ export type AssistantTask = {
   remind_at: string | null;
   reminder_queued_at: string | null;
   executor_agent_id: string | null;
+  executor_group_id: string | null;
   default_instruction: string;
   completed_at: string | null;
   created_at: string;
@@ -731,6 +732,7 @@ export type AssistantTaskRun = {
   id: string;
   task_id: string;
   agent_id: string;
+  group_id: string | null;
   conversation_id: string;
   status: string;
   instruction: string;
@@ -744,6 +746,9 @@ export type AssistantTaskRun = {
 export type AssistantTaskSummary = {
   open: number;
   doing: number;
+  done: number;
+  total: number;
+  today: number;
   overdue: number;
   due_today: number;
   added_today: number;
@@ -754,8 +759,7 @@ export type AssistantTaskSummary = {
 export type AssistantTaskSettings = {
   daily_digest_enabled: boolean;
   daily_digest_time: string;
-  reminders_enabled: boolean;
-  default_executor_agent_id: string | null;
+  reminder_channel_ids: string[];
   last_digest_date: string | null;
 };
 
@@ -765,6 +769,7 @@ export type CreateTaskPayload = {
   due_at?: string | null;
   remind_at?: string | null;
   executor_agent_id?: string | null;
+  executor_group_id?: string | null;
   default_instruction?: string;
 };
 
@@ -775,17 +780,18 @@ export type UpdateTaskPayload = {
   due_at?: string | null;
   remind_at?: string | null;
   executor_agent_id?: string | null;
+  executor_group_id?: string | null;
   default_instruction?: string;
 };
 
 export type RunTaskPayload = {
   agent_id?: string;
+  group_id?: string;
   instruction?: string;
 };
 
 export type UpdateTaskSettingsPayload = {
   daily_digest_enabled?: boolean;
   daily_digest_time?: string;
-  reminders_enabled?: boolean;
-  default_executor_agent_id?: string | null;
+  reminder_channel_ids?: string[];
 };

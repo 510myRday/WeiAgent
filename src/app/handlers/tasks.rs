@@ -79,6 +79,7 @@ pub async fn create_task(
                 source_conversation_id,
                 source_channel_id: None,
                 executor_agent_id: request.executor_agent_id,
+                executor_group_id: request.executor_group_id,
                 default_instruction: request.default_instruction,
             })
             .await?,
@@ -215,7 +216,15 @@ async fn cancel_task_run_record(
             run.status
         )));
     }
-    if let Some(active) = state.run_manager.active_for_conversation(run.conversation_id) {
+    let is_group_run = run.group_id.is_some()
+        || state
+            .store
+            .group_for_conversation(run.conversation_id)
+            .await?
+            .is_some();
+    if is_group_run {
+        crate::app::groups::stop(&state, run.conversation_id).await?;
+    } else if let Some(active) = state.run_manager.active_for_conversation(run.conversation_id) {
         state.run_manager.cancel_and_wait(active.id).await?;
     }
     // The background task-run waiter records the terminal status after the
@@ -278,6 +287,11 @@ pub async fn run_task_record(
             "task is already completed; reopen it before running".to_string(),
         ));
     }
+    if request.agent_id.is_some() && request.group_id.is_some() {
+        return Err(AppError::BadRequest(
+            "provide either agent_id or group_id, not both".to_string(),
+        ));
+    }
     let existing = state.store.list_task_runs(task.id).await?;
     if existing.iter().any(|run| run.status == "running") {
         return Err(AppError::Conflict("task is already running".to_string()));
@@ -287,30 +301,46 @@ pub async fn run_task_record(
             "task has reached the maximum of {MAX_TASK_RUNS_PER_TASK} runs"
         )));
     }
-    let settings = state.store.task_settings().await?;
-    let agent_id = request
-        .agent_id
-        .or(task.executor_agent_id)
-        .or(settings.default_executor_agent_id)
-        .or(fallback_agent_id)
-        .ok_or_else(|| {
-            AppError::BadRequest(
-                "no execution agent is configured; pick an agent or set a task default executor"
-                    .to_string(),
-            )
-        })?;
-    let agent = state.store.get_agent(agent_id).await?;
+    let (group_id, agent_id) = if let Some(group_id) = request.group_id {
+        (Some(group_id), None)
+    } else if let Some(agent_id) = request.agent_id {
+        (None, Some(agent_id))
+    } else if let Some(group_id) = task.executor_group_id {
+        (Some(group_id), None)
+    } else {
+        (None, task.executor_agent_id.or(fallback_agent_id))
+    };
     let title = format!(
         "任务 · {}",
         task.title.chars().take(40).collect::<String>()
     );
-    let conversation = state
-        .store
-        .create_conversation(
-            agent.id,
-            CreateConversationRequest { title: Some(title) },
-        )
-        .await?;
+    let (agent_id, group_id, conversation) = if let Some(group_id) = group_id {
+        let group = state.store.get_group(group_id).await?;
+        let conversation = state
+            .store
+            .create_group_conversation(
+                group.id,
+                CreateConversationRequest { title: Some(title) },
+            )
+            .await?;
+        (group.coordinator_agent_id, Some(group.id), conversation)
+    } else {
+        let agent_id = agent_id.ok_or_else(|| {
+            AppError::BadRequest(
+                "no execution agent or group is configured; pick one or set a default executor for the task"
+                    .to_string(),
+            )
+        })?;
+        let agent = state.store.get_agent(agent_id).await?;
+        let conversation = state
+            .store
+            .create_conversation(
+                agent.id,
+                CreateConversationRequest { title: Some(title) },
+            )
+            .await?;
+        (agent.id, None, conversation)
+    };
     let instruction = request
         .instruction
         .as_deref()
@@ -325,7 +355,8 @@ pub async fn run_task_record(
     let run = AssistantTaskRun {
         id: Uuid::new_v4(),
         task_id: task.id,
-        agent_id: agent.id,
+        agent_id,
+        group_id,
         conversation_id: conversation.id,
         status: "running".to_string(),
         instruction: instruction.clone(),
@@ -389,17 +420,21 @@ pub async fn run_task_record(
     };
     tokio::spawn(async move {
         let terminal = background_state.run_manager.wait_for_terminal(agent_run.id).await;
-        let (status, error, preview) = match terminal {
-            Ok(agent_run) => {
-                let preview = task_output_preview(&background_state, conversation_id).await;
-                (
-                    status_name(agent_run.status),
-                    agent_run.error,
-                    preview,
-                )
-            }
-            Err(error) => ("failed".to_string(), Some(error.to_string()), None),
+        let (mut status, mut error) = match terminal {
+            Ok(agent_run) => (status_name(agent_run.status), agent_run.error),
+            Err(error) => ("failed".to_string(), Some(error.to_string())),
         };
+        if status == "completed" {
+            if group_id.is_some() {
+                let (group_status, group_error) =
+                    wait_for_group_task_completion(&background_state, conversation_id).await;
+                status = group_status;
+                error = group_error;
+            }
+        } else if group_id.is_some() {
+            let _ = crate::app::groups::stop(&background_state, conversation_id).await;
+        }
+        let preview = task_output_preview(&background_state, conversation_id).await;
         let _ = background_state
             .store
             .finish_task_run(run_id, &status, error.clone(), preview.clone())
@@ -425,6 +460,45 @@ pub async fn run_task_record(
         .await;
     });
     Ok(run)
+}
+
+/// A group task is complete only once delegated member work and any follow-up
+/// coordinator turns have settled, not merely when the first coordinator run
+/// returns.
+async fn wait_for_group_task_completion(state: &AppState, conversation_id: Uuid) -> (String, Option<String>) {
+    loop {
+        if state.store.group_stopped(conversation_id).await.unwrap_or(false) {
+            return ("cancelled".to_string(), None);
+        }
+        let dispatches = match state.store.list_group_dispatches(Some(conversation_id)).await {
+            Ok(dispatches) => dispatches,
+            Err(error) => return ("failed".to_string(), Some(error.to_string())),
+        };
+        let has_active_dispatch = dispatches
+            .iter()
+            .any(|dispatch| !matches!(dispatch.status.as_str(), "done" | "cancelled"));
+        let has_active_run = state.run_manager.active_for_conversation(conversation_id).is_some();
+        if !has_active_dispatch && !has_active_run {
+            if let Some(dispatch) = dispatches.iter().find(|dispatch| {
+                matches!(
+                    dispatch.outcome.as_deref(),
+                    Some("failed" | "cancelled" | "blocked")
+                )
+            }) {
+                return (
+                    "failed".to_string(),
+                    dispatch.report.clone().or_else(|| {
+                        Some("a group member could not complete its assigned task".to_string())
+                    }),
+                );
+            }
+            if let Some(dispatch) = dispatches.iter().find(|dispatch| dispatch.coordinator_error.is_some()) {
+                return ("failed".to_string(), dispatch.coordinator_error.clone());
+            }
+            return ("completed".to_string(), None);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
 }
 
 fn status_name(status: AgentRunStatus) -> String {

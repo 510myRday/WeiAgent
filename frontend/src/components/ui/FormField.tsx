@@ -25,7 +25,7 @@ export function FormField({
   hint?: ReactNode;
   error?: ReactNode;
   className?: string;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const generatedId = useId();
   const controlId = htmlFor ?? `field-${generatedId}`;

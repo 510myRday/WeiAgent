@@ -2,6 +2,8 @@ import { WorkspaceReturn } from '../../components/layout/WorkspaceNavigation';
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Brain,
+  Check,
   Plus,
   Settings2,
   Users,
@@ -31,7 +33,8 @@ import { useI18n } from '../../i18n';
 import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { AgentListItem, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
-import { Button, IconButton, ListItem, PaneHeader, SearchInput, useFeedback } from '../../components/ui';
+import { Button, IconButton, ListItem, PaneHeader, SearchInput, useDismissiblePopover, useFeedback } from '../../components/ui';
+import { Menu } from '../../components/ui/Menu';
 import {
   ChatComposer,
   QueuedMessages,
@@ -74,7 +77,9 @@ interface ChatPanelProps {
   onOpenProviderSettings?: () => void;
   settings: AppSettings;
   openConversationId?: string;
+  openGroupId?: string;
   onConversationOpened?: () => void;
+  onGroupOpened?: () => void;
   latestConversationUpdatedAtByAgent: Record<string, string>;
   onAgentActivity: (agentId: string) => void;
   onUnreadCountChange: (count: number) => void;
@@ -101,6 +106,7 @@ const EMPTY_MESSAGES: UiMessageItem[] = [];
 const EMPTY_PROVIDER_ID = '00000000-0000-0000-0000-000000000000';
 const THINKING_LEVEL_STORAGE_KEY = 'weiagent-thinking-levels';
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'high';
+const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'x_high'];
 
 function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return value === 'off'
@@ -145,7 +151,9 @@ export function ChatPanel({
   onOpenProviderSettings,
   settings,
   openConversationId,
+  openGroupId,
   onConversationOpened,
+  onGroupOpened,
   latestConversationUpdatedAtByAgent,
   onAgentActivity,
   onUnreadCountChange,
@@ -256,9 +264,11 @@ export function ChatPanel({
     readThinkingLevels,
   );
   const [planMode, setPlanMode] = useState(false);
+  const [thinkingOpen, setThinkingOpen] = useState(false);
   const [modelSelection, setModelSelection] = useState({ agentId: '', value: '' });
   const [isModelSavePending, setIsModelSavePending] = useState(false);
   const [isSavingModel, setIsSavingModel] = useState(false);
+  const thinkingRef = useDismissiblePopover<HTMLDivElement>(thinkingOpen, () => setThinkingOpen(false));
   const [conversationFilter, setConversationFilter] = useState('');
   const [pinningConversationIds, setPinningConversationIds] = useState<Set<string>>(() => new Set());
   const [activeTimelineMessageIndex, setActiveTimelineMessageIndex] = useState<number | null>(null);
@@ -807,6 +817,12 @@ export function ChatPanel({
   }, [onUnreadCountChange, onGroupUnreadCountChange, unreadConversationIdsByAgent]);
 
   useEffect(() => {
+    if (!openGroupId) return;
+    setActiveGroupId(openGroupId);
+    onGroupOpened?.();
+  }, [openGroupId, onGroupOpened]);
+
+  useEffect(() => {
     if (!openConversationId || !activeScopeId) return;
     if (!conversations.some((conversation) => conversation.id === openConversationId)) return;
     markConversationRead(activeScopeId, openConversationId);
@@ -1020,6 +1036,7 @@ export function ChatPanel({
 
   async function handleModelChange(value: string) {
     if (!modelTargetAgent || isSavingModel || isSending) return;
+    setThinkingOpen(false);
     const selection = modelOptions.find((option) => option.value === value);
     if (!selection) return;
 
@@ -1154,7 +1171,7 @@ export function ChatPanel({
         ? 'today'
         : requested === 'done' || requested === '已完成'
           ? 'done'
-          : requested === 'all' || requested === '全部'
+          : !requested || requested === 'all' || requested === '全部'
             ? 'all'
             : 'inbox';
       onOpenTasks?.(view);
@@ -1588,6 +1605,51 @@ export function ChatPanel({
                 </select>
                 {isModelSavePending || isSavingModel ? <span role="status">{t('common.saving')}</span> : null}
               </div>
+              {supportsThinking ? (
+                <div className="thinking-control chat-thinking-control" ref={thinkingRef}>
+                  <button
+                    type="button"
+                    className={`thinking-button chat-thinking-button${thinkingLevel !== 'off' ? ' is-active' : ''}`}
+                    onClick={() => setThinkingOpen((open) => !open)}
+                    disabled={isComposerDisabled || isSavingModel || isSending}
+                    aria-expanded={thinkingOpen}
+                    aria-haspopup="menu"
+                    aria-label={t('chat.thinking')}
+                    title={t('chat.thinking')}
+                  >
+                    <Brain size={16} aria-hidden="true" />
+                    <span>
+                      {t('chat.thinkingLevelLabel', {
+                        level: t(`chat.thinkingLevel.${thinkingLevel}`),
+                      })}
+                    </span>
+                  </button>
+                  {thinkingOpen ? (
+                    <Menu
+                      className="thinking-menu chat-thinking-menu"
+                      aria-label={t('chat.thinking')}
+                      onClose={() => setThinkingOpen(false)}
+                    >
+                      {THINKING_LEVELS.map((level) => (
+                        <button
+                          key={level}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={thinkingLevel === level}
+                          className={thinkingLevel === level ? 'is-selected' : ''}
+                          onClick={() => {
+                            handleThinkingLevelChange(level);
+                            setThinkingOpen(false);
+                          }}
+                        >
+                          <span>{t(`chat.thinkingLevel.${level}`)}</span>
+                          {thinkingLevel === level ? <Check size={15} aria-hidden="true" /> : null}
+                        </button>
+                      ))}
+                    </Menu>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
           {isComposerDisabled && activeAgent && visibleMessages.length > 0 ? <div className="configuration-required" role="status"><p>{t(!hasProvider ? 'ux.configureProviderFirst' : 'ux.chooseModelFirst')}</p><Button onClick={!hasProvider ? onOpenProviderSettings : () => { if (modelTargetAgent) onOpenAgentSettings(modelTargetAgent.id); }}>{t(!hasProvider ? 'agentConfig.configureProvider' : 'chat.configureAgent')}</Button></div> : null}
@@ -1676,9 +1738,6 @@ export function ChatPanel({
             isSavingModel={isSavingModel}
             isModelSavePending={isModelSavePending}
             supportsImages={supportsImages}
-            supportsThinking={supportsThinking}
-            thinkingLevel={thinkingLevel}
-            onThinkingLevelChange={handleThinkingLevelChange}
             usage={conversationUsage}
             contextSize={activeModelConfig?.context_size ?? 128000}
             onUnsupportedImage={handleUnsupportedImage}

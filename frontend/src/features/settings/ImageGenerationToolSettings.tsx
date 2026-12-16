@@ -10,7 +10,7 @@ import {
   updateToolDefaults,
 } from '../../api';
 import { useI18n } from '../../i18n';
-import { AutoSaveIndicator, Button, IconButton, InheritToggle } from '../../components/ui';
+import { Toggle, AutoSaveIndicator, Button, IconButton, InheritToggle } from '../../components/ui';
 
 interface ImageGenerationToolSettingsProps {
   scope: 'defaults' | 'agent';
@@ -269,16 +269,13 @@ export function ImageGenerationToolSettings({
                   label={t('tools.terminal.inheritDefault')}
                 />
               ) : null}
-              <label className={`toggle-switch${enabledInherited ? ' is-disabled' : ''}`} title={effective.enabled ? t('tools.enabled') : t('tools.disabled')}>
-                <input
-                  type="checkbox"
-                  aria-label={t('tools.imageGeneration.enabled')}
-                  checked={effective.enabled}
-                  disabled={saving || enabledInherited || (!validBinding && !effective.enabled)}
-                  onChange={(event) => changeEnabled(event.target.checked)}
-                />
-                <span className="toggle-slider" />
-              </label>
+              <Toggle
+                label={t('tools.imageGeneration.enabled')}
+                title={effective.enabled ? t('tools.enabled') : t('tools.disabled')}
+                checked={effective.enabled}
+                disabled={saving || enabledInherited || (!validBinding && !effective.enabled)}
+                onChange={changeEnabled}
+              />
             </div>
             <div className="setting-row">
               <div className="setting-info">

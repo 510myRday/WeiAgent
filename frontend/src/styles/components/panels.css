@@ -158,7 +158,7 @@
 }
 
 .form-field-heading,
-.form-field label,
+.form-field-heading > label:first-child,
 .field label,
 .agent-form label {
   display: flex;
@@ -246,7 +246,7 @@
   min-height: var(--control-height-sm);
 }
 
-.form-field-heading label {
+.form-field-heading > label:first-child {
   flex: 1;
   min-width: 0;
 }
@@ -388,4 +388,27 @@
   .config-page-header {
     padding-inline: 0;
   }
+}
+
+/* Boolean fields keep descriptive copy beside a fixed-size switch. */
+.toggle-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.toggle-field-copy {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.toggle-field-copy > label {
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-snug);
+  overflow-wrap: anywhere;
 }

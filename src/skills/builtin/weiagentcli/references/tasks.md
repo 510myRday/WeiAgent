@@ -11,8 +11,8 @@ Never mark a task completed on the user's behalf. Completion must be confirmed b
 ## Time and delivery
 
 - `due_at` is a deadline only; it does not send a notification.
-- `remind_at` broadcasts a reminder to all connected channels when it becomes due. Set it whenever the user wants a reminder.
-- The daily digest defaults to 21:30 and lists today's and overdue tasks. Its time can be changed, or the digest disabled, in task settings.
+- `remind_at` sends a reminder to the channels selected in task settings when it becomes due. Set it whenever the user wants a reminder. If no channel is selected, due reminders are not delivered.
+- The daily digest defaults to 21:30 and lists today's and overdue tasks. Its time can be changed, or the digest disabled, in task settings. It is delivered to the same selected channels as task reminders.
 - The CLI accepts RFC3339 with an offset, local `YYYY-MM-DD HH:MM[:SS]` / `YYYY-MM-DDTHH:MM[:SS]`, or a local date-only `YYYY-MM-DD`. A date-only deadline means 23:59 local time; a date-only reminder means 09:00 local time. It sends UTC RFC3339; the service returns UTC RFC3339.
 - Resolve relative times such as “tomorrow at 9” to an absolute date and time in the user’s timezone. Use RFC3339 with an explicit offset when the user and CLI host may differ. Ask for clarification if the date/time/timezone is ambiguous; an unambiguous request does not need a separate confirmation round.
 
@@ -31,16 +31,16 @@ weiagent --format json task runs ABC123
 weiagent --format json task cancel ABC123
 weiagent --format json task cancel ABC123 --run RUN_UUID
 weiagent --format json task settings show
-weiagent --format json task settings edit --daily-digest-enabled --daily-digest-time 21:30 --reminders-enabled --default-executor-agent AGENT_UUID
-weiagent --format json task settings edit --daily-digest-disabled --reminders-disabled --clear-default-executor-agent
+weiagent --format json task settings edit --daily-digest-enabled --daily-digest-time 21:30 --reminder-channel CHANNEL_UUID
+weiagent --format json task settings edit --daily-digest-disabled --clear-reminder-channels
 ```
 
-List views are `today`, `inbox` (default), `done`, and `all`. Limits must be 1–500 (default 100); offset defaults to 0. Show, update, run, runs, and cancel accept a six-character public ID or UUID. Update sends only supplied fields. Clear flags send null and conflict with the corresponding set flag. Status accepts only `open` or `doing`; `done` fails before any request. Reopen a completed task with `task update ID --status open` before running it again. `task settings edit` requires at least one option and merges it with the current settings.
+List views are `today`, `inbox` (default), `done`, and `all`. Limits must be 1–500 (default 100); offset defaults to 0. Show, update, run, runs, and cancel accept a six-character public ID or UUID. Update sends only supplied fields. Clear flags send null and conflict with the corresponding set flag. Status accepts only `open` or `doing`; `done` fails before any request. Reopen a completed task with `task update ID --status open` before running it again. `task settings edit` requires at least one option and merges it with the current settings. `--reminder-channel` may be repeated or comma-separated and replaces the notification channel list; `--clear-reminder-channels` clears it and turns task notifications off. Task reminders and the daily digest are delivered only to the selected channels.
 
 ## Managed execution
 
 - `task run ID` starts a managed Agent run in a new conversation and marks the task `doing`. It returns a run record immediately with `id`, `status`, `agent_id`, `conversation_id`, and `instruction`; execution continues in the background.
-- The executor is selected in this order: `--agent`, the task's `executor_agent_id`, `task settings` `default_executor_agent_id`. If the command reports that no execution agent is configured, pass the current Agent ID from the WeiAgent Service Context with `--agent`, or ask the user which Agent should run it.
+- The executor is selected in this order: `--agent`, the task's `executor_agent_id`. If the command reports that no execution agent is configured, pass the current Agent ID from the WeiAgent Service Context with `--agent`, or ask the user which Agent should run it.
 - `task runs ID` lists recent executions newest first with statuses `running`, `completed`, `failed`, or `cancelled`, plus `error` and `output_preview`. A completed run leaves the task `doing` until the user confirms completion; failed or cancelled runs return it to `open`.
 - `task cancel ID` cancels the task's current running execution; `task cancel ID --run RUN_UUID` cancels a specific run. Verify with `task runs ID` and `task show ID` afterwards. Cancelling an execution never marks the task done.
 - Do not claim an execution finished without checking `task runs ID` or `task show ID`. Report the run ID, status, executor, and any error or next step.

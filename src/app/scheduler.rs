@@ -40,10 +40,20 @@ pub async fn tick(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-fn sendable_channels(channels: Vec<crate::domain::channels::Channel>) -> Vec<crate::domain::channels::Channel> {
+fn selected_notification_channels(
+    channels: Vec<crate::domain::channels::Channel>,
+    selected_ids: &[Uuid],
+) -> Vec<crate::domain::channels::Channel> {
+    if selected_ids.is_empty() {
+        return Vec::new();
+    }
     channels
         .into_iter()
-        .filter(|channel| channel.enabled && !channel.token.is_empty())
+        .filter(|channel| {
+            channel.enabled
+                && !channel.token.is_empty()
+                && selected_ids.contains(&channel.id)
+        })
         .collect()
 }
 
@@ -80,10 +90,13 @@ fn format_task_due(task: &AssistantTask) -> String {
 
 async fn process_task_reminders(state: &AppState) -> AppResult<()> {
     let settings = state.store.task_settings().await?;
-    if !settings.reminders_enabled {
+    if settings.reminder_channel_ids.is_empty() {
         return Ok(());
     }
-    let channels = sendable_channels(state.store.list_channels().await?);
+    let channels = selected_notification_channels(
+        state.store.list_channels().await?,
+        &settings.reminder_channel_ids,
+    );
     if channels.is_empty() {
         return Ok(());
     }
@@ -144,7 +157,13 @@ async fn process_task_daily_digest(state: &AppState) -> AppResult<()> {
     if settings.last_digest_date.as_deref() == Some(date_key.as_str()) {
         return Ok(());
     }
-    let channels = sendable_channels(state.store.list_channels().await?);
+    if settings.reminder_channel_ids.is_empty() {
+        return Ok(());
+    }
+    let channels = selected_notification_channels(
+        state.store.list_channels().await?,
+        &settings.reminder_channel_ids,
+    );
     if channels.is_empty() {
         return Ok(());
     }
@@ -563,6 +582,52 @@ fn status_name(status: crate::domain::AgentRunStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn notification_channel(name: &str, enabled: bool, token: &str) -> crate::domain::channels::Channel {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "name": name,
+            "group_id": Uuid::new_v4(),
+            "conversation_id": Uuid::new_v4(),
+            "enabled": enabled,
+            "status": "connected",
+            "last_error": null,
+            "created_at": "2026-12-15T00:00:00Z",
+            "updated_at": "2026-12-15T00:00:00Z",
+            "token": token,
+            "owner_id": "owner",
+            "bot_id": "bot",
+            "context_token": "context"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn task_notifications_use_only_selected_sendable_channels() {
+        let selected = notification_channel("family", true, "token");
+        let unselected = notification_channel("work", true, "token");
+        let paused = notification_channel("paused", false, "token");
+        let unconnected = notification_channel("unconnected", true, "");
+
+        let selected_ids = vec![selected.id, paused.id, unconnected.id, Uuid::new_v4()];
+        let channels = selected_notification_channels(
+            vec![
+                selected.clone(),
+                unselected,
+                paused,
+                unconnected,
+            ],
+            &selected_ids,
+        );
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].id, selected.id);
+
+        assert!(selected_notification_channels(vec![selected.clone()], &[]).is_empty());
+        assert!(
+            selected_notification_channels(vec![selected], &[Uuid::new_v4()]).is_empty(),
+            "removed or unknown channel ids must not fall back to broadcasting"
+        );
+    }
 
     #[test]
     fn accepts_five_field_cron_and_rejects_six_field_cron() {

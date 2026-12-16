@@ -1,51 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Check,
-  Circle,
-  Clock3,
-  ListTodo,
-  Plus,
-  Settings2,
-  Sparkles,
-} from 'lucide-react';
-
-import type {
-  Agent,
-  AssistantTask,
-  AssistantTaskRun,
-  AssistantTaskSettings,
-  AssistantTaskSummary,
-  AssistantTaskView,
-  UpdateTaskPayload,
-  UpdateTaskSettingsPayload,
-} from '../../types';
-import {
-  cancelTaskRun,
-  createTask,
-  deleteTask,
-  listTaskRuns,
-  listTasks,
-  readTask,
-  readTaskSettings,
-  runTask,
-  taskSummary,
-  updateTask,
-  updateTaskSettings,
-} from '../../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Check, CircleDashed, Clock3, ListChecks, LoaderCircle, RefreshCw, SearchX, Settings2 } from 'lucide-react';
+import type { Agent, AssistantTask, AssistantTaskView, ChatGroup } from '../../types';
+import { createTask, listGroups, updateTask } from '../../api';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
-import {
-  Button,
-  EmptyState,
-  IconButton,
-  ListItem,
-  PaneHeader,
-  SearchInput,
-  Tabs,
-  useFeedback,
-} from '../../components/ui';
-import { usePolling } from '../../hooks/usePolling';
+import { Button, EmptyState, IconButton, PaneHeader, SearchInput, Tabs, useFeedback } from '../../components/ui';
+import { useNow } from '../../hooks/useNow';
+import { useTaskList } from './useTaskList';
+import { TaskComposer } from './TaskComposer';
 import { TaskDetail } from './TaskDetail';
+import { TaskRow } from './TaskRow';
 import { TaskSettings } from './TaskSettings';
 
 interface TasksPanelProps {
@@ -54,254 +18,82 @@ interface TasksPanelProps {
   onOpenMain: () => void;
   onBackToList: () => void;
   onOpenConversation: (agentId: string, conversationId: string) => void;
-  onOpenSettingsChange?: (open: boolean) => void;
+  onManageChannels?: () => void;
 }
 
-type TaskTab = AssistantTaskView;
-
-function formatTaskTime(value: string | null, locale: string): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-}
-
-const EMPTY_SUMMARY: AssistantTaskSummary = {
-  open: 0,
-  doing: 0,
-  overdue: 0,
-  due_today: 0,
-  added_today: 0,
-  completed_today: 0,
-  next_due_at: null,
-};
-
-export function TasksPanel({
-  agents,
-  initialView = 'inbox',
-  onOpenMain,
-  onBackToList,
-  onOpenConversation,
-}: TasksPanelProps) {
-  const { t, locale } = useI18n();
-  const { toast, confirm } = useFeedback();
-  const [view, setView] = useState<TaskTab>(initialView);
+export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToList, onOpenConversation, onManageChannels }: TasksPanelProps) {
+  const { t } = useI18n();
+  const { toast } = useFeedback();
+  const [view, setView] = useState(initialView);
   const [search, setSearch] = useState('');
-  const [tasks, setTasks] = useState<AssistantTask[]>([]);
-  const [summary, setSummary] = useState<AssistantTaskSummary>(EMPTY_SUMMARY);
-  const [selectedId, setSelectedId] = useState('');
   const [selectedTask, setSelectedTask] = useState<AssistantTask | null>(null);
-  const [runs, setRuns] = useState<AssistantTaskRun[]>([]);
-  const [settings, setSettings] = useState<AssistantTaskSettings | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
-  const [settingsLoading, setSettingsLoading] = useState(false);
-  const [settingsLoadAttempt, setSettingsLoadAttempt] = useState(0);
-  const [quickTitle, setQuickTitle] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [runsLoading, setRunsLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [listError, setListError] = useState('');
-  const [detailError, setDetailError] = useState('');
-  const [settingsError, setSettingsError] = useState('');
+  const [groups, setGroups] = useState<ChatGroup[]>([]);
+  const [pending, setPending] = useState<Set<string>>(new Set());
+  const pendingRef = useRef(new Set<string>());
+  const taskList = useTaskList(view, search);
+  const now = useNow();
+  const { summary, summaryError, summaryLoaded, tasks, loading, error, hasMore, searching } = taskList;
+  const countsReady = summaryLoaded && !summaryError;
+  const main = useRef<HTMLDivElement>(null);
+  const listScroll = useRef(0);
+  const focusTask = useRef('');
+  const rows = useRef<HTMLDivElement>(null);
 
-  useEffect(() => setView(initialView), [initialView]);
+  const refreshGroups = useCallback(async () => {
+    try { setGroups(await listGroups()); } catch { /* Agents remain available when groups cannot load. */ }
+  }, []);
 
-  const loadList = useCallback(async () => {
-    try {
-      const [items, nextSummary] = await Promise.all([
-        listTasks({ view, search: search.trim() || undefined, limit: 200 }),
-        taskSummary(),
-      ]);
-      setTasks(items);
-      setSummary(nextSummary);
-      setListError('');
-    } catch (error) {
-      setListError(error instanceof Error ? error.message : t('tasks.loadFailed'));
-    } finally {
-      setLoading(false);
-    }
-  }, [search, t, view]);
-
+  useEffect(() => { setView(initialView); }, [initialView]);
+  useEffect(() => { void refreshGroups(); }, [refreshGroups]);
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadList(), 180);
-    return () => window.clearTimeout(timer);
-  }, [loadList]);
-  usePolling(loadList, 20_000);
-
-  const refreshSelected = useCallback(async () => {
-    if (!selectedId) {
-      setSelectedTask(null);
-      setRuns([]);
-      return;
+    if (selectedTask) main.current?.scrollTo({ top: 0 });
+    else {
+      main.current?.scrollTo({ top: listScroll.current });
+      const row = [...(rows.current?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])].find((element) => element.dataset.taskId === focusTask.current);
+      row?.querySelector<HTMLButtonElement>('.task-row-open')?.focus({ preventScroll: true });
     }
+  }, [selectedTask]);
+
+  const tabItems = [
+    { key: 'all' as const, label: t('tasks.viewAll'), icon: <ListChecks size={16} />, count: countsReady ? summary.total : undefined, panelId: 'tasks-list-content' },
+    { key: 'today' as const, label: t('tasks.viewToday'), icon: <Clock3 size={16} />, count: countsReady ? summary.today : undefined, panelId: 'tasks-list-content' },
+    { key: 'inbox' as const, label: t('tasks.viewInbox'), icon: <CircleDashed size={16} />, count: countsReady ? summary.open + summary.doing : undefined, panelId: 'tasks-list-content' },
+    { key: 'done' as const, label: t('tasks.viewDone'), icon: <Check size={16} />, count: countsReady ? summary.done : undefined, panelId: 'tasks-list-content' },
+  ];
+
+  async function addTask(title: string) {
     try {
-      const [task, nextRuns] = await Promise.all([readTask(selectedId), listTaskRuns(selectedId)]);
-      setSelectedTask(task);
-      setRuns(nextRuns);
-      setDetailError('');
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : t('tasks.loadFailed'));
-    } finally {
-      setRunsLoading(false);
-    }
-  }, [selectedId, t]);
-
-  useEffect(() => {
-    setRunsLoading(Boolean(selectedId));
-    setDetailError('');
-    void refreshSelected();
-  }, [refreshSelected, selectedId]);
-  usePolling(refreshSelected, 6_000, Boolean(selectedId));
-
-  useEffect(() => {
-    if (!showSettings) return;
-    let cancelled = false;
-    setSettings(null);
-    setSettingsError('');
-    setSettingsLoading(true);
-    readTaskSettings()
-      .then((value) => { if (!cancelled) setSettings(value); })
-      .catch((error: unknown) => {
-        if (!cancelled) setSettingsError(error instanceof Error ? error.message : t('tasks.loadFailed'));
-      })
-      .finally(() => { if (!cancelled) setSettingsLoading(false); });
-    return () => { cancelled = true; };
-  }, [settingsLoadAttempt, showSettings, t]);
-
-  const completedToday = summary.completed_today;
-  const openCount = summary.open + summary.doing;
-  const running = runs.some((run) => run.status === 'running');
-
-  const tabItems = useMemo(() => [
-    { key: 'today' as const, label: t('tasks.viewToday'), icon: <Clock3 size={16} />, count: summary.due_today + summary.overdue, panelId: 'tasks-list-content' },
-    { key: 'inbox' as const, label: t('tasks.viewInbox'), icon: <ListTodo size={16} />, count: openCount, panelId: 'tasks-list-content' },
-    { key: 'done' as const, label: t('tasks.viewDone'), icon: <Check size={16} />, count: completedToday, panelId: 'tasks-list-content' },
-    { key: 'all' as const, label: t('tasks.viewAll'), icon: <Sparkles size={16} />, panelId: 'tasks-list-content' },
-  ], [completedToday, openCount, summary.due_today, summary.overdue, t]);
-
-  async function handleCreate() {
-    const title = quickTitle.trim();
-    if (!title || busy) return;
-    setBusy(true);
-    try {
-      const task = await createTask({ title });
-      setQuickTitle('');
-      setSelectedId(task.id);
-      setSelectedTask(task);
-      onOpenMain();
-      await loadList();
+      await createTask({ title });
+      if (view === 'done') setView('all');
+      setSearch('');
+      await taskList.refreshAll();
       toast.success(t('tasks.created'));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('tasks.createFailed'));
-    } finally {
-      setBusy(false);
+      return true;
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : t('tasks.createFailed'));
+      return false;
     }
   }
 
-  async function handleSave(payload: UpdateTaskPayload) {
-    if (!selectedTask || busy) return;
-    setBusy(true);
+  async function toggleTask(task: AssistantTask) {
+    if (pendingRef.current.has(task.id) || task.status === 'doing') return;
+    pendingRef.current.add(task.id);
+    setPending(new Set(pendingRef.current));
     try {
-      const updated = await updateTask(selectedTask.id, payload);
-      setSelectedTask(updated);
-      setDetailError('');
-      await loadList();
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : t('tasks.saveFailed'));
+      await updateTask(task.id, { status: task.status === 'done' ? 'open' : 'done' });
+      await taskList.refreshAll();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : t('tasks.saveFailed'));
     } finally {
-      setBusy(false);
+      pendingRef.current.delete(task.id);
+      setPending(new Set(pendingRef.current));
     }
   }
 
-  async function handleStatus(status: 'open' | 'done') {
-    if (!selectedTask || busy) return;
-    setBusy(true);
-    try {
-      const updated = await updateTask(selectedTask.id, { status });
-      setSelectedTask(updated);
-      await loadList();
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : t('tasks.saveFailed'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleRun(agentId: string | undefined) {
-    if (!selectedTask || busy) return;
-    setBusy(true);
-    try {
-      await runTask(selectedTask.id, agentId ? { agent_id: agentId } : {});
-      toast.success(t('tasks.runStarted'));
-      await refreshSelected();
-      await loadList();
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : t('tasks.runFailed'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleCancelRun(run: AssistantTaskRun) {
-    if (!selectedTask || busy) return;
-    setBusy(true);
-    try {
-      await cancelTaskRun(selectedTask.id, run.id);
-      toast.success(t('tasks.runCancelled'));
-      await refreshSelected();
-      await loadList();
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : t('tasks.cancelFailed'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleDelete() {
-    if (!selectedTask || busy) return;
-    const confirmed = await confirm({
-      title: t('tasks.deleteTitle'),
-      message: t('tasks.deleteConfirm', { title: selectedTask.title }),
-      confirmLabel: t('common.delete'),
-      tone: 'danger',
-    });
-    if (!confirmed) return;
-    setBusy(true);
-    try {
-      await deleteTask(selectedTask.id);
-      setSelectedId('');
-      setSelectedTask(null);
-      setRuns([]);
-      await loadList();
-    } catch (error) {
-      setDetailError(error instanceof Error ? error.message : t('tasks.deleteFailed'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleSettingsSave(payload: UpdateTaskSettingsPayload) {
-    setBusy(true);
-    try {
-      const saved = await updateTaskSettings(payload);
-      setSettings(saved);
-      setSettingsError('');
-      toast.success(t('tasks.settings.saved'));
-    } catch (error) {
-      setSettingsError(error instanceof Error ? error.message : t('tasks.settings.saveFailed'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function selectTask(task: AssistantTask) {
-    setShowSettings(false);
-    setSelectedId(task.id);
+  function openTask(task: AssistantTask) {
+    listScroll.current = main.current?.scrollTop ?? 0;
+    focusTask.current = task.id;
+    void refreshGroups();
     setSelectedTask(task);
     onOpenMain();
   }
@@ -310,119 +102,63 @@ export function TasksPanel({
     <PanelShell
       className="tasks-panel"
       sidebar={(
-        <section className="context-pane tasks-list-pane" aria-label={t('tasks.title')}>
-          <PaneHeader
-            title={t('tasks.title')}
-            description={t('tasks.description')}
-            actions={(
-              <IconButton variant="ghost" type="button" label={t('tasks.settings.title')} onClick={() => { setShowSettings(true); onOpenMain(); }}>
-                <Settings2 size={18} />
-              </IconButton>
-            )}
-          />
-          <form className="task-quick-add" onSubmit={(event) => { event.preventDefault(); void handleCreate(); }}>
-            <input
-              value={quickTitle}
-              placeholder={t('tasks.quickAddPlaceholder')}
-              aria-label={t('tasks.quickAddPlaceholder')}
-              disabled={busy}
-              onChange={(event) => setQuickTitle(event.target.value)}
-            />
-            <IconButton variant="ghost" type="submit" label={t('tasks.add')} disabled={!quickTitle.trim() || busy}>
-              <Plus size={18} />
-            </IconButton>
-          </form>
-          <div className="task-list-tools">
-            <SearchInput value={search} onChange={setSearch} placeholder={t('tasks.searchPlaceholder')} />
-          </div>
-          <div className="task-summary-strip">
-            <span><strong>{openCount}</strong>{t('tasks.summary.open')}</span>
-            <span className={summary.overdue > 0 ? 'is-warning' : ''}><strong>{summary.overdue}</strong>{t('tasks.summary.overdue')}</span>
-            <span><strong>{summary.completed_today}</strong>{t('tasks.summary.completedToday')}</span>
-          </div>
-          <Tabs idPrefix="tasks-list" className="task-view-tabs" label={t('tasks.title')} value={view} onChange={setView} items={tabItems} />
-          <div className="task-items" id="tasks-list-content" role="tabpanel" aria-labelledby={`tasks-list-tab-${view}`}>
-            {loading ? <p role="status">{t('sidebar.loading')}</p> : null}
-            {listError ? (
-              <div className="page-recovery" role="alert">
-                <span>{listError}</span>
-                <Button onClick={() => void loadList()}>{t('common.retry')}</Button>
-              </div>
-            ) : null}
-            {!loading && !listError && tasks.length === 0 ? (
-              <EmptyState icon={<ListTodo size={22} />} title={t(`tasks.empty.${view}`)} description={t('tasks.quickAddPlaceholder')} />
-            ) : null}
-            {tasks.map((task) => {
-              const subtitleParts = [t(`tasks.status.${task.status}`)];
-              if (task.due_at) subtitleParts.push(formatTaskTime(task.due_at, locale));
-              return (
-                <ListItem
-                  key={task.id}
-                  active={task.id === selectedId && !showSettings}
-                  onClick={() => selectTask(task)}
-                  title={task.title}
-                  subtitle={subtitleParts.join(' · ')}
-                  leading={<span className={`task-dot task-dot-${task.status}`} aria-hidden="true"><Circle size={12} /></span>}
-                  trailing={<span className="task-list-id">#{task.public_id}</span>}
-                />
-              );
-            })}
-          </div>
+        <section className="context-pane task-settings-pane" aria-label={t('tasks.settings.title')}>
+          <PaneHeader title={t('tasks.settings.title')} leading={(
+            <Button className="main-back-button" variant="ghost" onClick={onOpenMain} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>
+          )} />
+          <TaskSettings onManageChannels={onManageChannels} />
         </section>
       )}
       main={(
-        <div className="main-pane config-main tasks-main">
-          {showSettings ? (
-            settings ? (
-              <TaskSettings
-                settings={settings}
-                agents={agents}
-                saving={busy}
-                error={settingsError}
-                onSave={handleSettingsSave}
-                onBack={() => setShowSettings(false)}
-              />
-            ) : (
-              <div className="page-recovery" role={settingsLoading ? 'status' : 'alert'}>
-                <span>{settingsLoading ? t('sidebar.loading') : (settingsError || t('tasks.loadFailed'))}</span>
-                {!settingsLoading ? (
-                  <Button type="button" onClick={() => setSettingsLoadAttempt((value) => value + 1)}>
-                    {t('common.retry')}
-                  </Button>
-                ) : null}
-              </div>
-            )
-          ) : selectedTask ? (
+        <div className="main-pane config-main tasks-main" ref={main}>
+          {selectedTask ? (
             <TaskDetail
-              task={selectedTask}
+              key={selectedTask.id}
+              initialTask={selectedTask}
               agents={agents}
-              runs={runs}
-              saving={busy}
-              running={running}
-              runsLoading={runsLoading}
-              error={detailError}
-              onSave={handleSave}
-              onDelete={() => void handleDelete()}
-              onRun={handleRun}
-              onCancelRun={(run) => handleCancelRun(run)}
-              onReopen={() => handleStatus('open')}
-              onComplete={() => handleStatus('done')}
+              groups={groups}
+              onChanged={taskList.refreshAll}
+              onBack={() => setSelectedTask(null)}
               onOpenConversation={onOpenConversation}
-              onBack={onBackToList}
             />
           ) : (
-            <>
+            <section className="tasks-workspace" aria-label={t('tasks.title')}>
               <PaneHeader
-                className="config-page-header"
-                title={t('tasks.title')}
-                description={t('tasks.description')}
+                className="tasks-page-header"
+                variant="page"
+                eyebrow={t('tasks.title')}
+                title={t('tasks.pageTitle')}
+                description={t('tasks.pageDescription')}
+                actions={(
+                  <>
+                    <IconButton variant="ghost" label={t('tasks.refresh')} disabled={loading} onClick={() => void taskList.refreshAll()}><RefreshCw size={17} className={loading ? 'is-spinning' : ''} /></IconButton>
+                    <IconButton className="task-settings-button" variant="ghost" label={t('tasks.settings.title')} onClick={onBackToList}><Settings2 size={18} /></IconButton>
+                  </>
+                )}
               />
-              <EmptyState
-                icon={<ListTodo size={30} />}
-                title={t('tasks.emptySelect')}
-                description={t('tasks.emptySelectHint')}
-              />
-            </>
+              {summaryError ? <div className="page-recovery" role="alert"><span>{summaryError}</span><Button onClick={() => void taskList.refreshAll()}>{t('common.retry')}</Button></div> : null}
+              <TaskComposer onCreate={addTask} />
+              <div className="task-toolbar">
+                <Tabs className="task-view-tabs" idPrefix="tasks-list" label={t('tasks.title')} value={view} onChange={setView} items={tabItems} />
+                <SearchInput placement="content" value={search} onChange={setSearch} placeholder={t('tasks.searchPlaceholder')} />
+              </div>
+              <div id="tasks-list-content" className="task-list-surface" ref={rows} role="tabpanel" aria-labelledby={`tasks-list-tab-${view}`} aria-busy={loading || searching}>
+                {loading && tasks.length === 0 && !error ? <div className="task-list-loading" role="status"><LoaderCircle className="is-spinning" size={19} />{t('sidebar.loading')}</div> : null}
+                {error ? <div className="page-recovery" role="alert"><span>{error}</span><Button onClick={() => void taskList.refresh()}>{t('common.retry')}</Button></div> : null}
+                {!loading && !searching && !error && tasks.length === 0 ? (
+                  <EmptyState
+                    icon={search.trim() ? <SearchX size={26} /> : <ListChecks size={26} />}
+                    title={search.trim() ? t('tasks.noSearchResults') : t(`tasks.empty.${view}`)}
+                    description={search.trim() ? t('tasks.searchHint') : undefined}
+                    action={search.trim() ? <Button onClick={() => setSearch('')}>{t('tasks.clearSearch')}</Button> : undefined}
+                  />
+                ) : null}
+                {tasks.length ? <ul className="task-rows">{tasks.map((task) => (
+                  <TaskRow key={task.id} task={task} agents={agents} groups={groups} now={now} pending={pending.has(task.id)} onOpen={() => openTask(task)} onToggle={() => void toggleTask(task)} />
+                ))}</ul> : null}
+                {hasMore ? <div className="task-list-more"><Button disabled={loading} onClick={taskList.loadMore}>{t('tasks.loadMore')}</Button></div> : null}
+              </div>
+            </section>
           )}
         </div>
       )}

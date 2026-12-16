@@ -29,9 +29,9 @@ Do not append another global override sheet. Change the owner of a rule and remo
 | Icon button | 36px, same semantic size API |
 | Touch | Shared buttons/tabs expand to at least 44px with coarse pointers |
 
-Use PaneHeader for page titles and actions. Put primary page actions in its `actions`; do not insert standalone buttons between the header and tabs. Equivalent tabs share Tabs: keyboard arrows wrap, Home/End work, only the active tab is a keyboard stop. Supply panel IDs and `aria-labelledby` for panels.
+Use `PaneHeader` for titles and actions: `variant="pane"` (default) for sidebars, `variant="page"` for main page titles, and `variant="section"` for compact section titles. The component owns the variant classes; feature CSS must not override header geometry or typography. Put primary page actions in its `actions`; do not insert standalone buttons between the header and tabs. Equivalent tabs share Tabs: keyboard arrows wrap, Home/End work, only the active tab is a keyboard stop. Supply panel IDs and `aria-labelledby` for panels.
 
-Use FormField for labels, help, validation and actions. Actions are siblings of the label so clicking an action does not activate the form control. Feature styles must account for `.form-field-heading` rather than depending on a label containing buttons.
+Use `FormField` for labels, help, validation and actions. Use `ToggleField` for a labeled boolean setting with help text, and `Toggle` for a standalone switch; both use the shared control styles. Use `SearchInput placement="content"` for searches within the main content; sidebar searches use the default placement. Actions are siblings of the label so clicking an action does not activate the form control. Feature styles must account for `.form-field-heading` rather than depending on a label containing buttons.
 
 A settings card may be a boxed feature section or a nested divider section; both consume the shared inset tokens. Feature-specific grids and field order remain local.
 

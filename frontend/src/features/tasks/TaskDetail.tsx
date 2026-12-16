@@ -1,294 +1,327 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  ExternalLink,
-  Play,
-  RotateCcw,
-  Save,
-  Square,
-  Trash2,
-} from 'lucide-react';
-
-import type {
-  Agent,
-  AssistantTask,
-  AssistantTaskRun,
-  UpdateTaskPayload,
-} from '../../types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, CheckCircle2, Clock3, ExternalLink, History, LoaderCircle, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
+import type { Agent, AssistantTask, AssistantTaskRun, ChatGroup, UpdateTaskPayload } from '../../types';
+import { cancelTaskRun, deleteTask, listConversations, listTaskRuns, readTask, runTask, updateTask } from '../../api';
 import { useI18n } from '../../i18n';
-import { Button, FormField } from '../../components/ui';
+import { AutoSaveIndicator, Button, FormField, IconButton, PaneHeader, useFeedback } from '../../components/ui';
 import { agentDisplayName } from '../../components/AgentListItem';
+import { usePolling } from '../../hooks/usePolling';
+import { useSessionState } from '../../hooks/useSessionState';
+import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
+import { useSerializedAutoSave, type AutoSaveStatus } from '../../hooks/useSerializedAutoSave';
+import { formatTaskTime, parseTaskExecutor, taskDraft, taskPayload, taskRunPayload, TASK_TITLE_LIMIT, type TaskDraft } from './taskPresentation';
 
 interface TaskDetailProps {
-  task: AssistantTask;
+  initialTask: AssistantTask;
   agents: Agent[];
-  runs: AssistantTaskRun[];
-  saving: boolean;
-  running: boolean;
-  runsLoading: boolean;
-  error: string;
-  onSave: (payload: UpdateTaskPayload) => Promise<void>;
-  onDelete: () => void;
-  onRun: (agentId: string | undefined) => Promise<void>;
-  onCancelRun: (run: AssistantTaskRun) => Promise<void>;
-  onReopen: () => Promise<void>;
-  onComplete: () => Promise<void>;
-  onOpenConversation: (agentId: string, conversationId: string) => void;
+  groups: ChatGroup[];
+  onChanged: () => Promise<void>;
   onBack: () => void;
+  onOpenConversation: (scopeId: string, conversationId: string) => void;
 }
 
-function toLocalInput(value: string | null): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (part: number) => String(part).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+type PendingTaskSave = {
+  contextKey: string;
+  serialized: string;
+  draft: TaskDraft;
+};
+
+function serializeTaskDraft(draft: TaskDraft) {
+  return JSON.stringify(taskPayload(draft));
 }
 
-function fromLocalInput(value: string): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+function serializeTask(task: AssistantTask) {
+  return serializeTaskDraft(taskDraft(task));
 }
 
-function formatDateTime(value: string | null, locale: string): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-}
-
-export function TaskDetail({
-  task,
-  agents,
-  runs,
-  saving,
-  running,
-  runsLoading,
-  error,
-  onSave,
-  onDelete,
-  onRun,
-  onCancelRun,
-  onReopen,
-  onComplete,
-  onOpenConversation,
-  onBack,
-}: TaskDetailProps) {
+export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onOpenConversation }: TaskDetailProps) {
   const { t, locale } = useI18n();
-  const [title, setTitle] = useState(task.title);
-  const [notes, setNotes] = useState(task.notes);
-  const [dueAt, setDueAt] = useState(toLocalInput(task.due_at));
-  const [remindAt, setRemindAt] = useState(toLocalInput(task.remind_at));
-  const [executorAgentId, setExecutorAgentId] = useState(task.executor_agent_id ?? '');
-  const [instruction, setInstruction] = useState(task.default_instruction);
-  const [runAgentId, setRunAgentId] = useState(task.executor_agent_id ?? '');
+  const { toast, confirm } = useFeedback();
+  const [task, setTask] = useState(initialTask);
+  const [draft, setDraft] = useSessionState<TaskDraft | null>(`task-draft:${initialTask.id}`, null);
+  const [runs, setRuns] = useState<AssistantTaskRun[]>([]);
+  const [runsLoading, setRunsLoading] = useState(true);
+  const [runsError, setRunsError] = useState('');
+  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [openingSource, setOpeningSource] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [autoSaveReady, setAutoSaveReady] = useState(false);
+  const alive = useRef(true);
+  const request = useRef(0);
+  const locked = useRef(false);
+  const confirming = useRef(false);
+  const value = useMemo(() => draft ?? taskDraft(task), [draft, task]);
+  const draftSerialized = useMemo(() => serializeTaskDraft(value), [value]);
+  const taskSerialized = useMemo(() => serializeTask(task), [task]);
+  const dirty = draftSerialized !== taskSerialized;
+  const draftSerializedRef = useRef(draftSerialized);
+  const dirtyRef = useRef(dirty);
+  draftSerializedRef.current = draftSerialized;
+  dirtyRef.current = dirty;
+  const activeRun = runs.find((run) => run.status === 'running');
+  const running = Boolean(activeRun);
+  const valid = Boolean(value.title.trim()) && [...value.title.trim()].length <= TASK_TITLE_LIMIT;
+  useBeforeUnloadGuard(dirty);
+
+  const autoSaveItem = useMemo<PendingTaskSave | null>(() => {
+    if (!autoSaveReady || !valid) return null;
+    return { contextKey: task.id, serialized: draftSerialized, draft: value };
+  }, [autoSaveReady, draftSerialized, task.id, valid, value]);
+
+  const {
+    status: autoSaveStatus,
+    retryNow: retryAutoSaveNow,
+    flushNow: flushAutoSaveNow,
+    markPersisted,
+    resetContext,
+  } = useSerializedAutoSave<PendingTaskSave>({
+    contextKey: task.id,
+    enabled: Boolean(autoSaveItem),
+    item: autoSaveItem,
+    persist: async (item) => {
+      // Discard a poll response that started before this local save so older
+      // server state cannot overwrite the just-saved draft.
+      request.current += 1;
+      const updated = await updateTask(item.contextKey, taskPayload(item.draft));
+      request.current += 1;
+      if (!alive.current) return;
+      setTask(updated);
+      const savedSerialized = serializeTask(updated);
+      if (draftSerializedRef.current === item.serialized || draftSerializedRef.current === savedSerialized) {
+        setDraft(null);
+      }
+    },
+    onSaved: async () => {
+      await onChanged().catch(() => undefined);
+    },
+    onError: (cause, attempt) => {
+      if (attempt === 1) toast.error(cause instanceof Error ? cause.message : t('tasks.saveFailed'));
+    },
+  });
+
+  const refresh = useCallback(async () => {
+    const version = ++request.current;
+    const results = await Promise.allSettled([readTask(initialTask.id), listTaskRuns(initialTask.id)]);
+    if (!alive.current || request.current !== version) return;
+    const [taskResult, runsResult] = results;
+    if (taskResult.status === 'fulfilled') {
+      const nextTask = taskResult.value;
+      setTask(nextTask);
+      if (!dirtyRef.current) {
+        setDraft(null);
+        markPersisted(initialTask.id, serializeTask(nextTask));
+      }
+      setLoadError('');
+    } else {
+      setLoadError(taskResult.reason instanceof Error ? taskResult.reason.message : t('tasks.loadFailed'));
+    }
+    if (runsResult.status === 'fulfilled') { setRuns(runsResult.value); setRunsError(''); }
+    else setRunsError(runsResult.reason instanceof Error ? runsResult.reason.message : t('tasks.loadFailed'));
+    setRunsLoading(false);
+  }, [initialTask.id, markPersisted, setDraft, t]);
 
   useEffect(() => {
-    setTitle(task.title);
-    setNotes(task.notes);
-    setDueAt(toLocalInput(task.due_at));
-    setRemindAt(toLocalInput(task.remind_at));
-    setExecutorAgentId(task.executor_agent_id ?? '');
-    setInstruction(task.default_instruction);
-    setRunAgentId(task.executor_agent_id ?? '');
-  // Reset the draft only when the selected task or its saved revision changes.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [task.id, task.updated_at]);
+    alive.current = true;
+    void refresh();
+    return () => { alive.current = false; request.current += 1; };
+  }, [refresh]);
+  usePolling(refresh, 6_000, !busy, false);
 
-  const dirty = useMemo(() => (
-    title !== task.title
-    || notes !== task.notes
-    || dueAt !== toLocalInput(task.due_at)
-    || remindAt !== toLocalInput(task.remind_at)
-    || executorAgentId !== (task.executor_agent_id ?? '')
-    || instruction !== task.default_instruction
-  ), [dueAt, executorAgentId, instruction, notes, remindAt, task, title]);
+  const initialSerialized = useMemo(() => serializeTask(initialTask), [initialTask]);
+  useEffect(() => {
+    markPersisted(initialTask.id, initialSerialized);
+    setAutoSaveReady(true);
+  }, [initialSerialized, initialTask.id, markPersisted]);
 
-  const activeRun = runs.find((run) => run.status === 'running');
-  const sourceConversationId = task.source_conversation_id;
-
-  function save() {
-    const payload: UpdateTaskPayload = {
-      title: title.trim() || task.title,
-      notes,
-      due_at: fromLocalInput(dueAt),
-      remind_at: fromLocalInput(remindAt),
-      executor_agent_id: executorAgentId || null,
-      default_instruction: instruction,
-    };
-    void onSave(payload);
+  async function perform(operation: () => Promise<void>, fallback = t('tasks.saveFailed')) {
+    if (locked.current) return;
+    locked.current = true;
+    request.current += 1;
+    setBusy(true);
+    setError('');
+    try { await operation(); }
+    catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : fallback); }
+    finally { locked.current = false; if (alive.current) setBusy(false); }
   }
+
+  async function flushDraft() {
+    if (!valid) throw new Error(t('tasks.titleRequired'));
+    if (!await flushAutoSaveNow()) throw new Error(t('tasks.saveFailed'));
+  }
+
+  async function setStatus(status: 'open' | 'done') {
+    await perform(async () => {
+      await flushDraft();
+      const updated = await updateTask(task.id, { status } satisfies UpdateTaskPayload);
+      if (alive.current) setTask(updated);
+      await onChanged();
+    });
+  }
+  async function run() {
+    await perform(async () => {
+      await flushDraft();
+      const started = await runTask(task.id, taskRunPayload(value.executor));
+      if (alive.current) { setRuns((current) => [started, ...current.filter((item) => item.id !== started.id)]); setTask((current) => ({ ...current, status: 'doing' })); }
+      toast.success(t('tasks.runStarted'));
+      await Promise.all([refresh(), onChanged()]);
+    }, t('tasks.runFailed'));
+  }
+  async function cancel(run: AssistantTaskRun) {
+    await perform(async () => {
+      await cancelTaskRun(task.id, run.id);
+      toast.success(t('tasks.runCancelled'));
+      await Promise.all([refresh(), onChanged()]);
+    }, t('tasks.cancelFailed'));
+  }
+  async function remove() {
+    if (locked.current || confirming.current) return;
+    confirming.current = true;
+    try {
+      if (!await confirm({ title: t('tasks.deleteTitle'), message: t('tasks.deleteConfirm', { title: task.title }), confirmLabel: t('common.delete'), tone: 'danger' })) return;
+      await perform(async () => {
+        resetContext(task.id);
+        try {
+          await deleteTask(task.id);
+        } catch (cause) {
+          if (alive.current) setDraft({ ...value });
+          throw cause;
+        }
+        if (alive.current) setDraft(null);
+        await onChanged();
+        onBack();
+      }, t('tasks.deleteFailed'));
+    } finally { confirming.current = false; }
+  }
+  async function openSource() {
+    const id = task.source_conversation_id;
+    if (!id || openingSource) return;
+    setOpeningSource(true);
+    try {
+      // An executor can differ from the agent that owns the source conversation.
+      const results = await Promise.allSettled(agents.map((agent) => listConversations(agent.id)));
+      if (!alive.current) return;
+      const conversation = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []).find((item) => item.id === id);
+      if (conversation) onOpenConversation(conversation.agent_id, id);
+      else throw new Error(t('tasks.sourceUnavailable'));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t('tasks.sourceUnavailable')); }
+    finally { if (alive.current) setOpeningSource(false); }
+  }
+  const patch = (next: Partial<TaskDraft>) => setDraft({ ...value, ...next });
+  const executor = parseTaskExecutor(value.executor);
+  const unknownExecutor = executor
+    ? executor.kind === 'group'
+      ? !groups.some((group) => group.id === executor.id)
+      : !agents.some((agent) => agent.id === executor.id)
+    : false;
+  const executorLabelForRun = (run: AssistantTaskRun) => {
+    if (run.group_id) return groups.find((group) => group.id === run.group_id)?.name ?? t('tasks.unavailableGroup');
+    return agents.find((agent) => agent.id === run.agent_id)?.name ?? run.agent_id;
+  };
+  const displayedAutoSaveStatus: AutoSaveStatus = valid ? autoSaveStatus : 'invalid';
 
   return (
     <section className="task-detail" aria-label={t('tasks.detail.title')}>
-      <header className="task-detail-header">
-        <Button className="main-back-button task-mobile-back" variant="ghost" type="button" onClick={onBack} icon={<ArrowLeft size={17} />}>
-          {t('common.back')}
-        </Button>
-        <div className="task-detail-heading">
-          <div className="task-detail-meta">
+      <PaneHeader
+        variant="page"
+        showWorkspaceReturn={false}
+        className="task-detail-header"
+        leading={(
+          <IconButton className="task-detail-back" variant="ghost" disabled={busy} onClick={onBack} label={t('tasks.backToTasks')}>
+            <ArrowLeft size={18} />
+          </IconButton>
+        )}
+        description={(
+          <span className="task-detail-meta">
             <span className={`task-status task-status-${task.status}`}>{t(`tasks.status.${task.status}`)}</span>
-            <span className="task-id">#{task.public_id}</span>
-            <span>{t(`tasks.source.${task.source}`)}</span>
-            {task.due_at ? <span>{formatDateTime(task.due_at, locale)}</span> : null}
-          </div>
-          <h2>{task.title}</h2>
-        </div>
-        <div className="task-detail-actions">
-          {task.status === 'done' ? (
-            <Button variant="secondary" type="button" icon={<RotateCcw size={16} />} disabled={saving || running} onClick={() => void onReopen()}>
-              {t('tasks.detail.reopen')}
+            <span className="task-detail-created">
+              <Clock3 size={15} aria-hidden="true" />
+              {t('tasks.detail.createdAt', { time: formatTaskTime(task.created_at, locale) })}
+            </span>
+          </span>
+        )}
+        actions={(
+          <>
+            <AutoSaveIndicator status={displayedAutoSaveStatus} t={t} onRetry={() => void retryAutoSaveNow()} />
+            <Button variant="secondary" icon={task.status === 'done' ? <RotateCcw size={16} /> : <CheckCircle2 size={16} />} disabled={busy || running || !valid || runsLoading || Boolean(runsError)} onClick={() => void setStatus(task.status === 'done' ? 'open' : 'done')}>
+              {t(task.status === 'done' ? 'tasks.detail.reopen' : 'tasks.detail.complete')}
             </Button>
-          ) : (
-            <Button variant="secondary" type="button" icon={<CheckCircle2 size={16} />} disabled={saving || running} onClick={() => void onComplete()}>
-              {t('tasks.detail.complete')}
-            </Button>
-          )}
-          <Button variant="danger" type="button" icon={<Trash2 size={16} />} disabled={saving || running} onClick={onDelete}>
-            {t('common.delete')}
-          </Button>
-        </div>
-      </header>
-
-      {error ? <div className="page-recovery" role="alert"><span>{error}</span></div> : null}
-
+            <Button variant="danger" icon={<Trash2 size={16} />} disabled={busy || running || runsLoading || Boolean(runsError)} onClick={() => void remove()}>{t('common.delete')}</Button>
+          </>
+        )}
+      />
+      {error || loadError ? <div className="page-recovery" role="alert"><span>{error || loadError}</span><Button disabled={busy} onClick={() => { setError(''); void refresh(); }}>{t('common.retry')}</Button></div> : null}
       <div className="task-detail-grid">
-        <div className="task-detail-editor">
-          <FormField label={t('tasks.detail.titleLabel')}>
-            <input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} />
-          </FormField>
-          <FormField label={t('tasks.detail.notes')}>
-            <textarea
-              className="task-notes-input"
-              value={notes}
-              rows={8}
-              placeholder={t('tasks.detail.notesPlaceholder')}
-              onChange={(event) => setNotes(event.target.value)}
-            />
-          </FormField>
-          <div className="task-field-row">
-            <FormField label={t('tasks.detail.due')}>
-              <input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} />
+        <form className="form-card entity-form task-editor-card" aria-label={t('tasks.detail.editTitle')} onSubmit={(event) => event.preventDefault()}>
+          <PaneHeader
+            variant="section"
+            title={t('tasks.detail.editTitle')}
+            actions={task.source_conversation_id && agents.length > 0 ? (
+              <Button variant="ghost" size="sm" disabled={openingSource || busy} icon={<ExternalLink size={14} />} onClick={() => void openSource()}>{t('tasks.detail.sourceConversation')}</Button>
+            ) : undefined}
+          />
+          <fieldset className="editor-fieldset entity-form" disabled={busy}>
+            <FormField label={t('tasks.detail.titleLabel')} required error={!valid ? t('tasks.titleRequired') : undefined}>
+              <input value={value.title} maxLength={TASK_TITLE_LIMIT} required onChange={(event) => patch({ title: event.target.value })} />
             </FormField>
-            <FormField label={t('tasks.detail.remind')}>
-              <input type="datetime-local" value={remindAt} onChange={(event) => setRemindAt(event.target.value)} />
+            <FormField label={t('tasks.detail.notes')}>
+              <textarea value={value.notes} maxLength={20_000} rows={6} placeholder={t('tasks.detail.notesPlaceholder')} onChange={(event) => patch({ notes: event.target.value })} />
             </FormField>
-          </div>
-          <FormField label={t('tasks.detail.executor')} hint={t('tasks.detail.executorHint')}>
-            <select value={executorAgentId} onChange={(event) => setExecutorAgentId(event.target.value)}>
-              <option value="">{t('tasks.detail.executorNone')}</option>
-              {agents.map((agent) => (
-                <option value={agent.id} key={agent.id}>{agentDisplayName(agent, t)}</option>
-              ))}
-            </select>
-          </FormField>
-          <FormField label={t('tasks.detail.instruction')} hint={t('tasks.detail.instructionHint')}>
-            <textarea
-              className="task-instruction-input"
-              value={instruction}
-              rows={4}
-              onChange={(event) => setInstruction(event.target.value)}
-            />
-          </FormField>
-          <div className="task-detail-save">
-            <Button variant="primary" type="button" icon={<Save size={16} />} disabled={!dirty || saving} onClick={save}>
-              {saving ? t('common.saving') : t('common.save')}
-            </Button>
-            {sourceConversationId && task.executor_agent_id ? (
-              <Button
-                variant="ghost"
-                type="button"
-                icon={<ExternalLink size={15} />}
-                onClick={() => {
-                  const agentId = agents.find((agent) => agent.id === task.executor_agent_id)?.id ?? agents[0]?.id;
-                  if (agentId) onOpenConversation(agentId, sourceConversationId);
-                }}
-              >
-                {t('tasks.detail.sourceConversation')}
-              </Button>
-            ) : null}
-          </div>
-        </div>
-
-        <aside className="task-run-panel">
-          <div className="task-run-card">
-            <div className="task-run-card-heading">
-              <strong>{t('tasks.detail.runTitle')}</strong>
-              <small>{t('tasks.detail.runHint')}</small>
+            <div className="form-grid two-column">
+              <FormField label={t('tasks.detail.due')}><input type="datetime-local" value={value.dueAt} onChange={(event) => patch({ dueAt: event.target.value })} /></FormField>
+              <FormField label={t('tasks.detail.remind')}><input type="datetime-local" value={value.remindAt} onChange={(event) => patch({ remindAt: event.target.value })} /></FormField>
             </div>
-            {activeRun ? (
-              <div className="task-run-progress" role="status">
-                <span className="pulse-dot" />
-                {t('tasks.detail.runningWith', { name: agents.find((agent) => agent.id === activeRun.agent_id)?.name ?? activeRun.agent_id })}
-                <Button
-                  className="task-run-cancel"
-                  variant="secondary"
-                  size="sm"
-                  type="button"
-                  icon={<Square size={13} />}
-                  disabled={saving}
-                  onClick={() => void onCancelRun(activeRun)}
-                >
-                  {t('tasks.detail.cancelRun')}
-                </Button>
-              </div>
-            ) : (
-              <>
-                <select value={runAgentId} onChange={(event) => setRunAgentId(event.target.value)} aria-label={t('tasks.detail.runAgent')}>
+          </fieldset>
+        </form>
+        <aside className="form-card task-run-card" aria-label={t('tasks.detail.runTitle')}>
+          <PaneHeader variant="section" title={t('tasks.detail.runTitle')} description={t('tasks.detail.runHint')} />
+          {task.status === 'doing' && !running && !runsLoading && !runsError ? <p className="task-review-note"><CheckCircle2 size={16} aria-hidden="true" />{t('tasks.detail.reviewResult')}</p> : null}
+          {running ? (
+            <div className="task-run-progress" role="status">
+              <LoaderCircle size={17} className="is-spinning" aria-hidden="true" />
+              <span>{activeRun ? t('tasks.detail.runningWith', { name: executorLabelForRun(activeRun) }) : t('tasks.status.doing')}</span>
+              {activeRun ? <Button variant="secondary" size="sm" icon={<Square size={13} />} disabled={busy} onClick={() => void cancel(activeRun)}>{t('tasks.detail.cancelRun')}</Button> : null}
+            </div>
+          ) : (
+            <>
+              <FormField label={t('tasks.detail.executor')} hint={!value.executor && task.status !== 'done' ? t('tasks.detail.executorRequired') : undefined}>
+                <select value={value.executor} disabled={busy} onChange={(event) => patch({ executor: event.target.value })}>
                   <option value="">{t('tasks.detail.executorNone')}</option>
-                  {agents.map((agent) => (
-                    <option value={agent.id} key={agent.id}>{agentDisplayName(agent, t)}</option>
-                  ))}
+                  {unknownExecutor ? <option value={value.executor}>{executor?.kind === 'group' ? t('tasks.unavailableGroup') : t('tasks.unavailableAgent')}</option> : null}
+                  <optgroup label={t('tasks.detail.executorGroups.agents')}>
+                    {agents.map((agent) => <option value={agent.id} key={`agent:${agent.id}`}>{agentDisplayName(agent, t)}</option>)}
+                  </optgroup>
+                  <optgroup label={t('tasks.detail.executorGroups.groups')}>
+                    {groups.length > 0
+                      ? groups.map((group) => <option value={`group:${group.id}`} key={`group:${group.id}`}>{group.name}</option>)
+                      : <option value="__no_group_chats__" disabled>{t('tasks.detail.executorGroups.emptyGroups')}</option>}
+                  </optgroup>
                 </select>
-                <Button
-                  variant="primary"
-                  type="button"
-                  icon={<Play size={16} />}
-                  disabled={running || task.status === 'done'}
-                  onClick={() => void onRun(runAgentId || undefined)}
-                >
-                  {task.status === 'done' ? t('tasks.detail.reopenToRun') : t('tasks.detail.run')}
-                </Button>
-              </>
-            )}
-          </div>
-          <div className="task-runs">
-            <div className="task-runs-heading">
-              <strong>{t('tasks.detail.runs')}</strong>
-              {runsLoading ? <span className="task-muted">{t('sidebar.loading')}</span> : null}
-            </div>
-            {runs.length === 0 ? (
-              <p className="task-muted">{t('tasks.detail.noRuns')}</p>
-            ) : runs.map((run) => (
-              <article className="task-run-item" key={run.id}>
-                <header>
-                  <span className={`task-run-status task-run-status-${run.status}`}>{t(`tasks.runStatus.${run.status}`, undefined, run.status)}</span>
-                  <span>{agents.find((agent) => agent.id === run.agent_id)?.name ?? run.agent_id}</span>
-                  <time>{formatDateTime(run.started_at, locale)}</time>
-                </header>
-                {run.error ? <p className="task-run-error"><AlertCircle size={14} />{run.error}</p> : null}
-                {run.output_preview ? <p className="task-run-output">{run.output_preview}</p> : null}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  icon={<ExternalLink size={14} />}
-                  onClick={() => onOpenConversation(run.agent_id, run.conversation_id)}
-                >
-                  {t('tasks.detail.openRun')}
-                </Button>
-              </article>
-            ))}
-          </div>
+              </FormField>
+              <FormField label={t('tasks.detail.instruction')} hint={t('tasks.detail.instructionHint')}>
+                <textarea value={value.instruction} maxLength={10_000} rows={4} disabled={busy} onChange={(event) => patch({ instruction: event.target.value })} />
+              </FormField>
+              <Button variant="primary" icon={<Play size={16} />} disabled={busy || !valid || !value.executor || runsLoading || Boolean(runsError) || task.status === 'done'} onClick={() => void run()}>
+                {task.status === 'done' ? t('tasks.detail.reopenToRun') : t('tasks.detail.run')}
+              </Button>
+            </>
+          )}
         </aside>
+        <section className="form-card task-runs-card">
+          <PaneHeader variant="section" title={t('tasks.detail.runs')} actions={runs.length > 0 ? <span className="task-run-count">{runs.length}</span> : undefined} />
+          {runsLoading ? <p className="form-field-hint" role="status">{t('sidebar.loading')}</p> : null}
+          {runsError ? <div className="page-recovery" role="alert"><span>{runsError}</span><Button onClick={() => void refresh()}>{t('common.retry')}</Button></div> : null}
+          {!runsLoading && !runsError && runs.length === 0 ? <p className="task-run-empty"><History size={15} aria-hidden="true" />{t('tasks.detail.noRuns')}</p> : null}
+          <ol className="task-run-history">{runs.map((run) => (
+            <li className="task-run-entry" key={run.id}>
+              <div className="task-run-entry-meta"><span className={`task-status task-status-${run.status}`}>{t(`tasks.runStatus.${run.status}`, undefined, run.status)}</span><time dateTime={run.started_at}>{formatTaskTime(run.started_at, locale)}</time></div>
+              <p className="task-run-agent">{executorLabelForRun(run)}</p>
+              {run.error ? <p className="error-text">{run.error}</p> : null}
+              {run.output_preview ? <p className="task-run-output">{run.output_preview}</p> : null}
+              <Button variant="ghost" size="sm" icon={<ExternalLink size={14} />} onClick={() => onOpenConversation(run.group_id ? `group:${run.group_id}` : run.agent_id, run.conversation_id)}>{t('tasks.detail.openRun')}</Button>
+            </li>
+          ))}</ol>
+        </section>
       </div>
     </section>
   );

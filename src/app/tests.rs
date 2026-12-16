@@ -532,6 +532,122 @@ async fn streamed_tool_call_count_is_rejected_before_any_tool_runs() {
 }
 
 #[tokio::test]
+async fn streamed_file_tool_arguments_over_64k_are_written_without_truncation() {
+    let content = "<section>课程内容 \"quoted\" \\ path</section>\n".repeat(4096);
+    let arguments =
+        json!({"operations":[{"type":"create", "path":"large-page.html", "content":content}]})
+            .to_string();
+    assert!(arguments.len() > 64 * 1024);
+    let mut events = vec![StreamEvent::ToolCallStart {
+        index: 0,
+        id: "large-file".into(),
+        name: "multi_file_operation".into(),
+    }];
+    let chars = arguments.chars().collect::<Vec<_>>();
+    events.extend(
+        chars
+            .chunks(4096)
+            .map(|chunk| StreamEvent::ToolCallArgsDelta {
+                index: 0,
+                arguments: chunk.iter().collect(),
+            }),
+    );
+    events.push(StreamEvent::FinishedWithToolCalls);
+    let (app, store, conversation) = streaming_test_app(vec![
+        events,
+        vec![
+            StreamEvent::TextDelta("file created".into()),
+            StreamEvent::Finished,
+        ],
+    ])
+    .await;
+    let run = started_run_id(
+        post_message_run(
+            &app,
+            conversation,
+            json!({"content":"create page", "stream":true}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(wait_run_terminal(&app, &run).await, "completed");
+    let written =
+        std::fs::read_to_string(store.terminal_workspace_dir.join("large-page.html")).unwrap();
+    assert_eq!(written, content);
+    let messages = store
+        .read_conversation_messages(conversation)
+        .await
+        .unwrap();
+    let persisted_call = messages
+        .iter()
+        .find_map(|message| message.tool_calls.as_ref())
+        .unwrap();
+    assert_eq!(persisted_call[0]["function"]["arguments"], arguments);
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.role == ChatRole::Tool)
+    );
+}
+
+#[tokio::test]
+async fn non_streaming_file_tool_arguments_over_64k_are_written_without_truncation() {
+    let content = "<main>课程内容 \"quoted\" \\ path</main>\n".repeat(4096);
+    let arguments =
+        json!({"operations":[{"type":"create", "path":"large-page.html", "content":content}]});
+    assert!(arguments.to_string().len() > 64 * 1024);
+    let (app, state, conversation, _, _) = scripted_test_app(vec![
+        ChatCompletionOutput {
+            content: String::new(),
+            reasoning_content: String::new(),
+            openai_response_items: Vec::new(),
+            usage: Default::default(),
+            tool_calls: vec![scripted_tool_call(
+                "large-file",
+                "multi_file_operation",
+                arguments.clone(),
+            )],
+        },
+        ChatCompletionOutput {
+            content: "file created".into(),
+            reasoning_content: String::new(),
+            openai_response_items: Vec::new(),
+            usage: Default::default(),
+            tool_calls: Vec::new(),
+        },
+    ])
+    .await;
+    let run = started_run_id(
+        post_message_run(
+            &app,
+            conversation,
+            json!({"content":"create page", "stream":false}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(wait_run_terminal(&app, &run).await, "completed");
+    assert_eq!(
+        std::fs::read_to_string(state.store.terminal_workspace_dir.join("large-page.html"))
+            .unwrap(),
+        content
+    );
+    let messages = state
+        .store
+        .read_conversation_messages(conversation)
+        .await
+        .unwrap();
+    let persisted_call = messages
+        .iter()
+        .find_map(|message| message.tool_calls.as_ref())
+        .unwrap();
+    assert_eq!(
+        persisted_call[0]["function"]["arguments"],
+        arguments.to_string()
+    );
+}
+
+#[tokio::test]
 async fn streamed_tool_arguments_are_bounded_before_execution() {
     let (app, store, conversation) = streaming_test_app(vec![vec![
         StreamEvent::ToolCallStart {
@@ -541,7 +657,7 @@ async fn streamed_tool_arguments_are_bounded_before_execution() {
         },
         StreamEvent::ToolCallArgsDelta {
             index: 0,
-            arguments: "x".repeat(64 * 1024 + 1),
+            arguments: "x".repeat(crate::llm::types::MAX_TOOL_ARGUMENT_BYTES + 1),
         },
     ]])
     .await;
@@ -780,13 +896,8 @@ async fn task_cancel_stops_running_execution_and_reopens_task() {
     tokio::time::timeout(Duration::from_secs(5), client.started.notified())
         .await
         .unwrap();
-    let (status, cancelled) = json_api_request(
-        &app,
-        "POST",
-        &format!("/api/tasks/{task_id}/cancel"),
-        None,
-    )
-    .await;
+    let (status, cancelled) =
+        json_api_request(&app, "POST", &format!("/api/tasks/{task_id}/cancel"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cancelled["id"], run_id);
     assert_eq!(cancelled["status"], "cancelled");
@@ -805,14 +916,152 @@ async fn task_cancel_stops_running_execution_and_reopens_task() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again["status"], "cancelled");
-    let (status, _) = json_api_request(
+    let (status, _) =
+        json_api_request(&app, "POST", &format!("/api/tasks/{task_id}/cancel"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn task_run_with_group_executor_uses_group_conversation() {
+    let (app, agent_id, provider_id, _) = test_app().await;
+    let (status, group) = json_api_request(
         &app,
         "POST",
-        &format!("/api/tasks/{task_id}/cancel"),
+        "/api/groups",
+        Some(json!({"name": "Ops group", "member_ids": [agent_id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let group_id = group["id"].as_str().unwrap().to_string();
+    let coordinator_id = group["coordinator_agent_id"].as_str().unwrap().to_string();
+    let (status, _) = json_api_request(
+        &app,
+        "PUT",
+        &format!("/api/agents/{coordinator_id}"),
+        Some(json!({"model_provider_id": provider_id, "model_id": "test-model"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, created) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title": "Prepare the handoff",
+            "executor_group_id": group_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["executor_group_id"], json!(group_id));
+    assert!(created["executor_agent_id"].is_null());
+    let task_id = created["id"].as_str().unwrap().to_string();
+
+    let (status, run) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/tasks/{task_id}/runs"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(run["group_id"], json!(group_id));
+    assert_eq!(run["agent_id"], json!(coordinator_id));
+    let conversation_id = run["conversation_id"].as_str().unwrap().to_string();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let run_status = loop {
+        let (status, runs) =
+            json_api_request(&app, "GET", &format!("/api/tasks/{task_id}/runs"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let current = runs[0]["status"].as_str().unwrap_or_default().to_string();
+        if current != "running" {
+            break current;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "group task run did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(run_status, "completed");
+    let (status, conversations) = json_api_request(
+        &app,
+        "GET",
+        &format!("/api/groups/{group_id}/conversations"),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::OK);
+    let conversations = conversations.as_array().unwrap();
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0]["id"], json!(conversation_id));
+
+    let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
+    assert_eq!(task["status"], "doing");
+}
+
+#[tokio::test]
+async fn task_cancel_stops_group_execution_and_reopens_task() {
+    let client = Arc::new(GatedChatClient {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        calls: AtomicUsize::new(0),
+        received: Mutex::new(Vec::new()),
+    });
+    let (app, agent_id, provider_id, _) = test_app_with_client(client.clone(), false).await;
+    let (status, group) = json_api_request(
+        &app,
+        "POST",
+        "/api/groups",
+        Some(json!({"name": "Ops group", "member_ids": [agent_id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let group_id = group["id"].as_str().unwrap().to_string();
+    let coordinator_id = group["coordinator_agent_id"].as_str().unwrap().to_string();
+    let (status, _) = json_api_request(
+        &app,
+        "PUT",
+        &format!("/api/agents/{coordinator_id}"),
+        Some(json!({"model_provider_id": provider_id, "model_id": "test-model"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, created) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title": "Run with group and cancel",
+            "executor_group_id": group_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let task_id = created["id"].as_str().unwrap().to_string();
+
+    let (status, run) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/tasks/{task_id}/runs"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(run["group_id"], json!(group_id));
+    tokio::time::timeout(Duration::from_secs(5), client.started.notified())
+        .await
+        .unwrap();
+    let (status, cancelled) =
+        json_api_request(&app, "POST", &format!("/api/tasks/{task_id}/cancel"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["group_id"], json!(group_id));
+
+    let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
+    assert_eq!(task["status"], "open");
 }
 
 #[tokio::test]
@@ -1245,7 +1494,9 @@ async fn explicit_skill_command_loads_body_for_current_task_only() {
     );
     assert!(prepared.messages_for_llm.iter().any(|message| {
         message.role == crate::domain::ChatRole::User
-            && message.content.contains(include_str!("../skills/builtin/weiagentcli/SKILL.md"))
+            && message
+                .content
+                .contains(include_str!("../skills/builtin/weiagentcli/SKILL.md"))
             && message.content.contains("Current task:\nlist agents")
     }));
 }
@@ -2394,6 +2645,74 @@ async fn group_test_state() -> (
         client: client.clone(),
     });
     (state, group, client)
+}
+
+#[tokio::test]
+async fn task_run_with_group_executor_waits_for_delegated_members() {
+    let (state, group, _) = group_test_state().await;
+    let task = state
+        .store
+        .create_task(crate::domain::NewAssistantTask {
+            title: "Collaborate on the release".to_string(),
+            notes: String::new(),
+            due_at: None,
+            remind_at: None,
+            source: crate::domain::AssistantTaskSource::Web,
+            source_conversation_id: None,
+            source_channel_id: None,
+            executor_agent_id: None,
+            executor_group_id: Some(group.id),
+            default_instruction: "collaborate".to_string(),
+        })
+        .await
+        .unwrap();
+    let worker = crate::app::groups::start(state.clone());
+    let run = crate::app::handlers::tasks::run_task_record(
+        state.clone(),
+        task.clone(),
+        crate::domain::RunTaskRequest::default(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.group_id, Some(group.id));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        let runs = state.store.list_task_runs(task.id).await.unwrap();
+        let current = runs[0].status.clone();
+        if current != "running" {
+            break current;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "group task run did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    worker.abort();
+    let _ = worker.await;
+    assert_eq!(status, "completed");
+    let runs = state.store.list_task_runs(task.id).await.unwrap();
+    assert_eq!(runs[0].group_id, Some(group.id));
+    assert!(
+        runs[0]
+            .output_preview
+            .as_deref()
+            .unwrap_or_default()
+            .contains("coordinator processed")
+    );
+    let dispatches = state
+        .store
+        .list_group_dispatches(Some(run.conversation_id))
+        .await
+        .unwrap();
+    assert_eq!(dispatches.len(), 2);
+    assert!(dispatches.iter().all(|dispatch| {
+        dispatch.status == "done" && dispatch.outcome.as_deref() == Some("completed")
+    }));
+    let stored = state.store.find_task(&task.public_id).await.unwrap();
+    assert_eq!(stored.status, crate::domain::AssistantTaskStatus::Doing);
 }
 
 #[tokio::test]

@@ -18,3 +18,5 @@ export { useDismissiblePopover } from './useDismissiblePopover';
 export { InheritToggle } from './InheritToggle';
 
 export { Tabs } from './Tabs';
+export { Toggle } from './Toggle';
+export { ToggleField } from './ToggleField';

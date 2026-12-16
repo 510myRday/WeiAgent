@@ -41,13 +41,14 @@ export function App() {
   const [returnRoutes, setReturnRoutes] = useSessionState<WorkspaceRoute[]>('return-routes', []);
   const [contextCollapsed, setContextCollapsed] = useSessionState('context-collapsed', false);
   const [mobileView, setMobileView] = useState<MobileView>(() => (
-    readWorkspaceRoute().view ?? (window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView())
+    readWorkspaceRoute().view ?? (activeNav === 'tasks' ? 'main' : (window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView()))
   ));
   const [pendingConversationId, setPendingConversationId] = useState('');
+  const [pendingGroupId, setPendingGroupId] = useState('');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [groupUnreadCount, setGroupUnreadCount] = useState(0);
   const [taskBadgeCount, setTaskBadgeCount] = useState(0);
-  const [tasksView, setTasksView] = useState<AssistantTaskView>('inbox');
+  const [tasksView, setTasksView] = useState<AssistantTaskView>('all');
   const [initialLoadError, setInitialLoadError] = useState('');
   const [isRefreshingInitialData, setIsRefreshingInitialData] = useState(false);
   const hasRestoredInitialChatSelectionRef = useRef(false);
@@ -62,7 +63,7 @@ export function App() {
     const desktopQuery = window.matchMedia('(min-width: 921px)');
     const syncResponsiveState = () => {
       if (desktopQuery.matches) {
-        setMobileView('list');
+        setMobileView(activeNav === 'tasks' ? 'main' : 'list');
       }
     };
     syncResponsiveState();
@@ -70,7 +71,7 @@ export function App() {
     return () => {
       desktopQuery.removeEventListener('change', syncResponsiveState);
     };
-  }, []);
+  }, [activeNav]);
 
   const {
     settingsForm,
@@ -210,12 +211,19 @@ export function App() {
   function handleNavChange(nav: NavKey) {
     setReturnRoutes([]);
     setActiveNav(nav);
-    setMobileView('list');
+    setMobileView(nav === 'tasks' ? 'main' : 'list');
   }
 
   function openProviderSettings() {
     rememberOrigin();
     setSettingsSection('providers');
+    setActiveNav('settings');
+    setMobileView('main');
+  }
+
+  function openChannelSettings() {
+    rememberOrigin();
+    setSettingsSection('channels');
     setActiveNav('settings');
     setMobileView('main');
   }
@@ -272,17 +280,23 @@ export function App() {
     setMobileView('list');
   }
 
-  function openTasks(view: AssistantTaskView = 'inbox') {
+  function openTasks(view: AssistantTaskView = 'all') {
     setTasksView(view);
     setActiveNav('tasks');
-    setMobileView('list');
+    setMobileView('main');
   }
 
-  function openConversation(agentId: string, conversationId: string) {
+  function openConversation(scopeId: string, conversationId: string) {
     hasUserSelectedAgentRef.current = true;
-    setActiveAgentId(agentId);
+    if (scopeId.startsWith('group:')) {
+      setPendingGroupId(scopeId.slice('group:'.length));
+      setActiveNav('groups');
+    } else {
+      setPendingGroupId('');
+      setActiveAgentId(scopeId);
+      setActiveNav('chat');
+    }
     setPendingConversationId(conversationId);
-    setActiveNav('chat');
     setMobileView('main');
   }
 
@@ -351,7 +365,9 @@ export function App() {
           onOpenProviderSettings={openProviderSettings}
           settings={settingsForm}
           openConversationId={pendingConversationId}
+          openGroupId={pendingGroupId}
           onConversationOpened={() => setPendingConversationId('')}
+          onGroupOpened={() => setPendingGroupId('')}
           latestConversationUpdatedAtByAgent={latestConversationUpdatedAtByAgent}
           onAgentActivity={touchAgentActivity}
           onUnreadCountChange={setChatUnreadCount}
@@ -376,8 +392,9 @@ export function App() {
             agents={agents}
             initialView={tasksView}
             onOpenMain={openMainPane}
-            onBackToList={openListPane}
+            onBackToList={() => { setContextCollapsed(false); openListPane(); }}
             onOpenConversation={openConversation}
+            onManageChannels={openChannelSettings}
           />
         )}
         {activeNav === 'scheduling' && (

@@ -30,7 +30,8 @@
       ],
       "rules": {
         "selector-disallowed-list": [
-          "/^\\.(?:pane-header|pane-title-block|pane-actions|config-page-header|form-card|form-field|form-grid|entity-form|agent-form|workspace-tabs|workspace-tab|button|icon-button|empty-state|settings-card|card-header|card-body)(?:[ .:>\\[]|$)/"
+          "/^\\.(?:pane-header|pane-title-block|pane-actions|config-page-header|form-card|form-field|form-grid|entity-form|agent-form|workspace-tabs|workspace-tab|button|icon-button|empty-state|settings-card|card-header|card-body)(?:[ .:>\\[]|$)/",
+          "/\\.(?:pane-header|pane-title-block|config-page-header)(?:[ .:>\\[]|$)/"
         ]
       }
     },

@@ -2545,7 +2545,7 @@ pub enum TaskCommand {
         #[arg(long)]
         run: Option<Uuid>,
     },
-    /// Inspect or edit reminder and daily digest settings.
+    /// Inspect or edit task notification channels and daily digest settings.
     Settings {
         #[command(subcommand)]
         command: TaskSettingsCommand,
@@ -2560,7 +2560,7 @@ pub struct TaskFields {
     /// Deadline only, without notification; RFC3339, local YYYY-MM-DD HH:MM[:SS], YYYY-MM-DDTHH:MM[:SS], or YYYY-MM-DD (23:59).
     due_at: Option<String>,
     #[arg(long)]
-    /// Broadcast reminder to all channels; same formats as --due-at (date-only means 09:00).
+    /// Send reminder to selected task reminder channels; same formats as --due-at (date-only means 09:00).
     remind_at: Option<String>,
     #[arg(long)]
     instruction: Option<String>,
@@ -2570,7 +2570,7 @@ pub struct TaskFields {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum TaskSettingsCommand {
-    /// Show current reminder and daily digest settings.
+    /// Show current notification channels and daily digest settings.
     Show,
     /// Merge supplied settings with current values (digest time: local HH:MM, default 21:30).
     Edit {
@@ -2580,14 +2580,12 @@ pub enum TaskSettingsCommand {
         daily_digest_disabled: bool,
         #[arg(long)]
         daily_digest_time: Option<String>,
-        #[arg(long, conflicts_with = "reminders_disabled")]
-        reminders_enabled: bool,
+        /// Replace the reminder channels; repeat or separate multiple UUIDs with commas.
+        #[arg(long = "reminder-channel", value_name = "CHANNEL_ID", value_delimiter = ',', conflicts_with = "clear_reminder_channels")]
+        reminder_channels: Vec<Uuid>,
+        /// Clear all reminder channels, which turns due reminders off.
         #[arg(long)]
-        reminders_disabled: bool,
-        #[arg(long, conflicts_with = "clear_default_executor_agent")]
-        default_executor_agent: Option<Uuid>,
-        #[arg(long, conflicts_with = "default_executor_agent")]
-        clear_default_executor_agent: bool,
+        clear_reminder_channels: bool,
     },
 }
 
@@ -2595,10 +2593,8 @@ struct TaskSettingsEdit<'a> {
     daily_digest_enabled: bool,
     daily_digest_disabled: bool,
     daily_digest_time: Option<&'a str>,
-    reminders_enabled: bool,
-    reminders_disabled: bool,
-    default_executor_agent: Option<Uuid>,
-    clear_default_executor_agent: bool,
+    reminder_channels: &'a [Uuid],
+    clear_reminder_channels: bool,
 }
 
 fn parse_task_time(
@@ -2760,23 +2756,16 @@ fn validate_task_settings_edit(edit: &TaskSettingsEdit<'_>) -> AppResult<()> {
             "cannot enable and disable daily digest at the same time".into(),
         ));
     }
-    if edit.reminders_enabled && edit.reminders_disabled {
+    if !edit.reminder_channels.is_empty() && edit.clear_reminder_channels {
         return Err(AppError::BadRequest(
-            "cannot enable and disable reminders at the same time".into(),
-        ));
-    }
-    if edit.default_executor_agent.is_some() && edit.clear_default_executor_agent {
-        return Err(AppError::BadRequest(
-            "cannot set and clear --default-executor-agent at the same time".into(),
+            "cannot set and clear --reminder-channel at the same time".into(),
         ));
     }
     if !(edit.daily_digest_enabled
         || edit.daily_digest_disabled
         || edit.daily_digest_time.is_some()
-        || edit.reminders_enabled
-        || edit.reminders_disabled
-        || edit.default_executor_agent.is_some()
-        || edit.clear_default_executor_agent)
+        || !edit.reminder_channels.is_empty()
+        || edit.clear_reminder_channels)
     {
         return Err(AppError::BadRequest(
             "nothing to update: pass at least one settings option".into(),
@@ -2802,16 +2791,19 @@ fn apply_task_settings_edit(settings: &mut Value, edit: &TaskSettingsEdit<'_>) -
     if edit.daily_digest_enabled || edit.daily_digest_disabled {
         settings["daily_digest_enabled"] = json!(edit.daily_digest_enabled);
     }
-    if edit.reminders_enabled || edit.reminders_disabled {
-        settings["reminders_enabled"] = json!(edit.reminders_enabled);
+    if !edit.reminder_channels.is_empty() {
+        let mut unique: Vec<Uuid> = Vec::new();
+        for channel_id in edit.reminder_channels {
+            if !unique.contains(channel_id) {
+                unique.push(*channel_id);
+            }
+        }
+        settings["reminder_channel_ids"] = json!(unique);
+    } else if edit.clear_reminder_channels {
+        settings["reminder_channel_ids"] = json!([]);
     }
     if let Some(time) = edit.daily_digest_time {
         settings["daily_digest_time"] = json!(time);
-    }
-    if let Some(id) = edit.default_executor_agent {
-        settings["default_executor_agent_id"] = json!(id);
-    } else if edit.clear_default_executor_agent {
-        settings["default_executor_agent_id"] = Value::Null;
     }
     Ok(())
 }
@@ -2911,20 +2903,16 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
                     daily_digest_enabled,
                     daily_digest_disabled,
                     daily_digest_time,
-                    reminders_enabled,
-                    reminders_disabled,
-                    default_executor_agent,
-                    clear_default_executor_agent,
+                    reminder_channels,
+                    clear_reminder_channels,
                 },
         } => {
             let edit = TaskSettingsEdit {
                 daily_digest_enabled,
                 daily_digest_disabled,
                 daily_digest_time: daily_digest_time.as_deref(),
-                reminders_enabled,
-                reminders_disabled,
-                default_executor_agent,
-                clear_default_executor_agent,
+                reminder_channels: &reminder_channels,
+                clear_reminder_channels,
             };
             validate_task_settings_edit(&edit)?;
             let (client, _child) = ApiClient::connect(cli).await?;
@@ -2963,8 +2951,7 @@ fn retain_writable_task_settings(settings: &mut Value) {
                 key.as_str(),
                 "daily_digest_enabled"
                     | "daily_digest_time"
-                    | "reminders_enabled"
-                    | "default_executor_agent_id"
+                    | "reminder_channel_ids"
             )
         });
     }
@@ -3509,7 +3496,16 @@ mod tests {
                 "--daily-digest-disabled",
                 "--daily-digest-time",
                 "20:00",
-                "--clear-default-executor-agent",
+                "--reminder-channel",
+                "00000000-0000-0000-0000-000000000001",
+                "--reminder-channel",
+                "00000000-0000-0000-0000-000000000002",
+            ],
+            vec![
+                "task",
+                "settings",
+                "edit",
+                "--clear-reminder-channels",
             ],
         ] {
             assert!(matches!(
@@ -3543,9 +3539,9 @@ mod tests {
                 "task",
                 "settings",
                 "edit",
-                "--default-executor-agent",
+                "--reminder-channel",
                 "00000000-0000-0000-0000-000000000001",
-                "--clear-default-executor-agent",
+                "--clear-reminder-channels",
             ],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
@@ -3608,24 +3604,40 @@ mod tests {
             task_create_body("Title", &TaskFields::default(), Some(conversation_id)).unwrap();
         assert_eq!(body["source_conversation_id"], json!(conversation_id));
 
+        let (first, second) = (
+            Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap(),
+            Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap(),
+        );
         let mut settings = json!({"daily_digest_enabled":true,"daily_digest_time":"21:30",
-            "reminders_enabled":false,"default_executor_agent_id":"00000000-0000-0000-0000-000000000001",
-            "last_digest_date":"2026-12-15","future_readonly":1});
+            "reminder_channel_ids":[second],"last_digest_date":"2026-12-15","future_readonly":1});
         let edit = TaskSettingsEdit {
             daily_digest_enabled: false,
             daily_digest_disabled: false,
             daily_digest_time: Some("20:00"),
-            reminders_enabled: false,
-            reminders_disabled: false,
-            default_executor_agent: None,
-            clear_default_executor_agent: true,
+            reminder_channels: &[second, first, second],
+            clear_reminder_channels: false,
         };
         apply_task_settings_edit(&mut settings, &edit).unwrap();
         retain_writable_task_settings(&mut settings);
         assert_eq!(
             settings,
             json!({"daily_digest_enabled":true,"daily_digest_time":"20:00",
-            "reminders_enabled":false,"default_executor_agent_id":null})
+            "reminder_channel_ids":[second, first]})
+        );
+
+        let clear = TaskSettingsEdit {
+            daily_digest_enabled: false,
+            daily_digest_disabled: false,
+            daily_digest_time: None,
+            reminder_channels: &[],
+            clear_reminder_channels: true,
+        };
+        apply_task_settings_edit(&mut settings, &clear).unwrap();
+        retain_writable_task_settings(&mut settings);
+        assert_eq!(
+            settings,
+            json!({"daily_digest_enabled":true,"daily_digest_time":"20:00",
+            "reminder_channel_ids":[]})
         );
     }
 

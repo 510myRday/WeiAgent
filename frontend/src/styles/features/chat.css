@@ -3367,16 +3367,6 @@
   }
 }
 
-.composer-detail-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.composer-settings-toggle {
-  display: none;
-}
-
 .chat-model-control {
   flex: 0 1 280px;
   display: grid;
@@ -3386,30 +3376,50 @@
   font-size: var(--font-size-label);
 }
 
+.chat-thinking-control {
+  flex: 0 0 auto;
+}
+
+.chat-thinking-button {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-color: var(--border-strong);
+  border-radius: var(--radius-xs);
+  background-color: var(--surface-input);
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  white-space: nowrap;
+}
+
+.chat-thinking-button:hover,
+.chat-thinking-button:focus-visible,
+.chat-thinking-button.is-active {
+  border-color: var(--color-primary-border);
+  background-color: var(--surface-pane);
+  color: var(--color-primary-deep);
+}
+
+.chat-thinking-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.chat-thinking-menu {
+  top: calc(100% + 8px);
+  right: 0;
+  bottom: auto;
+  left: auto;
+  width: max-content;
+  min-width: 154px;
+}
+
 @media (max-width: 920px) {
-  .composer-settings-toggle {
-    display: inline-flex;
-    width: auto;
-    flex-basis: auto;
-    gap: 6px;
-    padding-inline: var(--space-2);
-  }
-
-  .composer-detail-controls:not(.is-expanded) {
-    display: none;
-  }
-
-  .composer-detail-controls.is-expanded {
-    flex-basis: 100%;
-    flex-wrap: wrap;
-  }
-
   .composer-controls {
     flex: 1 1 100%;
     flex-wrap: wrap;
     overflow: visible;
   }
-
 }
 
 .markdown-loading-content {

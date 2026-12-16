@@ -320,6 +320,10 @@
     width: 100%;
   }
 
+  .chat-header-controls .chat-model-control {
+    flex: 1 1 0;
+  }
+
   .chat-model-select {
     width: 100%;
     min-width: 0;

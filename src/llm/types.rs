@@ -7,6 +7,15 @@ use crate::domain::{
 const MAX_CONTEXT_MESSAGES: usize = 200;
 const MAX_CONTEXT_MESSAGE_BYTES: usize = 44 * 1024 * 1024;
 
+// File tools accept up to 2 MiB of file content. Leave room for JSON escaping
+// and operation metadata, while bounding the entire batch independently.
+pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_TOTAL_TOOL_ARGUMENT_BYTES: usize = 8 * 1024 * 1024;
+// Tool arguments are JSON strings inside the provider's JSON envelope. The
+// transport must accommodate escaping, multiple calls, and ordinary text.
+pub(crate) const MAX_LLM_RESPONSE_BYTES: usize =
+    2 * MAX_TOTAL_TOOL_ARGUMENT_BYTES + 4 * 1024 * 1024;
+
 // ─── Tool Calling Types ───
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

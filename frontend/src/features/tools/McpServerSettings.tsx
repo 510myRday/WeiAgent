@@ -156,7 +156,7 @@ export function McpServerSettings({
   return (
     <div className="tool-settings-page mcp-server-settings">
       <PaneHeader
-        className="config-page-header"
+        variant="page"
         leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
         eyebrow={t('tools.mcp.eyebrow')}
         title={server.name}

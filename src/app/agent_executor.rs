@@ -22,7 +22,10 @@ use crate::{
     error::{AppError, AppResult},
     llm::{
         client::{DynChatClient, RequestOptions},
-        types::{ChatCompletionOutput, StreamEvent, ToolCall, ToolCallFunction, ToolDefinition},
+        types::{
+            ChatCompletionOutput, MAX_TOOL_ARGUMENT_BYTES, MAX_TOTAL_TOOL_ARGUMENT_BYTES,
+            StreamEvent, ToolCall, ToolCallFunction, ToolDefinition,
+        },
     },
     tools::registry::{ToolExecutionContext, ToolExecutionEvent},
     tools::task_planning::TASK_PLANNING_TOOL_NAME,
@@ -35,9 +38,7 @@ const STREAM_SAVE_BYTES: usize = 32 * 1024;
 const MAX_TOOL_CALLS_PER_ITERATION: usize = 8;
 const MAX_TOTAL_TOOL_CALLS: usize = 256;
 const MAX_TOOL_CALL_ID_BYTES: usize = 256;
-const MAX_TOOL_ARGUMENT_BYTES: usize = 64 * 1024;
 const MAX_TOOL_NAME_BYTES: usize = 1024;
-const MAX_TOTAL_TOOL_ARGUMENT_BYTES: usize = MAX_TOOL_CALLS_PER_ITERATION * MAX_TOOL_ARGUMENT_BYTES;
 const MAX_RESPONSE_ITEMS: usize = 64;
 const MAX_STREAM_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -1246,7 +1247,7 @@ fn sanitize_tool_calls_for_history(tool_calls: &[ToolCall]) -> Vec<ToolCall> {
                 tracing::warn!(
                     call_id = %call.id,
                     tool = %call.function.name,
-                    arguments = %call.function.arguments,
+                    argument_bytes = call.function.arguments.len(),
                     "normalizing malformed tool-call arguments before persisting assistant history"
                 );
                 call.function.arguments = "{}".to_string();
@@ -1306,15 +1307,35 @@ fn validate_tool_call_sizes(calls: &[ToolCall]) -> AppResult<()> {
     }
     for call in calls {
         total = total.saturating_add(call.function.arguments.len());
-        if call.id.len() > MAX_TOOL_CALL_ID_BYTES
-            || call.function.name.len() > MAX_TOOL_NAME_BYTES
-            || call.function.arguments.len() > MAX_TOOL_ARGUMENT_BYTES
-            || total > MAX_TOTAL_TOOL_ARGUMENT_BYTES
+        if call.id.len() > MAX_TOOL_CALL_ID_BYTES || call.function.name.len() > MAX_TOOL_NAME_BYTES
         {
             return Err(AppError::Llm(
-                "tool call exceeded the response size budget".into(),
+                "tool call identifier or name exceeded its size limit".into(),
             ));
         }
+        validate_tool_argument_sizes(&call.function.name, call.function.arguments.len(), total)?;
+    }
+    Ok(())
+}
+
+fn validate_tool_argument_sizes(
+    tool: &str,
+    call_bytes: usize,
+    total_bytes: usize,
+) -> AppResult<()> {
+    if call_bytes > MAX_TOOL_ARGUMENT_BYTES {
+        return Err(AppError::Llm(format!(
+            "tool arguments exceeded the per-call limit for {tool:?}: {call_bytes} bytes > \
+             {MAX_TOOL_ARGUMENT_BYTES} bytes (4 MiB). Split large file changes into smaller \
+             calls or use targeted edits instead of rewriting whole files; the oversized call was not executed."
+        )));
+    }
+    if total_bytes > MAX_TOTAL_TOOL_ARGUMENT_BYTES {
+        return Err(AppError::Llm(format!(
+            "total tool arguments exceeded the iteration limit: {total_bytes} bytes > \
+             {MAX_TOTAL_TOOL_ARGUMENT_BYTES} bytes (8 MiB). Send fewer or smaller tool calls per response; \
+             no calls from this response were executed."
+        )));
     }
     Ok(())
 }
@@ -1525,13 +1546,11 @@ async fn stream_llm_iteration(
                     Ok(builder) => builder,
                     Err(error) => return Err(fail_stream(runtime, &acc, error).await),
                 };
-                if builder.arguments.len().saturating_add(arguments.len()) > MAX_TOOL_ARGUMENT_BYTES
-                    || argument_bytes.saturating_add(arguments.len())
-                        > MAX_TOTAL_TOOL_ARGUMENT_BYTES
-                {
-                    let error = AppError::Llm(format!(
-                        "tool arguments exceeded {MAX_TOOL_ARGUMENT_BYTES} bytes"
-                    ));
+                if let Err(error) = validate_tool_argument_sizes(
+                    &builder.name,
+                    builder.arguments.len().saturating_add(arguments.len()),
+                    argument_bytes.saturating_add(arguments.len()),
+                ) {
                     return Err(fail_stream(runtime, &acc, error).await);
                 }
                 argument_bytes += arguments.len();
@@ -1973,6 +1992,60 @@ mod tests {
         assert!(validate_tool_call_sizes(std::slice::from_ref(&call)).is_ok());
         call.function.arguments.push('x');
         assert!(validate_tool_call_sizes(&[call]).is_err());
+    }
+
+    #[test]
+    fn tool_argument_budget_has_independent_call_and_iteration_limits() {
+        assert!(
+            validate_tool_argument_sizes(
+                "multi_file_operation",
+                MAX_TOOL_ARGUMENT_BYTES,
+                MAX_TOTAL_TOOL_ARGUMENT_BYTES
+            )
+            .is_ok()
+        );
+        let per_call = validate_tool_argument_sizes(
+            "multi_file_operation",
+            MAX_TOOL_ARGUMENT_BYTES + 1,
+            MAX_TOOL_ARGUMENT_BYTES + 1,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(per_call.contains("per-call limit"));
+        assert!(per_call.contains("multi_file_operation"));
+        assert!(per_call.contains("Split large file changes"));
+        let total = validate_tool_argument_sizes(
+            "multi_file_operation",
+            1,
+            MAX_TOTAL_TOOL_ARGUMENT_BYTES + 1,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(total.contains("iteration limit"));
+        assert!(total.contains("no calls from this response were executed"));
+    }
+
+    #[test]
+    fn non_streaming_argument_budget_counts_all_calls_and_utf8_bytes() {
+        let call = |id: &str, arguments: String| ToolCall {
+            id: id.into(),
+            kind: "function".into(),
+            function: ToolCallFunction {
+                name: "multi_file_operation".into(),
+                arguments,
+            },
+        };
+        let mut calls = vec![
+            call("first", "x".repeat(MAX_TOOL_ARGUMENT_BYTES)),
+            call("second", "x".repeat(MAX_TOOL_ARGUMENT_BYTES)),
+        ];
+        assert!(validate_tool_call_sizes(&calls).is_ok());
+        calls.push(call("third", "x".into()));
+        let error = validate_tool_call_sizes(&calls).unwrap_err().to_string();
+        assert!(error.contains("iteration limit"));
+        let utf8 = "中".repeat(MAX_TOOL_ARGUMENT_BYTES / 3 + 1);
+        assert!(utf8.chars().count() < MAX_TOOL_ARGUMENT_BYTES);
+        assert!(validate_tool_call_sizes(&[call("utf8", utf8)]).is_err());
     }
 
     #[test]

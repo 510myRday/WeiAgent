@@ -481,7 +481,7 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
       main={(
         <div className="main-pane config-main scheduling-main">
           <PaneHeader
-            className="config-page-header"
+            variant="page"
             leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
             eyebrow={t('scheduling.title')}
             title={creating ? (mode === 'cron' ? t('scheduling.newCron') : t('scheduling.newHeartbeat')) : modeTitle}

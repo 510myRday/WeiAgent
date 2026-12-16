@@ -542,7 +542,7 @@ export function AgentsPanel({
       main={(
         <div className="main-pane config-main">
           <PaneHeader
-            className="config-page-header"
+            variant="page"
             showWorkspaceReturn={false}
             leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
             eyebrow={t('agentConfig.title')}
@@ -648,7 +648,7 @@ export function AgentsPanel({
                 </div>
 
                 <div className="form-card agent-model-card">
-                  <PaneHeader compact title={t('agentConfig.section.model')} description={t('agentConfig.modelHint')} />
+                  <PaneHeader variant="section" title={t('agentConfig.section.model')} description={t('agentConfig.modelHint')} />
                   {chatProviders.length === 0 ? (
                     <div className="agent-inline-notice">
                       <p>{t('agentConfig.noProviders')}</p>
@@ -708,7 +708,7 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-prompt"
               >
-                <PaneHeader compact title={t('agentConfig.section.prompt')} description={isLoadingWorkspace ? t('chat.loading') : t('agentConfig.promptHint')} />
+                <PaneHeader variant="section" title={t('agentConfig.section.prompt')} description={isLoadingWorkspace ? t('chat.loading') : t('agentConfig.promptHint')} />
                 <div className="form-grid two-column agent-prompt-grid">
                   <FormField label={t('agentConfig.personality')} htmlFor="agent-personality">
                     <textarea
@@ -739,7 +739,7 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-memory"
               >
-                <PaneHeader compact title={t('agentConfig.section.memory')} description={isLoadingWorkspace ? t('chat.loading') : t('agentConfig.memoryHint')} />
+                <PaneHeader variant="section" title={t('agentConfig.section.memory')} description={isLoadingWorkspace ? t('chat.loading') : t('agentConfig.memoryHint')} />
                 <FormField label={t('agentConfig.memory')} htmlFor="agent-memory">
                   <textarea
                     id="agent-memory"

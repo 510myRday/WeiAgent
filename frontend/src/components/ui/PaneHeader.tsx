@@ -2,12 +2,12 @@ import type { ReactNode } from 'react';
 import { WorkspaceReturn } from '../layout/WorkspaceNavigation';
 
 type PaneHeaderProps = {
-  title: ReactNode;
+  title?: ReactNode;
   description?: ReactNode;
   eyebrow?: ReactNode;
   leading?: ReactNode;
   actions?: ReactNode;
-  compact?: boolean;
+  variant?: 'pane' | 'page' | 'section';
   className?: string;
   showWorkspaceReturn?: boolean;
 };
@@ -18,20 +18,20 @@ export function PaneHeader({
   eyebrow,
   leading,
   actions,
-  compact = false,
+  variant = 'pane',
   className = '',
   showWorkspaceReturn = true,
 }: PaneHeaderProps) {
-  const contextualReturn = showWorkspaceReturn && className.split(/\s+/).includes('config-page-header')
+  const contextualReturn = showWorkspaceReturn && variant === 'page'
     ? <WorkspaceReturn />
     : null;
 
   return (
-    <header className={['pane-header', compact ? 'pane-header-compact' : '', className].filter(Boolean).join(' ')}>
+    <header className={['pane-header', variant === 'page' ? 'config-page-header' : '', variant === 'section' ? 'pane-header-compact' : '', className].filter(Boolean).join(' ')}>
       {leading}
       <div className="pane-title-block">
         {eyebrow ? <p className="pane-eyebrow">{eyebrow}</p> : null}
-        <h2>{title}</h2>
+        {title ? <h2>{title}</h2> : null}
         {description ? <p>{description}</p> : null}
       </div>
       {actions || contextualReturn ? (

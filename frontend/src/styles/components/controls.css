@@ -135,3 +135,102 @@
 .icon-button-size-lg {
   --icon-button-size: var(--control-height-touch);
 }
+
+.search-input {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  margin: 10px 12px 6px;
+  padding: 0 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--color-muted);
+}
+
+.search-input input {
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+
+.search-input-content {
+  margin: 0;
+}
+
+.search-input:focus-within {
+  border-color: var(--color-primary);
+  outline: 2px solid var(--color-primary-deep);
+  outline-offset: 3px;
+}
+
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 52px;
+  height: 28px;
+  cursor: pointer;
+}
+
+.toggle-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.toggle-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-round);
+  background: var(--border-strong);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+  pointer-events: none;
+}
+
+.toggle-slider::before {
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-round);
+  background: var(--color-on-primary);
+  box-shadow: var(--shadow-xs);
+  content: '';
+  transform: translateY(-50%);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.toggle-switch input:checked + .toggle-slider {
+  background: var(--color-primary);
+}
+
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translate(24px, -50%);
+}
+
+.toggle-switch input:focus-visible + .toggle-slider {
+  outline: 2px solid var(--color-primary-deep);
+  outline-offset: 3px;
+}
+
+.toggle-switch:not(.is-disabled):hover .toggle-slider {
+  background: var(--color-primary-border);
+}
+
+.toggle-switch:where(:not(.is-disabled)) input:checked:hover + .toggle-slider {
+  background: var(--color-primary-strong);
+}
+
+.toggle-switch.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}

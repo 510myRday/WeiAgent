@@ -874,7 +874,7 @@ export function SettingsPanel({
         main={(
           <div className={`main-pane config-main${activeSection === 'proxies' ? ' ip-proxy-main' : ''}`}>
           <PaneHeader
-            className="config-page-header"
+            variant="page"
             leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
             eyebrow={t('settings.areaTitle')}
             title={activeSection === 'runtime'

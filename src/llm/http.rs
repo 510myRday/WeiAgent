@@ -13,7 +13,7 @@ use crate::{
     llm::{
         client::{ChatStream, RequestOptions},
         keys::ApiKeyCycle,
-        types::StreamEvent,
+        types::{MAX_LLM_RESPONSE_BYTES, StreamEvent},
     },
     storage::{
         LlmLogger,
@@ -21,8 +21,7 @@ use crate::{
     },
 };
 
-const MAX_LLM_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SSE_LINE_BUFFER_BYTES: usize = 1024 * 1024;
+const MAX_SSE_LINE_BUFFER_BYTES: usize = MAX_LLM_RESPONSE_BYTES;
 pub(crate) const DEFAULT_MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_BASE_DELAY_MS: u64 = 1_000;
 const RETRY_MAX_DELAY_MS: u64 = 30_000;
@@ -486,12 +485,18 @@ pub(crate) fn stream_metrics(
 
 fn drain_sse_line(buffer: &mut Vec<u8>) -> Option<AppResult<String>> {
     let index = buffer.iter().position(|byte| *byte == b'\n')?;
+    if index > MAX_SSE_LINE_BUFFER_BYTES {
+        return Some(Err(sse_line_size_error()));
+    }
     let mut line = buffer.drain(..=index).collect::<Vec<_>>();
     line.pop();
     Some(decode_sse_line(&line))
 }
 
 fn decode_remaining_sse_line(buffer: &[u8]) -> AppResult<Option<String>> {
+    if buffer.len() > MAX_SSE_LINE_BUFFER_BYTES {
+        return Err(sse_line_size_error());
+    }
     if buffer.iter().all(|byte| byte.is_ascii_whitespace()) {
         return Ok(None);
     }
@@ -499,10 +504,19 @@ fn decode_remaining_sse_line(buffer: &[u8]) -> AppResult<Option<String>> {
 }
 
 fn decode_sse_line(line: &[u8]) -> AppResult<String> {
+    if line.len() > MAX_SSE_LINE_BUFFER_BYTES {
+        return Err(sse_line_size_error());
+    }
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     std::str::from_utf8(line)
         .map(str::to_string)
         .map_err(|error| AppError::Llm(format!("invalid SSE UTF-8: {error}")))
+}
+
+fn sse_line_size_error() -> AppError {
+    AppError::Llm(format!(
+        "SSE line exceeded {MAX_SSE_LINE_BUFFER_BYTES} bytes"
+    ))
 }
 
 #[derive(Default)]
@@ -739,9 +753,7 @@ pub fn stream_response(
                         }
                     }
                     if buffer.len() > MAX_SSE_LINE_BUFFER_BYTES {
-                        let error = AppError::Llm(format!(
-                            "SSE line exceeded {MAX_SSE_LINE_BUFFER_BYTES} bytes"
-                        ));
+                        let error = sse_line_size_error();
                         state.finish(Some(&error.to_string()));
                         yield Err(error);
                         return;
@@ -789,6 +801,31 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[test]
+    fn sse_accepts_a_large_complete_tool_argument_event() {
+        let arguments = serde_json::json!({"content": "x".repeat(2 * 1024 * 1024)}).to_string();
+        let line = format!(
+            "data: {}",
+            serde_json::json!({
+                "type": "response.function_call_arguments.done", "arguments": arguments,
+            })
+        );
+        assert!(line.len() > 1024 * 1024);
+        let mut buffer = line.as_bytes().to_vec();
+        buffer.push(b'\n');
+        assert_eq!(drain_sse_line(&mut buffer).unwrap().unwrap(), line);
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn sse_rejects_oversized_lines_even_when_newline_arrives_in_the_same_chunk() {
+        let mut buffer = vec![b'x'; MAX_SSE_LINE_BUFFER_BYTES + 1];
+        buffer.push(b'\n');
+        let error = drain_sse_line(&mut buffer).unwrap().unwrap_err();
+        assert!(error.to_string().contains("SSE line exceeded"));
+        assert!(decode_remaining_sse_line(&buffer[..buffer.len() - 1]).is_err());
+    }
 
     #[tokio::test]
     async fn llm_clients_identify_the_app() {
