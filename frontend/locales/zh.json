@@ -113,6 +113,7 @@
     "completeTask": "完成待办事项：{title}",
     "reopenTask": "重新打开待办事项：{title}",
     "reminderSet": "已设提醒",
+    "dueAt": "截止时间：{time}",
     "unavailableAgent": "智能体已不可用",
     "unavailableGroup": "群聊已不可用",
     "noSearchResults": "没有匹配的待办事项",
@@ -490,8 +491,6 @@
       "basicSettings": "使用设置",
       "enabledDesc": "允许智能体在任务需要时调用终端",
       "timeoutDesc": "超过这段时间仍未完成的命令会转入后台继续运行",
-      "maxLlmIterations": "单次任务调用上限",
-      "maxLlmIterationsDesc": "限制智能体在一次任务中连续使用工具的次数，避免任务长时间反复执行。",
       "remove": "删除",
       "allowedRootsLabel": "可操作的文件夹",
       "allowedRootsDesc": "未指定工作目录时始终使用 WeiAgent 数据目录下独立的 workspace 文件夹；在“需要时询问”模式下，智能体也可以直接操作这里添加的文件夹。",
@@ -1095,11 +1094,11 @@
   "skills": {
     "title": "技能",
     "agentTitle": "技能配置",
-    "agentDescription": "选择这个智能体可以使用的技能，并设置单独的覆盖配置。",
+    "agentDescription": "选择这个智能体可以使用的技能。",
     "description": "管理可复用的工作流程和知识包。",
     "enabled": "已启用",
     "disabled": "已停用",
-    "inheritDescription": "跟随全局 Skill 配置",
+    "followsTerminal": "跟随该智能体的终端工具状态",
     "attachedFrom": "由 {name} 附带",
     "noDescription": "暂无描述",
     "ungrouped": "未分组",
@@ -1149,7 +1148,7 @@
     "orphanStatusLabel": "当前状态",
     "orphanStatus": "待清理",
     "orphanReasonLabel": "原因",
-    "orphanAction": "清理只会删除保存的开关、分组和 Agent 覆盖配置，不会删除磁盘上的 Skill 文件夹或文件。",
+    "orphanAction": "清理只会删除已保存的无效技能配置，不会删除磁盘上的 Skill 文件夹或文件。",
     "loadFailed": "加载 Skill 失败",
     "add": "添加 Skill",
     "importTitle": "添加 Skill",
@@ -1216,7 +1215,7 @@
     "cleanOrphans": "清理配置",
     "cleanOrphansTitle": "清理不可用配置？",
     "cleanOrphansConfirm": "将清理 {skills} 个 Skill 配置。",
-    "cleanOrphansDescription": "此操作只删除保存的 Skill 开关配置，不会删除任何 Skill 文件夹或文件。"
+    "cleanOrphansDescription": "此操作只删除已保存的无效技能配置，不会删除任何 Skill 文件夹或文件。"
   },
   "settings": {
     "title": "后端设置",
@@ -1997,7 +1996,6 @@
     "chooseChatTarget": "选择或创建一个对话对象，开始处理任务。",
     "configureProviderFirst": "尚未配置模型服务。添加提供商后返回这里继续。",
     "chooseModelFirst": "请选择可用模型，再开始对话。",
-    "filterStatus": "按启用状态筛选",
     "moveUp": "上移{name}",
     "moveDown": "下移{name}",
     "proxyDisabled": "已停用，请在代理管理中启用。",
@@ -2027,11 +2025,6 @@
       "4": "周四",
       "5": "周五",
       "6": "周六"
-    },
-    "skillStatuses": {
-      "all": "全部状态",
-      "enabled": "已启用",
-      "disabled": "已停用"
     },
     "discardDraftHint": "未保存的输入将被丢弃，是否继续关闭？",
     "progressIntervalRange": "请输入 1–999 的整数。",

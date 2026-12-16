@@ -218,9 +218,6 @@ impl SkillManager {
         store
             .update_skill_source(BUILTIN_WEIAGENT_CLI_SKILL_NAME, None)
             .await?;
-        store
-            .update_skill_global_override(BUILTIN_WEIAGENT_CLI_SKILL_NAME, None)
-            .await?;
         let manager = Self {
             store: store.clone(),
             root,
@@ -1218,7 +1215,6 @@ impl SkillManager {
     }
 
     pub async fn settings(&self, agent_id: Option<Uuid>) -> AppResult<SkillSettings> {
-        let mut global = self.store.read_skill_global_overrides().await?;
         let icons = self.store.read_skill_icons().await?;
         let sources = self.store.read_skill_sources().await?;
         let proxies = self.store.read_skill_proxies().await?;
@@ -1265,21 +1261,19 @@ impl SkillManager {
             .iter()
             .map(|item| (item.id.as_str(), item))
             .collect::<HashMap<_, _>>();
-        let groups_by_name = group_records
-            .iter()
-            .map(|item| (item.name.to_ascii_lowercase(), item))
-            .collect::<HashMap<_, _>>();
-        if let Some(id) = agent_id {
-            self.store
-                .sync_skill_agent_catalog(id, &known_skill_names)
-                .await?;
-        }
+        let terminal_enabled = match agent_id {
+            Some(id) => self.store.read_agent_tools_config(id).await?.terminal.enabled,
+            None => true,
+        };
         let mut agent = match agent_id {
             Some(id) => self.store.read_skill_agent_overrides(id).await?,
             None => SkillOverrides::default(),
         };
-        global.groups = normalize_group_overrides(global.groups, &groups_by_name);
-        agent.groups = normalize_group_overrides(agent.groups, &groups_by_name);
+        // The built-in Skill follows the Agent's terminal tool and is never
+        // stored as an Agent-selectable override. Disabled Skills are the default.
+        agent.skills.retain(|item| {
+            item.name != BUILTIN_WEIAGENT_CLI_SKILL_NAME && item.enabled == Some(true)
+        });
         let mut defaults = Vec::new();
         let mut effective = Vec::new();
         let groups = group_records
@@ -1295,9 +1289,6 @@ impl SkillManager {
                             .iter()
                             .filter(|item| item.group_id.as_deref() == Some(group.id.as_str()))
                             .count(),
-                        enabled: true,
-                        global_override: None,
-                        agent_override: None,
                         is_builtin: group.id == BUILTIN_SKILL_GROUP_ID,
                     },
                 )
@@ -1307,21 +1298,16 @@ impl SkillManager {
             if duplicate_names.contains(&manifest.name) {
                 continue;
             }
-            let global_item = find_skill(&global, &manifest.name);
             let assignment = assignments_by_skill.get(manifest.name.as_str()).copied();
             let assigned_group = assignment
                 .and_then(|item| item.group_id.as_deref())
                 .and_then(|id| groups_by_id.get(id).copied());
-            let agent_item = agent_id.and_then(|_| find_skill(&agent, &manifest.name));
-            let global_group_item = assigned_group.and_then(|group| find_group(&global, group));
-            let agent_group_item =
-                agent_id.and_then(|_| assigned_group.and_then(|group| find_group(&agent, group)));
             let is_builtin = manifest.name == BUILTIN_WEIAGENT_CLI_SKILL_NAME;
-            let enabled = agent_item
-                .or(agent_group_item)
-                .or(if is_builtin { None } else { global_item })
-                .or(if is_builtin { None } else { global_group_item })
-                .unwrap_or(true);
+            let enabled = if is_builtin {
+                agent_id.is_none() || terminal_enabled
+            } else {
+                agent_id.is_some() && find_skill(&agent, &manifest.name).unwrap_or(false)
+            };
             let mut item = manifest.clone();
             item.group = assigned_group.map(|group| group.name.clone());
             item.group_id = assigned_group.map(|group| group.id.clone());
@@ -1341,10 +1327,6 @@ impl SkillManager {
             item.icon_proxy_url = proxies.get(icon_owner).and_then(|item| item.0.clone());
             item.update_proxy_url = proxies.get(&manifest.name).and_then(|item| item.1.clone());
             item.enabled = enabled;
-            item.global_override = if is_builtin { None } else { global_item };
-            item.group_override = if is_builtin { None } else { global_group_item };
-            item.agent_override = agent_item;
-            item.agent_group_override = agent_group_item;
             defaults.push(item.clone());
             if enabled {
                 effective.push(item.clone());
@@ -1354,21 +1336,18 @@ impl SkillManager {
             .iter()
             .map(|s| s.name.as_str())
             .collect::<HashSet<_>>();
-        let orphan_skills = global
+        let orphan_skills = agent
             .skills
             .iter()
-            .chain(agent.skills.iter())
             .map(|item| item.name.clone())
             .filter(|name| !known_names.contains(name.as_str()))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+            .collect::<Vec<_>>();
         let orphan_groups = Vec::new();
         let mut diagnostics = catalog_diagnostics;
         for item in &defaults {
             diagnostics.extend(item.diagnostics.clone());
         }
-        let overrides = if agent_id.is_some() { agent } else { global };
+        let overrides = agent;
         let mut group_values = groups.into_values().collect::<Vec<_>>();
         group_values.sort_by_key(|group| group.sort_order);
         let group_order = group_values
@@ -2531,40 +2510,10 @@ fn find_skill(overrides: &SkillOverrides, name: &str) -> Option<bool> {
         .and_then(|item| item.enabled)
 }
 
-fn find_group(
-    overrides: &SkillOverrides,
-    group: &crate::storage::SkillGroupRecord,
-) -> Option<bool> {
-    overrides
-        .groups
-        .iter()
-        .find(|item| {
-            item.group_id.as_deref() == Some(group.id.as_str())
-                || item.group.eq_ignore_ascii_case(&group.name)
-        })
-        .and_then(|item| item.enabled)
-}
-
-fn normalize_group_overrides(
-    groups: Vec<crate::domain::SkillGroupOverride>,
-    by_name: &HashMap<String, &crate::storage::SkillGroupRecord>,
-) -> Vec<crate::domain::SkillGroupOverride> {
-    groups
-        .into_iter()
-        .map(|mut item| {
-            if let Some(group) = by_name.get(&item.group.to_ascii_lowercase()) {
-                item.group_id = Some(group.id.clone());
-                item.group = group.name.clone();
-            }
-            item
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{SkillGroupOverride, SkillOverride};
+    use crate::domain::SkillOverride;
 
     #[test]
     fn normalizes_supported_remote_skill_urls() {
@@ -3065,9 +3014,18 @@ mod tests {
             "development",
         )
         .await;
+        let agent_id = store.list_agents().await.unwrap()[0].id;
         let manager = SkillManager::new(store.clone()).await.unwrap();
         store
-            .update_skill_global_override("removable-skill", Some(false))
+            .update_skill_agent_overrides(
+                agent_id,
+                SkillOverrides {
+                    skills: vec![SkillOverride {
+                        name: "removable-skill".to_string(),
+                        enabled: Some(true),
+                    }],
+                },
+            )
             .await
             .unwrap();
         store
@@ -3084,7 +3042,7 @@ mod tests {
         assert!(!data.path().join("skills").join("removable").exists());
         assert!(
             !store
-                .read_skill_global_overrides()
+                .read_skill_agent_overrides(agent_id)
                 .await
                 .unwrap()
                 .skills
@@ -3299,7 +3257,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn override_precedence_and_orphans_are_reported() {
+    async fn agent_skill_enablement_is_explicit_and_orphans_are_reported() {
         let data = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::new(data.path()).await.unwrap());
         write_skill(
@@ -3318,50 +3276,30 @@ mod tests {
         .await;
         let agent_id = store.list_agents().await.unwrap()[0].id;
         let manager = SkillManager::new(store.clone()).await.unwrap();
-        manager.create_group("development").await.unwrap();
-        let development_group = store
-            .list_skill_groups()
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|group| group.name == "development")
-            .unwrap();
-        manager
-            .assign_skill_group("first-skill", Some(&development_group.id))
-            .await
-            .unwrap();
-        manager
-            .assign_skill_group("second-skill", Some(&development_group.id))
-            .await
-            .unwrap();
-        manager.settings(Some(agent_id)).await.unwrap();
 
-        store
-            .update_skill_global_group_override("development", Some(false))
-            .await
-            .unwrap();
-        store
-            .update_skill_global_override("first-skill", Some(true))
-            .await
-            .unwrap();
+        let initial = manager.settings(Some(agent_id)).await.unwrap();
+        assert!(
+            initial
+                .defaults
+                .iter()
+                .filter(|item| item.name != BUILTIN_WEIAGENT_CLI_SKILL_NAME)
+                .all(|item| !item.enabled)
+        );
+        assert_eq!(initial.effective.len(), 1);
+        assert_eq!(initial.effective[0].name, BUILTIN_WEIAGENT_CLI_SKILL_NAME);
+
         store
             .update_skill_agent_overrides(
                 agent_id,
                 SkillOverrides {
                     skills: vec![SkillOverride {
                         name: "first-skill".to_string(),
-                        enabled: Some(false),
-                    }],
-                    groups: vec![SkillGroupOverride {
-                        group: "development".to_string(),
-                        group_id: None,
                         enabled: Some(true),
                     }],
                 },
             )
             .await
             .unwrap();
-
         let settings = manager.settings(Some(agent_id)).await.unwrap();
         let first = settings
             .defaults
@@ -3373,19 +3311,68 @@ mod tests {
             .iter()
             .find(|item| item.name == "second-skill")
             .unwrap();
-        assert!(!first.enabled);
-        assert!(second.enabled);
+        assert!(first.enabled);
+        assert!(!second.enabled);
+        assert!(
+            settings
+                .effective
+                .iter()
+                .any(|item| item.name == "first-skill")
+        );
+        assert!(
+            !settings
+                .effective
+                .iter()
+                .any(|item| item.name == "second-skill")
+        );
+        assert_eq!(
+            settings.overrides.skills,
+            vec![SkillOverride {
+                name: "first-skill".to_string(),
+                enabled: Some(true),
+            }]
+        );
 
         store
-            .update_skill_global_override("deleted-skill", Some(false))
+            .update_skill_agent_overrides(
+                agent_id,
+                SkillOverrides {
+                    skills: vec![
+                        SkillOverride {
+                            name: "second-skill".to_string(),
+                            enabled: Some(true),
+                        },
+                        SkillOverride {
+                            name: "deleted-skill".to_string(),
+                            enabled: Some(true),
+                        },
+                    ],
+                },
+            )
             .await
             .unwrap();
-        let settings = manager.settings(None).await.unwrap();
+        let settings = manager.settings(Some(agent_id)).await.unwrap();
+        assert!(
+            !settings
+                .defaults
+                .iter()
+                .find(|item| item.name == "first-skill")
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            settings
+                .defaults
+                .iter()
+                .find(|item| item.name == "second-skill")
+                .unwrap()
+                .enabled
+        );
         assert_eq!(settings.orphan_skills, vec!["deleted-skill"]);
     }
 
     #[tokio::test]
-    async fn agent_skill_defaults_are_builtin_inherited_and_user_disabled() {
+    async fn agent_skill_defaults_are_builtin_enabled_and_user_skills_disabled() {
         let data = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::new(data.path()).await.unwrap());
         write_skill(
@@ -3405,15 +3392,14 @@ mod tests {
             .find(|item| item.name == BUILTIN_WEIAGENT_CLI_SKILL_NAME)
             .unwrap();
         assert!(builtin.is_builtin);
-        assert!(builtin.agent_override.is_none());
         assert!(builtin.enabled);
         let first = initial
             .defaults
             .iter()
             .find(|item| item.name == "first-skill")
             .unwrap();
-        assert_eq!(first.agent_override, Some(false));
         assert!(!first.enabled);
+        assert!(initial.overrides.skills.is_empty());
 
         write_skill(
             &data.path().join("skills"),
@@ -3430,51 +3416,32 @@ mod tests {
             .iter()
             .find(|item| item.name == "second-skill")
             .unwrap();
-        assert_eq!(second.agent_override, Some(false));
         assert!(!second.enabled);
-
-        store
-            .update_skill_agent_overrides(
-                agent_id,
-                SkillOverrides {
-                    skills: Vec::new(),
-                    groups: Vec::new(),
-                },
-            )
-            .await
-            .unwrap();
-        let inherited = manager.settings(Some(agent_id)).await.unwrap();
-        assert!(
-            inherited
-                .defaults
-                .iter()
-                .find(|item| item.name == "second-skill")
-                .unwrap()
-                .agent_override
-                .is_none()
-        );
+        assert!(updated.overrides.skills.is_empty());
     }
 
     #[tokio::test]
-    async fn builtin_skill_agent_override_can_disable_but_global_override_is_protected() {
+    async fn builtin_skill_follows_terminal_and_cannot_be_overridden() {
         let data = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::new(data.path()).await.unwrap());
         let agent_id = store.list_agents().await.unwrap()[0].id;
         let manager = SkillManager::new(store.clone()).await.unwrap();
 
+        let mut config = store.read_agent_tools_config(agent_id).await.unwrap();
+        config.terminal.enabled = false;
         store
-            .update_skill_global_override(BUILTIN_WEIAGENT_CLI_SKILL_NAME, Some(false))
+            .update_agent_tools_config(agent_id, config.clone())
             .await
             .unwrap();
+
         store
             .update_skill_agent_overrides(
                 agent_id,
                 SkillOverrides {
                     skills: vec![SkillOverride {
                         name: BUILTIN_WEIAGENT_CLI_SKILL_NAME.to_string(),
-                        enabled: Some(false),
+                        enabled: Some(true),
                     }],
-                    groups: Vec::new(),
                 },
             )
             .await
@@ -3487,20 +3454,33 @@ mod tests {
             .find(|item| item.name == BUILTIN_WEIAGENT_CLI_SKILL_NAME)
             .unwrap();
         assert!(builtin.is_builtin);
-        assert_eq!(builtin.agent_override, Some(false));
-        assert!(builtin.global_override.is_none());
         assert!(!builtin.enabled);
-        assert!(settings.overrides.skills.iter().any(|item| item.name
-            == BUILTIN_WEIAGENT_CLI_SKILL_NAME
-            && item.enabled == Some(false)));
         assert!(
-            !store
-                .read_skill_global_overrides()
-                .await
-                .unwrap()
-                .skills
+            !settings
+                .effective
                 .iter()
                 .any(|item| item.name == BUILTIN_WEIAGENT_CLI_SKILL_NAME)
         );
+        assert!(settings.overrides.skills.is_empty());
+
+        config.terminal.enabled = true;
+        store
+            .update_agent_tools_config(agent_id, config)
+            .await
+            .unwrap();
+        let settings = manager.settings(Some(agent_id)).await.unwrap();
+        let builtin = settings
+            .defaults
+            .iter()
+            .find(|item| item.name == BUILTIN_WEIAGENT_CLI_SKILL_NAME)
+            .unwrap();
+        assert!(builtin.enabled);
+        assert!(
+            settings
+                .effective
+                .iter()
+                .any(|item| item.name == BUILTIN_WEIAGENT_CLI_SKILL_NAME)
+        );
+        assert!(settings.overrides.skills.is_empty());
     }
 }

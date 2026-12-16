@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, ListFilter, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
 
-import type { SkillContent, SkillGroupState, SkillImportTask, SkillManifest, SkillOverrides, SkillSettings } from '../../toolTypes';
-import { assignSkillGroup, cleanupSkillOrphans, createSkillGroup, deleteSkill, deleteSkillGroup, importSkill, listIpProxies, listSkillImportTasks, listSkills, pickDirectory, readAgentSkillsConfig, readSkillChanges, readSkillContent, renameSkillGroup, reorderSkillGroupItems, reorderSkillGroups, retrySkillImportTask, updateAgentSkillsConfig, updateSkill, updateSkillEnabled, updateSkillSettings } from '../../api';
+import type { SkillContent, SkillGroupState, SkillImportTask, SkillManifest, SkillSettings } from '../../toolTypes';
+import { assignSkillGroup, cleanupSkillOrphans, createSkillGroup, deleteSkill, deleteSkillGroup, importSkill, listIpProxies, listSkillImportTasks, listSkills, pickDirectory, readAgentSkillsConfig, readSkillChanges, readSkillContent, renameSkillGroup, reorderSkillGroupItems, reorderSkillGroups, retrySkillImportTask, updateAgentSkillsConfig, updateSkill, updateSkillSettings } from '../../api';
 import type { IpProxy } from '../../types';
 import { Menu } from '../../components/ui/Menu';
 import { pollWhileVisible } from '../../hooks/usePolling';
@@ -17,7 +17,7 @@ import { formatBytes } from '../../utils/format';
 import { SkillIcon } from './SkillIcon';
 import { groupSkills, isBuiltinSkillGroup as isBuiltinGroup } from './skills/groupSkills';
 import { displayPath, displaySkillFilePath } from './skills/displayPath';
-import { AgentSkillsOverview, SkillConflictDetail, SkillEditor, SkillOrphanDetail, SkillSourceBadge, SkillToggle } from './skills/SkillViews';
+import { AgentSkillsOverview, SkillConflictDetail, SkillEditor, SkillOrphanDetail, SkillSourceBadge } from './skills/SkillViews';
 
 type SkillsPanelProps = {
   onOpenMain: () => void;
@@ -42,8 +42,6 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
   const [activeAgentId, setActiveAgentId] = useState(embeddedAgentId ?? '');
   const [active, setActive] = useSessionState<ActiveSkill | null>(`skill-selection:${embeddedAgentId ?? 'global'}`, null);
   const [filter, setFilter] = useSessionState('skill-filter', '');
-  const [statusFilter, setStatusFilter] = useSessionState<'all' | 'enabled' | 'disabled'>('skill-status-filter', 'all');
-  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [contentError, setContentError] = useState('');
   const [loadRetry, setLoadRetry] = useState(0);
@@ -105,9 +103,9 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
   );
   const groupedSkills = useMemo(() => {
     const query = filter.trim().toLocaleLowerCase();
-    const skills = (visibleSettings?.defaults ?? []).filter((skill) => (!query || `${skill.name} ${skill.description} ${skill.source_skill ?? ''}`.toLocaleLowerCase().includes(query)) && (statusFilter === 'all' || skill.enabled === (statusFilter === 'enabled')));
+    const skills = (visibleSettings?.defaults ?? []).filter((skill) => !query || `${skill.name} ${skill.description} ${skill.source_skill ?? ''}`.toLocaleLowerCase().includes(query));
     return groupSkills(skills, visibleSettings?.groups ?? []);
-  }, [visibleSettings, filter, statusFilter]);
+  }, [visibleSettings, filter]);
 
   function collapseKey(group: SkillGroupState | null) { return group?.id ?? 'ungrouped'; }
 
@@ -494,19 +492,12 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
     }
   }
 
-  async function toggleGlobal(name: string, enabled: boolean) {
+  async function toggleAgentSkill(skill: SkillManifest, value: boolean) {
+    if (!activeAgentId || !agentSettings || skill.is_builtin) return;
+    const skills = agentSettings.overrides.skills.filter((item) => item.name !== skill.name && item.enabled === true);
+    if (value) skills.push({ name: skill.name, enabled: true });
     setBusy(true);
-    try { setSettings(await updateSkillEnabled(name, enabled)); } catch (error) { toast.error(error instanceof Error ? error.message : t('skills.saveFailed')); }
-    finally { setBusy(false); }
-  }
-
-  async function toggleAgentSkill(skill: SkillManifest, value: boolean | null) {
-    if (!activeAgentId || !agentSettings) return;
-    const skills = agentSettings.overrides.skills.filter((item) => item.name !== skill.name);
-    skills.push({ name: skill.name, enabled: value });
-    const next: SkillOverrides = { skills, groups: [] };
-    setBusy(true);
-    try { setAgentSettings(await updateAgentSkillsConfig(activeAgentId, next)); } catch (error) { toast.error(error instanceof Error ? error.message : t('skills.saveFailed')); }
+    try { setAgentSettings(await updateAgentSkillsConfig(activeAgentId, { skills })); } catch (error) { toast.error(error instanceof Error ? error.message : t('skills.saveFailed')); }
     finally { setBusy(false); }
   }
 
@@ -673,37 +664,6 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
           />
           <div className="skills-list-tools">
             <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchSkills')} />
-            {!embedded ? (
-              <div className="skills-status-filter-wrap">
-                <IconButton
-                  variant="ghost"
-                  type="button"
-                  label={`${t('ux.filterStatus')}: ${t(`ux.skillStatuses.${statusFilter}`)}`}
-                  active={statusFilter !== 'all'}
-                  onClick={() => setStatusMenuOpen((value) => !value)}
-                >
-                  <ListFilter size={17} />
-                </IconButton>
-                {statusMenuOpen ? (
-                  <Menu className="skills-group-menu skills-status-menu" onClose={() => setStatusMenuOpen(false)}>
-                    {(['all', 'enabled', 'disabled'] as const).map((status) => (
-                      <button
-                        key={status}
-                        type="button"
-                        className={statusFilter === status ? 'is-selected' : undefined}
-                        onClick={() => {
-                          setStatusFilter(status);
-                          setStatusMenuOpen(false);
-                        }}
-                      >
-                        <span>{t(`ux.skillStatuses.${status}`)}</span>
-                        {statusFilter === status ? <Check size={14} /> : null}
-                      </button>
-                    ))}
-                  </Menu>
-                ) : null}
-              </div>
-            ) : null}
           </div>
           {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setLoadRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {selectedSkills.length > 0 && !embedded ? (
@@ -726,8 +686,8 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
             </div>
           ) : null}
           <div className="list-stack">
-            {(filter.trim() || statusFilter !== 'all') && groupedSkills.every(({ items }) => !items.length) ? <div className="list-empty-action"><p>{t('ux.noMatches')}</p><Button onClick={() => { setFilter(''); setStatusFilter('all'); }}>{t('ux.clearFilters')}</Button></div> : null}
-            {groupedSkills.filter(({ items }) => !filter.trim() && statusFilter === 'all' || items.length > 0).map(({ group, items }) => {
+            {filter.trim() && groupedSkills.every(({ items }) => !items.length) ? <div className="list-empty-action"><p>{t('ux.noMatches')}</p><Button onClick={() => setFilter('')}>{t('ux.clearFilters')}</Button></div> : null}
+            {groupedSkills.filter(({ items }) => !filter.trim() || items.length > 0).map(({ group, items }) => {
               const key = collapseKey(group);
               const collapsed = filter.trim() ? false : collapsedGroups[key] ?? false;
               const builtinGroup = isBuiltinGroup(group);
@@ -756,9 +716,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
 
                           <IconButton size="sm" className="skills-move-action" variant="ghost" type="button" label={t('skills.moveSkill')} onClick={() => openMoveSkillDialog(skill)} disabled={busy || skill.is_builtin}>
                             <FolderInput size={16} />
-                          </IconButton>
-                          <span className={`skills-state-dot ${skill.enabled ? 'is-enabled' : 'is-disabled'}`} title={skill.enabled ? t('skills.enabled') : t('skills.disabled')} aria-label={skill.enabled ? t('skills.enabled') : t('skills.disabled')} />
-                        </span>
+                          </IconButton>                        </span>
                       ) : null}
                     </div>
                   </div>
@@ -831,12 +789,11 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
             </div>
           ) : (
             <>
-              <PaneHeader variant="page" leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>} eyebrow={t('skills.title')} title={activeOrphan ? activeOrphan.name : (activeConflict?.name ?? activeSkill?.name ?? t('skills.title'))} description={activeOrphan ? t('skills.orphanHeaderDescription') : (activeConflict ? t('skills.nameConflictDescription', { name: activeConflict.name, count: activeConflict.count }) : (activeSkill?.description ?? t('skills.description')))} actions={(
+              <PaneHeader variant="page" descriptionLines={3} leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>} eyebrow={t('skills.title')} title={activeOrphan ? activeOrphan.name : (activeConflict?.name ?? activeSkill?.name ?? t('skills.title'))} description={activeOrphan ? t('skills.orphanHeaderDescription') : (activeConflict ? t('skills.nameConflictDescription', { name: activeConflict.name, count: activeConflict.count }) : (activeSkill?.description ?? t('skills.description')))} actions={(
                 <>
                   {activeSkill && !activeSkill.is_builtin ? <><IconButton variant="ghost" label={t('ux.moveUp', { name: activeSkill.name })} disabled={busy} onClick={() => void moveSkill(activeSkill, -1)}><ArrowUp size={16} /></IconButton><IconButton variant="ghost" label={t('ux.moveDown', { name: activeSkill.name })} disabled={busy} onClick={() => void moveSkill(activeSkill, 1)}><ArrowDown size={16} /></IconButton></> : null}
                   {activeSkill && !activeSkill.is_builtin ? <IconButton variant="default" type="button" label={activeSkill.source_skill ? t('skills.attachedIconInherited') : t('skills.iconSettings')} onClick={openIconDialog} disabled={busy || iconSaving || Boolean(activeSkill.source_skill)}><Settings size={17} /></IconButton> : null}
                   {activeSkill && !activeSkill.is_builtin ? <IconButton variant="danger" type="button" label={t('skills.delete')} onClick={() => void removeActiveSkill()} disabled={busy}><Trash2 size={17} /></IconButton> : null}
-                  {activeSkill ? <SkillToggle skill={activeSkill} agentMode={false} busy={busy} onGlobalToggle={toggleGlobal} onAgentToggle={toggleAgentSkill} /> : null}
                 </>
               )} />
               {activeOrphan?.exists ? <SkillOrphanDetail orphan={activeOrphan} onClean={() => void cleanOrphans()} busy={busy} /> : null}

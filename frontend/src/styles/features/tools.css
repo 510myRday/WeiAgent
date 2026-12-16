@@ -325,20 +325,6 @@
   margin-right: 0;
 }
 
-.skills-list-tools .skills-status-filter-wrap {
-  flex: none;
-  margin: 10px 0 6px;
-}
-
-.skills-status-filter-wrap { position: relative; }
-.skills-status-menu { width: 156px; }
-.skills-status-menu button { justify-content: space-between; }
-.skills-status-menu button.is-selected {
-  background: var(--color-primary-soft);
-  color: var(--color-primary-strong);
-}
-.skills-status-menu button.is-selected svg { color: var(--color-primary); }
-
 .skills-add-actions { gap: 2px; }
 .skills-add-group-button,
 .skills-select-button {
@@ -377,9 +363,6 @@
 .skills-list-item-actions { position: absolute; z-index: 2; top: 8px; right: 7px; bottom: 16px; display: inline-flex; flex-direction: column; align-items: center; justify-content: space-between; }
 .skills-move-action:hover,
 .skills-move-action:focus-visible { background: var(--surface-subtle); }
-.skills-state-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-muted); }
-.skills-state-dot.is-enabled { background: var(--color-success); }
-.skills-state-dot.is-disabled { background: var(--color-danger); }
 .skills-select-button {
   position: absolute;
   z-index: 1;

@@ -94,6 +94,14 @@ test('task views put All first, default to All, and show a count on every view',
   expect(within(header).getByText(/Jot down what needs doing/)).toBeVisible();
 });
 
+test('rows label due timestamps as due time', async () => {
+  const due = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  vi.mocked(api.listTasks).mockResolvedValue([{ ...task, due_at: due }]);
+  mount();
+  const row = await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
+  expect(within(row).getByText(`Due: ${formatTaskTime(due, 'en')}`)).toBeVisible();
+});
+
 test('selecting a task view requests the matching server filter', async () => {
   mount();
   await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });

@@ -28,7 +28,7 @@ import type { SkillConflict, SkillContent, SkillGroupState, SkillManifest, Skill
 import { readSkillContent } from '../../../api';
 import { formatBytes, formatDateTime } from '../../../utils/format';
 import { useI18n } from '../../../i18n';
-import { Button, InheritToggle } from '../../../components/ui';
+import { Button } from '../../../components/ui';
 import { groupSkills } from './groupSkills';
 import { SkillIcon } from '../SkillIcon';
 import { displayPath, displaySkillFilePath } from './displayPath';
@@ -81,7 +81,7 @@ export function SkillOrphanDetail({ orphan, onClean, busy }: { orphan: { name: s
   );
 }
 
-export function AgentSkillsOverview({ settings, busy, onToggle }: { settings: SkillSettings | null; busy: boolean; onToggle: (skill: SkillManifest, value: boolean | null) => Promise<void> }) {
+export function AgentSkillsOverview({ settings, busy, onToggle }: { settings: SkillSettings | null; busy: boolean; onToggle: (skill: SkillManifest, value: boolean) => Promise<void> }) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem('weiagent-skills-collapsed-groups') ?? '{}') as Record<string, boolean>; } catch { return {}; }
@@ -113,7 +113,11 @@ export function AgentSkillsOverview({ settings, busy, onToggle }: { settings: Sk
               </button>
             </div>
             {!isCollapsed ? items.map((skill) => {
-              const inherited = skill.agent_override == null;
+              const isBuiltin = Boolean(skill.is_builtin);
+              const toggleTitle = isBuiltin
+                ? t('skills.followsTerminal')
+                : (skill.enabled ? t('skills.enabled') : t('skills.disabled'));
+              const toggleLabel = `${skill.name} ${toggleTitle}`;
               return (
                 <div className="agent-tool-row skills-agent-row" key={skill.name}>
                   <div className="agent-tool-row__body">
@@ -122,12 +126,19 @@ export function AgentSkillsOverview({ settings, busy, onToggle }: { settings: Sk
                       <span className="mini-status-badge skill-badge"><SkillIcon skillName={skill.name} iconUrl={skill.icon_url} iconProxyUrl={skill.icon_proxy_url} size={12} />{t('skills.title')}</span>
                     </div>
                     <SkillDescription description={skill.description || t('skills.noDescription')} sourceSkill={skill.source_skill} />
-                    <span className="agent-tool-row__source">{inherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
                   </div>
                   <div className="agent-tool-row__actions skills-agent-row__actions">
-                    <InheritToggle inherited={inherited} disabled={busy} title={t('skills.inheritDescription')} ariaLabel={`${skill.name} ${t('tools.inheritsDefault')}`} onChange={(value) => void onToggle(skill, value ? null : skill.enabled)} label={t('tools.inheritsDefault')} />
-                    <label className={`toggle-switch${inherited ? ' is-disabled' : ''}`} title={skill.enabled ? t('skills.enabled') : t('skills.disabled')}>
-                      <input type="checkbox" aria-label={`${skill.name} ${skill.enabled ? t('skills.enabled') : t('skills.disabled')}`} checked={skill.enabled} disabled={busy || inherited} onChange={(event) => void onToggle(skill, event.target.checked)} />
+                    <label className={`toggle-switch${isBuiltin ? ' is-disabled' : ''}`} title={toggleTitle}>
+                      <input
+                        type="checkbox"
+                        aria-label={toggleLabel}
+                        checked={skill.enabled}
+                        disabled={busy || isBuiltin}
+                        onChange={(event) => {
+                          if (isBuiltin) return;
+                          void onToggle(skill, event.target.checked);
+                        }}
+                      />
                       <span className="toggle-slider" />
                     </label>
                   </div>
@@ -359,15 +370,4 @@ function skillFileIcon(path: string, kind: string) {
   if (/\.(py|pyw|js|jsx|mjs|cjs|ts|tsx|rs|go|java|kt|kts|c|h|cc|cpp|cxx|hpp|cs|php|rb|swift|dart|lua|r|scala|ex|exs|erl|hrl|clj|groovy|vue|svelte|css|scss|less|html|htm|wasm)$/i.test(normalizedPath)) return FileCode2;
   if (/^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|cargo\.lock|go\.sum)$/.test(fileName)) return Braces;
   return Files;
-}
-
-export function SkillToggle({ skill, agentMode, busy, onGlobalToggle, onAgentToggle }: { skill: SkillManifest; agentMode: boolean; busy: boolean; onGlobalToggle: (name: string, enabled: boolean) => Promise<void>; onAgentToggle: (skill: SkillManifest, value: boolean | null) => Promise<void> }) {
-  const { t } = useI18n();
-  const inherited = agentMode && skill.agent_override == null;
-  return (
-    <label className={`toggle-switch${inherited ? ' is-disabled' : ''}`} title={skill.enabled ? t('skills.enabled') : t('skills.disabled')}>
-      <input aria-label={`${skill.name} ${skill.enabled ? t('skills.enabled') : t('skills.disabled')}`} type="checkbox" checked={skill.enabled} disabled={busy || inherited || (!agentMode && Boolean(skill.is_builtin))} onChange={(event) => void (agentMode ? onAgentToggle(skill, event.target.checked) : onGlobalToggle(skill.name, event.target.checked))} />
-      <span className="toggle-slider" />
-    </label>
-  );
 }

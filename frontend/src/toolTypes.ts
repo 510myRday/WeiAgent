@@ -296,7 +296,6 @@ export type ImageGenerationToolConfig = {
 
 export type AgentToolsOverrides = {
   version: 1;
-  max_llm_iterations?: number;
   terminal: {
     enabled?: boolean;
     permission_mode?: 'request_approval' | 'full_access';
@@ -458,10 +457,6 @@ export type SkillManifest = {
   updated_at: string;
   diagnostics: SkillDiagnostic[];
   enabled: boolean;
-  global_override?: boolean | null;
-  group_override?: boolean | null;
-  agent_override?: boolean | null;
-  agent_group_override?: boolean | null;
   is_builtin?: boolean;
 };
 
@@ -470,17 +465,12 @@ export type SkillGroupState = {
   name: string;
   sort_order: number;
   skill_count: number;
-  enabled: boolean;
-  global_override?: boolean | null;
-  agent_override?: boolean | null;
   is_builtin?: boolean;
 };
 
 export type SkillOverride = { name: string; enabled?: boolean | null };
 
-export type SkillGroupOverride = { group: string; group_id?: string | null; enabled?: boolean | null };
-
-export type SkillOverrides = { skills: SkillOverride[]; groups: SkillGroupOverride[] };
+export type SkillOverrides = { skills: SkillOverride[] };
 
 export type SkillSettings = {
   skills_dir: string;

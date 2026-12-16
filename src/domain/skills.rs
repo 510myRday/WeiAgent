@@ -59,10 +59,6 @@ pub struct SkillManifest {
     #[serde(default)]
     pub diagnostics: Vec<SkillDiagnostic>,
     pub enabled: bool,
-    pub global_override: Option<bool>,
-    pub group_override: Option<bool>,
-    pub agent_override: Option<bool>,
-    pub agent_group_override: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,9 +67,6 @@ pub struct SkillGroupState {
     pub name: String,
     pub sort_order: i64,
     pub skill_count: usize,
-    pub enabled: bool,
-    pub global_override: Option<bool>,
-    pub agent_override: Option<bool>,
     #[serde(default)]
     pub is_builtin: bool,
 }
@@ -82,21 +75,11 @@ pub struct SkillGroupState {
 pub struct SkillOverrides {
     #[serde(default)]
     pub skills: Vec<SkillOverride>,
-    #[serde(default)]
-    pub groups: Vec<SkillGroupOverride>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SkillOverride {
     pub name: String,
-    pub enabled: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SkillGroupOverride {
-    pub group: String,
-    #[serde(default)]
-    pub group_id: Option<String>,
     pub enabled: Option<bool>,
 }
 
@@ -151,8 +134,6 @@ pub struct SkillImportTask {
 pub struct SkillAgentOverridesRequest {
     #[serde(default)]
     pub skills: Vec<SkillOverride>,
-    #[serde(default)]
-    pub groups: Vec<SkillGroupOverride>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

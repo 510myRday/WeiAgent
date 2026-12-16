@@ -308,10 +308,6 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             post(skills::update_skill),
         )
         .route(
-            "/api/skills/{skill_name}/enabled",
-            put(skills::update_skill_enabled),
-        )
-        .route(
             "/api/skills/{skill_name}/group",
             put(skills::assign_skill_group),
         )
@@ -320,10 +316,6 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             get(skills::read_skill)
                 .put(skills::update_skill_icon)
                 .delete(skills::delete_skill),
-        )
-        .route(
-            "/api/skills/groups/{group_id}/enabled",
-            put(skills::update_skill_group_enabled),
         )
         .route(
             "/api/skills/groups/{group_id}",

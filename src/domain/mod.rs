@@ -64,9 +64,8 @@ pub use settings::AppSettings;
 pub use skills::{
     CreateSkillGroupRequest, RenameSkillGroupRequest, SkillAgentOverridesRequest, SkillChangeEvent,
     SkillChangeFeed, SkillConflict, SkillContent, SkillDiagnostic, SkillFile,
-    SkillGroupAssignmentRequest, SkillGroupOrderRequest, SkillGroupOverride,
-    SkillGroupSkillOrderRequest, SkillGroupState, SkillImportTask, SkillManifest, SkillOverride,
-    SkillOverrides, SkillSettings,
+    SkillGroupAssignmentRequest, SkillGroupOrderRequest, SkillGroupSkillOrderRequest,
+    SkillGroupState, SkillImportTask, SkillManifest, SkillOverride, SkillOverrides, SkillSettings,
 };
 pub use task_planning::{
     TaskPlan, TaskPlanItem, TaskPlanItemStatus, task_plan_public_id_candidate,

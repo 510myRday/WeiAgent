@@ -364,14 +364,6 @@ pub enum AgentSkillCommand {
         agent_id: Uuid,
         skill_name: String,
     },
-    GroupEnable {
-        agent_id: Uuid,
-        group_id: String,
-    },
-    GroupDisable {
-        agent_id: Uuid,
-        group_id: String,
-    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1800,14 +1792,6 @@ async fn run_agent_skill(
             cli,
             &update_agent_skill(&client, agent_id, &skill_name, false).await?,
         ),
-        AgentSkillCommand::GroupEnable { agent_id, group_id } => print_value(
-            cli,
-            &update_agent_skill_group(&client, agent_id, &group_id, true).await?,
-        ),
-        AgentSkillCommand::GroupDisable { agent_id, group_id } => print_value(
-            cli,
-            &update_agent_skill_group(&client, agent_id, &group_id, false).await?,
-        ),
     }
 }
 
@@ -1819,7 +1803,6 @@ async fn update_agent_skill(
 ) -> AppResult<Value> {
     let overrides = read_agent_overrides(client, agent_id, "skills-config").await?;
     let mut skills = override_items(&overrides, "skills")?;
-    let groups = override_items(&overrides, "groups")?;
     let normalized = skill_name.trim().to_ascii_lowercase();
     replace_or_append_override(
         &mut skills,
@@ -1830,33 +1813,7 @@ async fn update_agent_skill(
         .request(
             reqwest::Method::PUT,
             &format!("/api/agents/{agent_id}/skills-config"),
-            Some(json!({"skills": skills, "groups": groups})),
-        )
-        .await
-}
-
-async fn update_agent_skill_group(
-    client: &ApiClient,
-    agent_id: Uuid,
-    group_id: &str,
-    enabled: bool,
-) -> AppResult<Value> {
-    let overrides = read_agent_overrides(client, agent_id, "skills-config").await?;
-    let skills = override_items(&overrides, "skills")?;
-    let mut groups = override_items(&overrides, "groups")?;
-    replace_or_append_override(
-        &mut groups,
-        |item| {
-            item.get("group_id").and_then(Value::as_str) == Some(group_id)
-                || item.get("group").and_then(Value::as_str) == Some(group_id)
-        },
-        json!({"group": group_id, "group_id": group_id, "enabled": enabled}),
-    );
-    client
-        .request(
-            reqwest::Method::PUT,
-            &format!("/api/agents/{agent_id}/skills-config"),
-            Some(json!({"skills": skills, "groups": groups})),
+            Some(json!({"skills": skills})),
         )
         .await
 }
@@ -3264,7 +3221,7 @@ mod tests {
             "workspace": {"personality": "p", "memory": "m", "instructions": "i"},
             "tools": {"defaults": {}, "effective": {}, "overrides": {"terminal": {"enabled": false}, "image_generation": {"enabled": true}, "coding_agent": {"enabled": false}}},
             "mcp": {"defaults": [], "effective": [], "overrides": {"servers": [{"server_id": server_id, "enabled": true, "customized": true}], "tools": []}},
-            "skills": {"defaults": [], "effective": [], "overrides": {"skills": [{"name": "example", "enabled": true}], "groups": [{"group": "team", "enabled": false}]}}
+            "skills": {"defaults": [], "effective": [], "overrides": {"skills": [{"name": "example", "enabled": true}]}}
         });
         tokio::fs::write(&path, snapshot.to_string()).await.unwrap();
         let document = load_agent_document(Some(&path), None, None, None, None)
@@ -3346,8 +3303,7 @@ mod tests {
             axum::routing::get(move || {
                 get_reads.fetch_add(1, Ordering::SeqCst);
                 async { axum::Json(json!({"overrides": {
-                    "skills": [{"name": "existing", "enabled": false}],
-                    "groups": [{"group": "team", "enabled": true}]
+                    "skills": [{"name": "existing", "enabled": false}]
                 }})) }
             }).put(|axum::Json(body): axum::Json<crate::domain::SkillAgentOverridesRequest>| async move { axum::Json(body) })
         );
@@ -3360,8 +3316,7 @@ mod tests {
             result["skills"],
             json!([{"name": "existing", "enabled": false}, {"name": "new", "enabled": true}])
         );
-        assert_eq!(result["groups"][0]["group"], "team");
-        assert_eq!(result["groups"][0]["enabled"], true);
+        assert!(result.get("groups").is_none());
     }
 
     #[tokio::test]
@@ -3822,24 +3777,6 @@ mod tests {
             Some(Command::Agent {
                 command: AgentCommand::Mcp {
                     command: AgentMcpCommand::ToolEnable { .. }
-                }
-            })
-        ));
-
-        let skill = Cli::try_parse_from([
-            "weiagent",
-            "agent",
-            "skill",
-            "group-disable",
-            &agent_id,
-            "builtin",
-        ])
-        .unwrap();
-        assert!(matches!(
-            skill.command,
-            Some(Command::Agent {
-                command: AgentCommand::Skill {
-                    command: AgentSkillCommand::GroupDisable { .. }
                 }
             })
         ));

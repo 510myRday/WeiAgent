@@ -69,7 +69,6 @@ type PendingSave =
 const PROCESS_POLL_RETRY_DELAY_MS = 1500;
 const PROCESS_POLL_MAX_RETRY_DELAY_MS = 30000;
 const RUNTIME_STATUS_POLL_INTERVAL_MS = 60_000;
-const MAX_LLM_ITERATIONS = 999;
 
 export function TerminalToolSettings({
   scope,
@@ -487,15 +486,6 @@ export function TerminalToolSettings({
     } : current);
   }
 
-  function updateMaxIterations(value: number) {
-    if (!config) return;
-    if (scope === 'defaults') {
-      updateGlobalConfig({ ...config, max_llm_iterations: value });
-    } else if (overrides) {
-      updateOverrides({ ...overrides, max_llm_iterations: value });
-    }
-  }
-
   function updateTerminal(patch: Partial<AgentToolsConfig['terminal']>) {
     if (!config) return;
     if (scope === 'defaults') {
@@ -560,17 +550,6 @@ export function TerminalToolSettings({
     if (inherited) delete codingAgent.enabled;
     else codingAgent.enabled = config.coding_agent.enabled;
     updateOverrides({ ...overrides, coding_agent: codingAgent });
-  }
-
-  function setMaxIterationsInherited(inherited: boolean) {
-    if (!overrides || !config) return;
-    const next = { ...overrides };
-    if (inherited) {
-      delete next.max_llm_iterations;
-    } else {
-      next.max_llm_iterations = config.max_llm_iterations;
-    }
-    updateOverrides(next);
   }
 
   function setTerminalInherited(field: OverrideField, inherited: boolean) {
@@ -650,7 +629,6 @@ export function TerminalToolSettings({
 
   const terminal = config.terminal;
   const isAgentScope = scope === 'agent';
-  const maxIterationsInherited = isAgentScope && overrides?.max_llm_iterations === undefined;
   const terminalEnabledInherited = isAgentScope && overrides?.terminal.enabled === undefined;
   const terminalPermissionInherited = isAgentScope && overrides?.terminal.permission_mode === undefined;
   const webSearchEnabledInherited = isAgentScope && overrides?.web_search?.enabled === undefined;
@@ -1008,20 +986,6 @@ export function TerminalToolSettings({
             <div className="timeout-input">
               <input type="number" min={1} disabled={fieldInherited('default_timeout_ms')} value={Math.max(1, Math.round(terminal.default_timeout_ms / 1000))} onChange={(event) => updateTerminal({ default_timeout_ms: Math.max(1, Number(event.target.value) || 1) * 1000 })} />
               <span>{t('ux.units.s')}</span>
-            </div>
-          </div>
-          <div className="setting-row">
-            <div className="setting-info"><label>{t('tools.terminal.maxLlmIterations')}</label><p className="setting-desc">{t('tools.terminal.maxLlmIterationsDesc')}</p></div>
-            {isAgentScope ? <InheritToggle inherited={maxIterationsInherited} onChange={setMaxIterationsInherited} label={t('tools.terminal.inheritDefault')} /> : null}
-            <div className="timeout-input">
-              <input
-                type="number"
-                min={1}
-                max={MAX_LLM_ITERATIONS}
-                disabled={maxIterationsInherited}
-                value={Math.min(MAX_LLM_ITERATIONS, Math.max(1, config.max_llm_iterations || 1))}
-                onChange={(event) => updateMaxIterations(Math.min(MAX_LLM_ITERATIONS, Math.max(1, Number(event.target.value) || 1)))}
-              />
             </div>
           </div>
         </div>

@@ -679,12 +679,12 @@ fn write_agent_overrides_conn(
             image_generation_enabled, image_generation_provider_id, image_generation_model_id,
             created_at, updated_at
          ) VALUES (
-             'agent', ?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-             NULL, NULL, NULL, NULL, NULL, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15
+             'agent', ?1, 1, NULL, ?2, ?3, ?4, ?5, ?6, ?7,
+             NULL, NULL, NULL, NULL, NULL, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14
          )
          ON CONFLICT(scope_type, scope_id) DO UPDATE SET
             config_version = 1,
-            max_llm_iterations = excluded.max_llm_iterations,
+            max_llm_iterations = NULL,
             terminal_enabled = excluded.terminal_enabled,
             terminal_permission_mode = excluded.terminal_permission_mode,
             terminal_default_timeout_ms = excluded.terminal_default_timeout_ms,
@@ -705,7 +705,6 @@ fn write_agent_overrides_conn(
              updated_at = excluded.updated_at",
         params![
             agent_id,
-            overrides.max_llm_iterations.map(i64::from),
             overrides.terminal.enabled.map(bool_to_i64),
             overrides
                 .terminal
@@ -922,7 +921,6 @@ fn read_default_settings_conn(conn: &Connection) -> AppResult<Option<AgentToolsC
 }
 
 struct AgentSettingsRow {
-    max_llm_iterations: Option<i64>,
     terminal_enabled: Option<i64>,
     terminal_permission_mode: Option<String>,
     terminal_default_timeout_ms: Option<i64>,
@@ -944,7 +942,7 @@ fn read_agent_overrides_conn(
     let agent_id = agent_id.to_string();
     let row = conn
         .query_row(
-            "SELECT max_llm_iterations, terminal_enabled, terminal_permission_mode,
+            "SELECT terminal_enabled, terminal_permission_mode,
                     terminal_default_timeout_ms, terminal_allowed_cwd_roots_json,
                     web_search_enabled, web_search_max_results,
                     task_planning_enabled, task_planning_progress_interval,
@@ -955,19 +953,18 @@ fn read_agent_overrides_conn(
             [&agent_id],
             |row| {
                 Ok(AgentSettingsRow {
-                    max_llm_iterations: row.get(0)?,
-                    terminal_enabled: row.get(1)?,
-                    terminal_permission_mode: row.get(2)?,
-                    terminal_default_timeout_ms: row.get(3)?,
-                    terminal_allowed_cwd_roots_json: row.get(4)?,
-                    web_search_enabled: row.get(5)?,
-                    web_search_max_results: row.get(6)?,
-                    task_planning_enabled: row.get(7)?,
-                    task_planning_progress_interval: row.get(8)?,
-                    task_memory_enabled: row.get(9)?,
-                    image_generation_enabled: row.get(10)?,
-                    image_generation_provider_id: row.get(11)?,
-                    image_generation_model_id: row.get(12)?,
+                    terminal_enabled: row.get(0)?,
+                    terminal_permission_mode: row.get(1)?,
+                    terminal_default_timeout_ms: row.get(2)?,
+                    terminal_allowed_cwd_roots_json: row.get(3)?,
+                    web_search_enabled: row.get(4)?,
+                    web_search_max_results: row.get(5)?,
+                    task_planning_enabled: row.get(6)?,
+                    task_planning_progress_interval: row.get(7)?,
+                    task_memory_enabled: row.get(8)?,
+                    image_generation_enabled: row.get(9)?,
+                    image_generation_provider_id: row.get(10)?,
+                    image_generation_model_id: row.get(11)?,
                 })
             },
         )
@@ -982,10 +979,6 @@ fn read_agent_overrides_conn(
         .transpose()?;
     Ok(Some(AgentToolsOverrides {
         version: 1,
-        max_llm_iterations: row
-            .max_llm_iterations
-            .map(|value| i64_to_u32(value, "max_llm_iterations"))
-            .transpose()?,
         terminal: TerminalToolOverrides {
             enabled: row
                 .terminal_enabled
@@ -1270,8 +1263,7 @@ fn read_compact_web_search_keys(
 }
 
 fn agent_overrides_are_empty(overrides: &AgentToolsOverrides) -> bool {
-    overrides.max_llm_iterations.is_none()
-        && overrides.terminal.enabled.is_none()
+    overrides.terminal.enabled.is_none()
         && overrides.terminal.permission_mode.is_none()
         && overrides.terminal.approval_grants.is_empty()
         && overrides.terminal.default_timeout_ms.is_none()

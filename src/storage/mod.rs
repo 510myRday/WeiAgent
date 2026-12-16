@@ -25,7 +25,7 @@ mod workspaces;
 pub use db::Database;
 pub use llm_logs::LlmLogger;
 pub(crate) use scheduling::validate_heartbeat_interval;
-pub use skills::{BUILTIN_SKILL_GROUP_ID, BUILTIN_WEIAGENT_CLI_SKILL_NAME, SkillGroupRecord};
+pub use skills::{BUILTIN_SKILL_GROUP_ID, BUILTIN_WEIAGENT_CLI_SKILL_NAME};
 pub(crate) use tasks::{local_date_key, local_day_bounds};
 pub use store::Store;
 

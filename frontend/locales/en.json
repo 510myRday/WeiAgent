@@ -113,6 +113,7 @@
     "completeTask": "Complete to-do: {title}",
     "reopenTask": "Reopen to-do: {title}",
     "reminderSet": "Reminder set",
+    "dueAt": "Due: {time}",
     "unavailableAgent": "Agent unavailable",
     "unavailableGroup": "Group unavailable",
     "noSearchResults": "No matching to-dos",
@@ -871,8 +872,6 @@
       "basicSettings": "Usage settings",
       "enabledDesc": "Let agents use the terminal when a task calls for it",
       "timeoutDesc": "Commands that take longer will continue running in the background",
-      "maxLlmIterations": "Calls per task",
-      "maxLlmIterationsDesc": "Limit how many times an agent can use tools during one task to prevent repetitive, long-running work.",
       "remove": "Remove",
       "allowedRootsLabel": "Folders agents can work in",
       "allowedRootsDesc": "When no working directory is specified, agents always use the dedicated workspace under WeiAgent's data directory. With “Ask when needed” selected, agents can also work directly in folders added here.",
@@ -1476,11 +1475,11 @@
   "skills": {
     "title": "Skills",
     "agentTitle": "Skill Configuration",
-    "agentDescription": "Choose which Skills this agent can use and configure agent-specific overrides.",
+    "agentDescription": "Choose which Skills this Agent can use.",
     "description": "Manage reusable workflows and knowledge packs.",
     "enabled": "Enabled",
     "disabled": "Disabled",
-    "inheritDescription": "Follow the global Skill configuration",
+    "followsTerminal": "Follows this Agent's terminal tool setting",
     "attachedFrom": "Attached by {name}",
     "noDescription": "No description",
     "ungrouped": "Ungrouped",
@@ -1530,7 +1529,7 @@
     "orphanStatusLabel": "Current status",
     "orphanStatus": "Needs cleanup",
     "orphanReasonLabel": "Reason",
-    "orphanAction": "Cleaning removes saved toggles, group settings, and agent overrides only. Skill folders and files on disk are preserved.",
+    "orphanAction": "Cleaning removes only saved entries for unavailable Skills. Skill folders and files on disk are preserved.",
     "loadFailed": "Failed to load Skills",
     "add": "Add Skill",
     "importTitle": "Add Skill",
@@ -1597,7 +1596,7 @@
     "cleanOrphans": "Clean settings",
     "cleanOrphansTitle": "Clean unavailable settings?",
     "cleanOrphansConfirm": "This will remove {skills} Skill settings.",
-    "cleanOrphansDescription": "Only saved Skill toggle settings will be removed. Skill folders and files will stay on disk."
+    "cleanOrphansDescription": "Only saved entries for unavailable Skills will be removed. Skill folders and files will stay on disk."
   },
   "model": {
     "loadFailed": "The model list could not be loaded. Check the service URL and API key, then try again; you can also enter model IDs manually."
@@ -1997,7 +1996,6 @@
     "chooseChatTarget": "Choose or create a chat target to begin.",
     "configureProviderFirst": "No model service configured. Add a provider, then return here to continue.",
     "chooseModelFirst": "Choose an available model to start chatting.",
-    "filterStatus": "Filter by enabled state",
     "moveUp": "Move {name} up",
     "moveDown": "Move {name} down",
     "proxyDisabled": "Disabled. Enable it in proxy management.",
@@ -2027,11 +2025,6 @@
       "4": "Thursday",
       "5": "Friday",
       "6": "Saturday"
-    },
-    "skillStatuses": {
-      "all": "All states",
-      "enabled": "Enabled",
-      "disabled": "Disabled"
     },
     "discardDraftHint": "Unsaved input will be discarded. Close this editor?",
     "progressIntervalRange": "Enter an integer from 1 to 999.",

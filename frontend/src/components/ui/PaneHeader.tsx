@@ -4,6 +4,7 @@ import { WorkspaceReturn } from '../layout/WorkspaceNavigation';
 type PaneHeaderProps = {
   title?: ReactNode;
   description?: ReactNode;
+  descriptionLines?: number;
   eyebrow?: ReactNode;
   leading?: ReactNode;
   actions?: ReactNode;
@@ -15,6 +16,7 @@ type PaneHeaderProps = {
 export function PaneHeader({
   title,
   description,
+  descriptionLines,
   eyebrow,
   leading,
   actions,
@@ -32,7 +34,15 @@ export function PaneHeader({
       <div className="pane-title-block">
         {eyebrow ? <p className="pane-eyebrow">{eyebrow}</p> : null}
         {title ? <h2>{title}</h2> : null}
-        {description ? <p>{description}</p> : null}
+        {description ? (
+          <p
+            className={descriptionLines ? 'pane-description-clamped' : undefined}
+            style={descriptionLines ? { WebkitLineClamp: descriptionLines } : undefined}
+            title={descriptionLines && typeof description === 'string' ? description : undefined}
+          >
+            {description}
+          </p>
+        ) : null}
       </div>
       {actions || contextualReturn ? (
         <div className="pane-actions">

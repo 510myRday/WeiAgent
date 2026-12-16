@@ -270,8 +270,6 @@ pub fn is_masked_api_key(value: &str) -> bool {
 pub struct AgentToolsOverrides {
     #[serde(default = "tool_overrides_version")]
     pub version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_llm_iterations: Option<u32>,
     #[serde(default)]
     pub terminal: TerminalToolOverrides,
     #[serde(default)]
@@ -381,7 +379,6 @@ impl Default for AgentToolsOverrides {
     fn default() -> Self {
         Self {
             version: tool_overrides_version(),
-            max_llm_iterations: None,
             terminal: TerminalToolOverrides::default(),
             web_search: WebSearchToolOverrides::default(),
             task_planning: TaskPlanningToolOverrides::default(),
@@ -403,9 +400,7 @@ impl AgentToolsOverrides {
 
     pub fn apply_to(&self, defaults: &AgentToolsConfig) -> AgentToolsConfig {
         AgentToolsConfig {
-            max_llm_iterations: self
-                .max_llm_iterations
-                .unwrap_or(defaults.max_llm_iterations),
+            max_llm_iterations: defaults.max_llm_iterations,
             terminal: TerminalToolConfig {
                 enabled: self.terminal.enabled.unwrap_or(defaults.terminal.enabled),
                 permission_mode: self
@@ -527,7 +522,6 @@ impl AgentToolsOverrides {
     pub fn full_override(config: &AgentToolsConfig) -> AgentToolsOverrides {
         AgentToolsOverrides {
             version: tool_overrides_version(),
-            max_llm_iterations: Some(config.max_llm_iterations),
             terminal: TerminalToolOverrides {
                 enabled: Some(config.terminal.enabled),
                 permission_mode: Some(config.terminal.permission_mode.clone()),

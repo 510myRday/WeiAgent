@@ -1439,6 +1439,82 @@ async fn skill_bodies_stay_out_of_default_system_prompt() {
 }
 
 #[tokio::test]
+async fn builtin_skill_and_service_prompt_follow_terminal_setting() {
+    let (_, state, conversation_id, _, _) = scripted_test_app(Vec::new()).await;
+    let agent_id = state
+        .store
+        .get_conversation(conversation_id)
+        .await
+        .unwrap()
+        .agent_id;
+
+    let mut config = state.store.read_agent_tools_config(agent_id).await.unwrap();
+    config.terminal.enabled = false;
+    state
+        .store
+        .update_agent_tools_config(agent_id, config)
+        .await
+        .unwrap();
+
+    let prepared = crate::app::chat::prepare_chat(
+        &state,
+        conversation_id,
+        "inspect the service",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !prepared
+            .skill_snapshot
+            .iter()
+            .any(|skill| skill.name == "weiagentcli")
+    );
+    assert!(!prepared.system_prompt.contains("WeiAgent Service Context"));
+    let error = match crate::app::chat::prepare_chat(
+        &state,
+        conversation_id,
+        "/weiagentcli list agents",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    {
+        Ok(_) => panic!("expected disabled built-in Skill command to be rejected"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("not enabled for this Agent"));
+
+    let mut config = state.store.read_agent_tools_config(agent_id).await.unwrap();
+    config.terminal.enabled = true;
+    state
+        .store
+        .update_agent_tools_config(agent_id, config)
+        .await
+        .unwrap();
+    let prepared = crate::app::chat::prepare_chat(
+        &state,
+        conversation_id,
+        "inspect the service",
+        &[],
+        crate::domain::ThinkingLevel::Off,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        prepared
+            .skill_snapshot
+            .iter()
+            .any(|skill| skill.name == "weiagentcli" && skill.is_builtin)
+    );
+    assert!(prepared.system_prompt.contains("WeiAgent Service Context"));
+}
+
+#[tokio::test]
 async fn plan_mode_adds_a_non_execution_workflow_to_the_system_prompt() {
     let (_, state, conversation_id, _, _) = scripted_test_app(Vec::new()).await;
     let prepared = crate::app::chat::prepare_chat_plan_mode(

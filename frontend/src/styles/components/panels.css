@@ -76,6 +76,13 @@
   overflow-wrap: anywhere;
 }
 
+.pane-title-block p.pane-description-clamped {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
 .pane-title-block .pane-eyebrow {
   margin: 0 0 var(--space-1);
   color: var(--color-primary-strong);

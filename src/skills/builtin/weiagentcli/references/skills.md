@@ -13,7 +13,7 @@ weiagent --format json skill content SKILL_NAME
 weiagent --format json skill content SKILL_NAME --path references/FILE.md
 ```
 
-`skill list` returns names, versions, groups, enabled state, and built-in state. `skill show` returns the manifest and file inventories. `skill content` reads `SKILL.md` by default; pass a relative path to load a reference or another bundled file.
+`skill list` returns names, versions, groups, and built-in state. `skill show` returns the manifest and file inventories. `skill content` reads `SKILL.md` by default; pass a relative path to load a reference or another bundled file.
 
 Run a Skill through an Agent with:
 
@@ -22,7 +22,7 @@ weiagent --format json skill run SKILL_NAME "TASK"
 weiagent --format json skill run SKILL_NAME --agent AGENT_ID "TASK"
 ```
 
-If `--agent` is omitted, the CLI selects the built-in Agent. Use an explicit Agent whenever the task depends on a particular model, workspace, or permission set. `skill run` checks that the Skill exists and is enabled for the selected Agent, then invokes it as an Agent prompt; it does not install, reload, or edit the Skill.
+If `--agent` is omitted, the CLI selects the built-in Agent. Use an explicit Agent whenever the task depends on a particular model, workspace, or permission set. `skill run` checks that the Skill exists and is enabled for the selected Agent (`weiagentcli` is enabled only when that Agent's terminal tool is enabled), then invokes it as an Agent prompt; it does not install, reload, or edit the Skill.
 
 For AI use, prefer this progressive-disclosure sequence:
 
@@ -47,24 +47,22 @@ Installation is asynchronous. The CLI waits for the import task and prints the f
 
 Reload rescans the Skill root and is useful after external files were changed. The built-in `weiagentcli` Skill is materialized by the service at startup and belongs to the protected `builtin` group.
 
-## Remove and enablement
+## Remove and per-Agent enablement
 
 ```bash
 weiagent skill remove SKILL_NAME
 ```
 
-Global enablement is managed by the service API and UI. Per-Agent enablement uses the commands in `references/agents.md`:
+Skills have no global on/off switch. Each Agent enables the Skills it needs individually; newly installed Skills start disabled for every Agent. Use the commands in `references/agents.md`:
 
 ```bash
 weiagent agent skill show AGENT_ID
 weiagent agent skill enable AGENT_ID SKILL_NAME
 weiagent agent skill disable AGENT_ID SKILL_NAME
-weiagent agent skill group-enable AGENT_ID GROUP_ID
-weiagent agent skill group-disable AGENT_ID GROUP_ID
 ```
 
-Do not delete or replace the built-in `weiagentcli` Skill. It is materialized from the executable on service startup. `skill reload` rescans the Skill root, but it does not replace the protected built-in content.
+Do not delete or replace the built-in `weiagentcli` Skill. It is materialized from the executable on service startup. `skill reload` rescans the Skill root, but it does not replace the protected built-in content. `weiagentcli` has no independent toggle: it is enabled for an Agent only while that Agent's terminal tool is enabled, and cannot be enabled or disabled with the commands above.
 
 ## Skill groups
 
-Group IDs are returned by `skill list` in the `groups` section. Use the exact group ID when changing Agent-level group access. Preserve individual Skill overrides when editing the full `skills` document.
+Group IDs are returned by `skill list` in the `groups` section. Groups only organize the Skill catalog in the UI; they do not grant or revoke Agent access. Preserve individual Skill entries when editing the full `skills` document.

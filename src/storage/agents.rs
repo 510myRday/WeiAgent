@@ -169,18 +169,6 @@ impl Store {
                     [id.to_string()],
                 )?;
                 tx.execute(
-                    "DELETE FROM skill_agent_group_overrides WHERE agent_id = ?1",
-                    [id.to_string()],
-                )?;
-                tx.execute(
-                    "DELETE FROM skill_agent_seen WHERE agent_id = ?1",
-                    [id.to_string()],
-                )?;
-                tx.execute(
-                    "DELETE FROM skill_agent_baselines WHERE agent_id = ?1",
-                    [id.to_string()],
-                )?;
-                tx.execute(
                     "DELETE FROM tool_web_search_agent_sources WHERE agent_id = ?1",
                     [id.to_string()],
                 )?;

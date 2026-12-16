@@ -87,6 +87,7 @@ export type PendingChatMessage = {
   content: string;
   attachments: ImageAttachment[];
   agentId: string;
+  conversationId: string;
   isStreamMode: boolean;
   thinkingLevel: ThinkingLevel;
   shortcutActions: ChatShortcutAction[];
@@ -371,8 +372,6 @@ export function useConversations({
     setHasOlderMessages(false);
     setIsLoadingOlderMessages(false);
     setRetryStatus(null);
-    pendingMessagesRef.current = [];
-    setPendingMessages([]);
     olderMessagesCursorRef.current = '';
     setIsLoadingChat(Boolean(conversationId));
   }, [activeAgentId]);
@@ -485,8 +484,6 @@ export function useConversations({
     setIsLoadingChat(false);
     setRunPhase('idle');
     setRetryStatus(null);
-    pendingMessagesRef.current = [];
-    setPendingMessages([]);
   }, []);
 
   const refreshRunningConversations = useCallback(async (agentId: string) => {
@@ -1032,26 +1029,60 @@ export function useConversations({
     }
   }, [flushPendingDelta, handleStreamEvent, loadConversationsForAgent, runInterruptedMessage]);
 
+  const takeNextPendingMessage = useCallback((conversationId: string) => {
+    const queue = pendingMessagesRef.current;
+    const index = queue.findIndex((message) => message.conversationId === conversationId);
+    if (index < 0) return undefined;
+    const message = queue[index];
+    const remaining = queue.filter((_, itemIndex) => itemIndex !== index);
+    pendingMessagesRef.current = remaining;
+    setPendingMessages(remaining);
+    return message;
+  }, []);
+
+  const dispatchPendingMessage = useCallback((message: PendingChatMessage) => {
+    window.queueMicrotask(() => {
+      void sendRef.current?.(
+        message.content,
+        message.agentId,
+        message.isStreamMode,
+        message.attachments,
+        message.thinkingLevel,
+        undefined,
+        message.shortcutActions,
+        message.planMode,
+        message.mentionAgentIds,
+        message.goalMode,
+      );
+    });
+  }, []);
+
+  const dispatchNextPendingMessage = useCallback((conversationId: string) => {
+    const next = takeNextPendingMessage(conversationId);
+    if (next) dispatchPendingMessage(next);
+  }, [dispatchPendingMessage, takeNextPendingMessage]);
+
   const resumeActiveRun = useCallback(async (conversationId: string, agentId: string) => {
     const resumeRequestId = ++resumeRequestIdRef.current;
     const run = await readActiveConversationRun(conversationId);
     if (resumeRequestId !== resumeRequestIdRef.current) return;
-    if (!run || run.status !== 'running') return;
+    const isCurrentConversation = () => (
+      activeAgentIdRef.current === agentId
+      && activeConversationIdRef.current === conversationId
+    );
+    if (!run || run.status !== 'running') {
+      if (isCurrentConversation()) dispatchNextPendingMessage(conversationId);
+      return;
+    }
     const requestId = ++sendRequestIdRef.current;
     const controller = new AbortController();
     sendAbortControllerRef.current?.abort();
     sendAbortControllerRef.current = controller;
     await followRun(run, agentId, controller, requestId, true);
-    if (requestId === sendRequestIdRef.current && activeAgentIdRef.current === agentId && activeConversationIdRef.current === conversationId) {
-      const next = pendingMessagesRef.current[0];
-      if (next) {
-        const remaining = pendingMessagesRef.current.slice(1);
-        pendingMessagesRef.current = remaining;
-        setPendingMessages(remaining);
-        void sendRef.current?.(next.content, next.agentId, next.isStreamMode, next.attachments, next.thinkingLevel, undefined, next.shortcutActions, next.planMode, next.mentionAgentIds, next.goalMode);
-      }
+    if (requestId === sendRequestIdRef.current && isCurrentConversation()) {
+      dispatchNextPendingMessage(conversationId);
     }
-  }, [followRun]);
+  }, [dispatchNextPendingMessage, followRun]);
 
   useEffect(() => () => {
     resumeRequestIdRef.current += 1;
@@ -1094,6 +1125,7 @@ export function useConversations({
           && (firstUserMessage.id === restartFromMessageId || firstUserMessage.clientId === restartFromMessageId));
       const optimisticUserClientId = genClientId();
       const optimisticAssistantClientId = genClientId();
+      let targetConversationId = activeConversationId;
       sendAbortControllerRef.current?.abort();
       sendAbortControllerRef.current = controller;
       setPlanModeInteraction(null);
@@ -1156,11 +1188,24 @@ export function useConversations({
           setActiveConversationId(created.id);
           writePersistedConversationId(agentId, created.id);
           conversationId = created.id;
+          targetConversationId = created.id;
           setMessages((current) => current.map((msg) => (
             msg.clientId === optimisticUserClientId || msg.clientId === optimisticAssistantClientId
               ? { ...msg, conversation_id: conversationId }
               : msg
           )));
+          setPendingMessages((current) => {
+            if (!current.some((message) => message.conversationId === '' && message.agentId === agentId)) {
+              return current;
+            }
+            const next = current.map((message) => (
+              message.conversationId === '' && message.agentId === agentId
+                ? { ...message, conversationId: created.id }
+                : message
+            ));
+            pendingMessagesRef.current = next;
+            return next;
+          });
         }
 
         if (isFirstUserMessage && content.trim()) {
@@ -1232,31 +1277,13 @@ export function useConversations({
           sendAbortControllerRef.current = null;
           setIsSending(false);
           setRunPhase('idle');
-          const next = pendingMessagesRef.current[0];
-          if (next) {
-            const remaining = pendingMessagesRef.current.slice(1);
-            pendingMessagesRef.current = remaining;
-            setPendingMessages(remaining);
-            window.queueMicrotask(() => {
-              void sendRef.current?.(
-                next.content,
-                next.agentId,
-                next.isStreamMode,
-                next.attachments,
-                next.thinkingLevel,
-                undefined,
-                next.shortcutActions,
-                next.planMode,
-                next.mentionAgentIds,
-                next.goalMode,
-              );
-            });
-          }
+          dispatchNextPendingMessage(targetConversationId);
         }
       }
     },
     [
       activeConversationId,
+      dispatchNextPendingMessage,
       followRun,
       imageAttachmentTitleNote,
       imageOnlyConversationTitle,
@@ -1328,12 +1355,14 @@ export function useConversations({
     planMode = false,
     mentionAgentIds?: string[],
     goalMode?: boolean,
+    conversationId = activeConversationIdRef.current,
   ) => {
     const message: PendingChatMessage = {
       id: genClientId(),
       content,
       attachments,
       agentId,
+      conversationId,
       isStreamMode,
       thinkingLevel,
       shortcutActions,
@@ -1358,11 +1387,18 @@ export function useConversations({
 
   const movePendingMessage = useCallback((id: string, direction: PendingMessageMoveDirection) => {
     setPendingMessages((current) => {
-      const index = current.findIndex((message) => message.id === id);
-      const targetIndex = direction === 'up' ? index - 1 : index + 1;
-      if (index < 0 || targetIndex < 0 || targetIndex >= current.length) return current;
+      const message = current.find((item) => item.id === id);
+      if (!message) return current;
+      const indexes = current
+        .map((item, index) => (item.conversationId === message.conversationId ? index : -1))
+        .filter((index) => index >= 0);
+      const localIndex = indexes.findIndex((index) => current[index].id === id);
+      const targetLocalIndex = direction === 'up' ? localIndex - 1 : localIndex + 1;
+      if (localIndex < 0 || targetLocalIndex < 0 || targetLocalIndex >= indexes.length) return current;
       const next = [...current];
-      [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
+      const sourceIndex = indexes[localIndex];
+      const targetIndex = indexes[targetLocalIndex];
+      [next[sourceIndex], next[targetIndex]] = [next[targetIndex], next[sourceIndex]];
       pendingMessagesRef.current = next;
       return next;
     });
@@ -1386,8 +1422,10 @@ export function useConversations({
   const steerPendingMessage = useCallback(async (id: string) => {
     const message = pendingMessagesRef.current.find((item) => item.id === id);
     const runId = activeRunIdRef.current;
-    if (!message || !runId) return;
-    const pendingIndex = pendingMessagesRef.current.findIndex((item) => item.id === id);
+    if (!message || !runId || message.conversationId !== activeConversationIdRef.current) return;
+    const sameConversationIndex = pendingMessagesRef.current
+      .filter((item) => item.conversationId === message.conversationId)
+      .findIndex((item) => item.id === id);
     const remaining = pendingMessagesRef.current.filter((item) => item.id !== id);
     pendingMessagesRef.current = remaining;
     setPendingMessages(remaining);
@@ -1398,8 +1436,14 @@ export function useConversations({
       removeOptimisticMessage(optimisticClientId);
       setPendingMessages((current) => {
         if (current.some((item) => item.id === message.id)) return current;
+        const indexes = current
+          .map((item, index) => (item.conversationId === message.conversationId ? index : -1))
+          .filter((index) => index >= 0);
+        const insertAt = sameConversationIndex < indexes.length
+          ? indexes[Math.max(sameConversationIndex, 0)]
+          : (indexes.length > 0 ? indexes[indexes.length - 1] + 1 : current.length);
         const next = [...current];
-        next.splice(Math.min(Math.max(pendingIndex, 0), next.length), 0, message);
+        next.splice(insertAt, 0, message);
         pendingMessagesRef.current = next;
         return next;
       });
@@ -1446,6 +1490,11 @@ export function useConversations({
         ...current,
         [agentId]: (current[agentId] ?? []).filter((id) => id !== conversationId),
       }));
+      setPendingMessages((current) => {
+        const next = current.filter((message) => message.conversationId !== conversationId);
+        pendingMessagesRef.current = next;
+        return next;
+      });
       if (conversationId === activeConversationId) {
         setActiveConversationId('');
         setMessages([]);
@@ -1501,6 +1550,10 @@ export function useConversations({
   );
 
 
+  const activePendingMessages = pendingMessages.filter(
+    (message) => message.conversationId === activeConversationId,
+  );
+
   return {
     conversations,
     conversationsScopeId,
@@ -1531,7 +1584,7 @@ export function useConversations({
     resumeActiveRun,
     detachActiveRun,
     cancelActiveSend,
-    pendingMessages,
+    pendingMessages: activePendingMessages,
     enqueueMessage,
     movePendingMessage,
     removePendingMessage,

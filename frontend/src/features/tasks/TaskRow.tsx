@@ -39,7 +39,7 @@ export function TaskRow({ task, agents, groups, pending, now, onOpen, onToggle }
           {hasMeta ? (
             <span className="task-row-meta">
               {showStatus ? <span className={`task-status task-status-${task.status}`}>{t(`tasks.status.${task.status}`)}</span> : null}
-              {task.due_at ? <span className={overdue ? 'task-due is-overdue' : 'task-due'}><CalendarClock size={13} aria-hidden="true" />{overdue ? `${t('tasks.summary.overdue')} · ` : ''}{formatTaskTime(task.due_at, locale)}</span> : null}
+              {task.due_at ? <span className={overdue ? 'task-due is-overdue' : 'task-due'}><CalendarClock size={13} aria-hidden="true" />{overdue ? `${t('tasks.summary.overdue')} · ` : ''}{t('tasks.dueAt', { time: formatTaskTime(task.due_at, locale) })}</span> : null}
               {task.remind_at && task.status !== 'done' ? <span title={formatTaskTime(task.remind_at, locale)}><Bell size={13} aria-hidden="true" />{t('tasks.reminderSet')}</span> : null}
               {executorName ? <span title={executorName}>{executorGroup ? <Users size={13} aria-hidden="true" /> : <Bot size={13} aria-hidden="true" />}{executorName}</span> : null}
             </span>

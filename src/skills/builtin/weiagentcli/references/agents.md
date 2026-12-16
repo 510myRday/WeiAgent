@@ -109,12 +109,11 @@ weiagent agent tools show AGENT_ID
 weiagent agent tools edit AGENT_ID --file TOOLS.json
 ```
 
-The override shape supports `max_llm_iterations`, `terminal`, `web_search`, `task_planning`, `image_generation`, and `coding_agent`. The read response contains `defaults`, `overrides`, and `effective`; change `overrides` and preserve every unrelated entry. File edits accept either that override object or the whole settings response:
+The override shape supports `terminal`, `web_search`, `task_planning`, `image_generation`, and `coding_agent`. The read response contains `defaults`, `overrides`, and `effective`; change `overrides` and preserve every unrelated entry. File edits accept either that override object or the whole settings response:
 
 ```json
 {
   "version": 1,
-  "max_llm_iterations": 12,
   "terminal": {
     "enabled": true,
     "permission_mode": "request_approval",
@@ -176,8 +175,6 @@ The convenience commands read the current overrides and preserve unrelated entri
 weiagent agent skill show AGENT_ID
 weiagent agent skill enable AGENT_ID SKILL_NAME
 weiagent agent skill disable AGENT_ID SKILL_NAME
-weiagent agent skill group-enable AGENT_ID GROUP_ID
-weiagent agent skill group-disable AGENT_ID GROUP_ID
 weiagent agent skill edit AGENT_ID --file SKILLS_OVERRIDES.json
 ```
 
@@ -185,14 +182,13 @@ weiagent agent skill edit AGENT_ID --file SKILLS_OVERRIDES.json
 {
   "skills": [
     {"name": "SKILL_NAME", "enabled": true}
-  ],
-  "groups": [
-    {"group": "GROUP_ID", "group_id": "GROUP_ID", "enabled": true}
   ]
 }
 ```
 
-`agent skill show` also wraps per-Agent access in `overrides`. Preserve that object's individual and group entries; the file command accepts this object or the whole response. Enabling a group does not remove explicit per-Skill overrides.
+Each Agent has its own independent Skill enablement list. All user-installed Skills default to disabled for every Agent, including Skills installed after the Agent was created; enable only the ones the Agent needs. `weiagentcli` is not part of this list: it is enabled exactly when the Agent's terminal tool is enabled and cannot be changed through Skill overrides. Skill groups are catalog organization only and do not affect access.
+
+`agent skill show` also wraps per-Agent access in `overrides`. Preserve unrelated entries in that `skills` array; the file command accepts this object or the whole response.
 
 ## Run an Agent
 

@@ -438,7 +438,6 @@ async fn agent_tool_overrides_inherit_global_defaults() {
     assert_eq!(inherited.effective.max_llm_iterations, 12);
     assert_eq!(inherited.effective.terminal.default_timeout_ms, 45_000);
     assert_eq!(inherited.effective.task_planning.progress_interval, 5);
-    assert_eq!(inherited.overrides.max_llm_iterations, None);
 
     let mut overrides = inherited.overrides;
     overrides.terminal.enabled = Some(false);

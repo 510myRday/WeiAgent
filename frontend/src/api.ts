@@ -314,7 +314,6 @@ export type {
   SkillManifest,
   SkillGroupState,
   SkillOverride,
-  SkillGroupOverride,
   SkillOverrides,
   SkillSettings,
   SkillImportTask,
@@ -784,13 +783,6 @@ export function updateSkill(name: string): Promise<SkillImportTask> {
   });
 }
 
-export function updateSkillEnabled(name: string, enabled: boolean): Promise<SkillSettings> {
-  return request<SkillSettings>(`/api/skills/${encodeURIComponent(name)}/enabled`, {
-    method: 'PUT',
-    body: JSON.stringify({ enabled }),
-  });
-}
-
 export function listScheduledTasks(): Promise<ScheduledTask[]> {
   return request<ScheduledTask[]>('/api/cron');
 }
@@ -914,13 +906,6 @@ export function updateSkillSettings(
 export function deleteSkill(name: string): Promise<SkillSettings> {
   return request<SkillSettings>(`/api/skills/${encodeURIComponent(name)}`, {
     method: 'DELETE',
-  });
-}
-
-export function updateSkillGroupEnabled(groupId: string, enabled: boolean): Promise<SkillSettings> {
-  return request<SkillSettings>(`/api/skills/groups/${encodeURIComponent(groupId)}/enabled`, {
-    method: 'PUT',
-    body: JSON.stringify({ enabled }),
   });
 }
 

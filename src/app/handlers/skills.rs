@@ -27,11 +27,6 @@ pub struct SkillChangeQuery {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SkillEnabledRequest {
-    pub enabled: bool,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct SkillSettingsRequest {
     pub icon_url: Option<String>,
     pub source_url: Option<String>,
@@ -169,18 +164,6 @@ pub async fn update_skill(
     Ok(Json(state.skill_manager.start_update_task(&name).await?))
 }
 
-pub async fn update_skill_enabled(
-    State(state): State<AppState>,
-    Path(name): Path<String>,
-    Json(request): Json<SkillEnabledRequest>,
-) -> AppResult<Json<SkillSettings>> {
-    state
-        .store
-        .update_skill_global_override(&name, Some(request.enabled))
-        .await?;
-    Ok(Json(state.skill_manager.settings(None).await?))
-}
-
 pub async fn update_skill_icon(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -262,19 +245,6 @@ pub async fn delete_skill(
     Path(name): Path<String>,
 ) -> AppResult<Json<SkillSettings>> {
     state.skill_manager.delete_skill(&name).await?;
-    Ok(Json(state.skill_manager.settings(None).await?))
-}
-
-pub async fn update_skill_group_enabled(
-    State(state): State<AppState>,
-    Path(group_id): Path<String>,
-    Json(request): Json<SkillEnabledRequest>,
-) -> AppResult<Json<SkillSettings>> {
-    let group = state.store.read_skill_group_name(&group_id).await?;
-    state
-        .store
-        .update_skill_global_group_override(&group, Some(request.enabled))
-        .await?;
     Ok(Json(state.skill_manager.settings(None).await?))
 }
 
@@ -362,13 +332,20 @@ pub async fn update_agent_skills(
     Json(request): Json<SkillAgentOverridesRequest>,
 ) -> AppResult<Json<SkillSettings>> {
     state.store.get_agent(agent_id).await?;
+    if request.skills.iter().any(|item| {
+        item.name.trim().eq_ignore_ascii_case(crate::storage::BUILTIN_WEIAGENT_CLI_SKILL_NAME)
+    }) {
+        return Err(AppError::BadRequest(
+            "the built-in weiagentcli Skill follows the terminal tool setting and cannot be changed"
+                .to_string(),
+        ));
+    }
     state
         .store
         .update_skill_agent_overrides(
             agent_id,
             SkillOverrides {
                 skills: request.skills,
-                groups: request.groups,
             },
         )
         .await?;

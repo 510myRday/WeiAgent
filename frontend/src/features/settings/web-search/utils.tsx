@@ -132,7 +132,7 @@ export function mergeToolsConfig(defaults: AgentToolsConfig, overrides: AgentToo
     };
   }));
   return {
-    max_llm_iterations: overrides.max_llm_iterations ?? defaults.max_llm_iterations,
+    max_llm_iterations: defaults.max_llm_iterations,
     evidence_storage: defaults.evidence_storage,
     terminal: {
       enabled: overrides.terminal.enabled ?? defaults.terminal.enabled,

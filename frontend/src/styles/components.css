@@ -2078,7 +2078,6 @@
 
 .timeout-input:focus-within {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(7, 193, 96, 0.1);
 }
 
 .timeout-input input {
@@ -2089,6 +2088,11 @@
   font-size: var(--font-size-body);
   font-weight: var(--font-weight-emphasis);
   text-align: left;
+}
+
+.timeout-input input:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 0;
 }
 
 .unit {

@@ -4,12 +4,12 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use crate::{
-    domain::{SkillGroupOverride, SkillOverride, SkillOverrides},
+    domain::{SkillOverride, SkillOverrides},
     error::{AppError, AppResult},
 };
 
 use super::{
-    sql_util::{bool_to_i64, now_rfc3339},
+    sql_util::now_rfc3339,
     store::Store,
 };
 
@@ -40,32 +40,10 @@ impl Store {
         self.database.call(|conn| {
             conn.execute_batch("CREATE TABLE IF NOT EXISTS app_schema_migrations (version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, applied_at TEXT NOT NULL);")?;
             conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS skill_global_overrides (
-                    skill_name TEXT PRIMARY KEY NOT NULL,
-                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
-                 ) WITHOUT ROWID;
-                 CREATE TABLE IF NOT EXISTS skill_global_group_overrides (
-                    group_name TEXT PRIMARY KEY NOT NULL,
-                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
-                 ) WITHOUT ROWID;
-                 CREATE TABLE IF NOT EXISTS skill_agent_overrides (
+                "CREATE TABLE IF NOT EXISTS skill_agent_overrides (
                     agent_id TEXT NOT NULL,
                     skill_name TEXT NOT NULL,
                     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-                    PRIMARY KEY (agent_id, skill_name)
-                 ) WITHOUT ROWID;
-                 CREATE TABLE IF NOT EXISTS skill_agent_group_overrides (
-                    agent_id TEXT NOT NULL,
-                    group_name TEXT NOT NULL,
-                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-                    PRIMARY KEY (agent_id, group_name)
-                 ) WITHOUT ROWID;
-                 CREATE TABLE IF NOT EXISTS skill_agent_baselines (
-                    agent_id TEXT PRIMARY KEY NOT NULL
-                 ) WITHOUT ROWID;
-                 CREATE TABLE IF NOT EXISTS skill_agent_seen (
-                    agent_id TEXT NOT NULL,
-                    skill_name TEXT NOT NULL,
                     PRIMARY KEY (agent_id, skill_name)
                  ) WITHOUT ROWID;
                  CREATE TABLE IF NOT EXISTS skill_icons (
@@ -95,7 +73,6 @@ impl Store {
                     FOREIGN KEY (group_id) REFERENCES skill_groups(id) ON DELETE SET NULL
                  ) WITHOUT ROWID;
                  CREATE INDEX IF NOT EXISTS idx_skill_agent_overrides_agent ON skill_agent_overrides(agent_id);
-                 CREATE INDEX IF NOT EXISTS idx_skill_agent_group_overrides_agent ON skill_agent_group_overrides(agent_id);
                  CREATE INDEX IF NOT EXISTS idx_skill_group_assignments_group ON skill_group_assignments(group_id, sort_order);",
             )?;
             let now = now_rfc3339();
@@ -189,27 +166,10 @@ impl Store {
             if name.is_empty() { return Err(AppError::BadRequest("group name is required".to_string())); }
             let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM skill_groups WHERE name = ?1 COLLATE NOCASE AND id <> ?2)", params![name, id], |row| row.get(0))?;
             if exists { return Err(AppError::Conflict("a group with this name already exists".to_string())); }
-            let old_name = conn.query_row("SELECT name FROM skill_groups WHERE id = ?1", [&id], |row| row.get::<_, String>(0))?;
             let changed = conn.execute("UPDATE skill_groups SET name = ?1, updated_at = ?2 WHERE id = ?3", params![name, now_rfc3339(), id])?;
             if changed == 0 { return Err(rusqlite::Error::QueryReturnedNoRows.into()); }
-            conn.execute("UPDATE skill_global_group_overrides SET group_name = ?1 WHERE group_name = ?2", params![name, old_name])?;
-            conn.execute("UPDATE skill_agent_group_overrides SET group_name = ?1 WHERE group_name = ?2", params![name, old_name])?;
             Ok(())
         }).await
-    }
-
-    pub async fn read_skill_group_name(&self, id: &str) -> AppResult<String> {
-        let _guard = self.skill_lock.lock().await;
-        let id = id.trim().to_string();
-        self.database
-            .call(move |conn| {
-                Ok(
-                    conn.query_row("SELECT name FROM skill_groups WHERE id = ?1", [id], |row| {
-                        row.get(0)
-                    })?,
-                )
-            })
-            .await
     }
 
     pub async fn delete_skill_group(&self, id: &str) -> AppResult<()> {
@@ -220,14 +180,7 @@ impl Store {
                 return Err(AppError::BadRequest("the built-in Skill group cannot be deleted".to_string()));
             }
             let tx = conn.transaction()?;
-            let group_name = tx.query_row(
-                "SELECT name FROM skill_groups WHERE id = ?1",
-                [&id],
-                |row| row.get::<_, String>(0),
-            )?;
             tx.execute("UPDATE skill_group_assignments SET group_id = NULL, sort_order = 0 WHERE group_id = ?1", [&id])?;
-            tx.execute("DELETE FROM skill_global_group_overrides WHERE group_name = ?1", [&group_name])?;
-            tx.execute("DELETE FROM skill_agent_group_overrides WHERE group_name = ?1", [&group_name])?;
             let changed = tx.execute("DELETE FROM skill_groups WHERE id = ?1", [&id])?;
             if changed == 0 { return Err(rusqlite::Error::QueryReturnedNoRows.into()); }
             tx.commit()?;
@@ -476,15 +429,7 @@ impl Store {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 tx.execute(
-                    "DELETE FROM skill_global_overrides WHERE skill_name = ?1",
-                    [&name],
-                )?;
-                tx.execute(
                     "DELETE FROM skill_agent_overrides WHERE skill_name = ?1",
-                    [&name],
-                )?;
-                tx.execute(
-                    "DELETE FROM skill_agent_seen WHERE skill_name = ?1",
                     [&name],
                 )?;
                 tx.execute("DELETE FROM skill_icons WHERE skill_name = ?1", [&name])?;
@@ -503,110 +448,10 @@ impl Store {
             .await
     }
 
-    pub async fn read_skill_global_overrides(&self) -> AppResult<SkillOverrides> {
-        let _guard = self.skill_lock.lock().await;
-        self.database
-            .call(|conn| read_global_overrides_conn(conn))
-            .await
-    }
-
     pub async fn read_skill_agent_overrides(&self, agent_id: Uuid) -> AppResult<SkillOverrides> {
         let _guard = self.skill_lock.lock().await;
         self.database
             .call(move |conn| read_agent_overrides_conn(conn, agent_id))
-            .await
-    }
-
-    pub async fn sync_skill_agent_catalog(
-        &self,
-        agent_id: Uuid,
-        skill_names: &[String],
-    ) -> AppResult<()> {
-        let _guard = self.skill_lock.lock().await;
-        let skill_names = skill_names.to_vec();
-        self.database
-            .call(move |conn| {
-                let agent_id_text = agent_id.to_string();
-                let tx = conn.transaction()?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO skill_agent_baselines(agent_id) VALUES (?1)",
-                    [&agent_id_text],
-                )?;
-                for name in skill_names {
-                    let name = name.trim().to_ascii_lowercase();
-                    let inserted = tx.execute(
-                        "INSERT OR IGNORE INTO skill_agent_seen(agent_id, skill_name) VALUES (?1, ?2)",
-                        params![&agent_id_text, &name],
-                    )?;
-                    if name != BUILTIN_WEIAGENT_CLI_SKILL_NAME && inserted > 0 {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO skill_agent_overrides(agent_id, skill_name, enabled) VALUES (?1, ?2, 0)",
-                            params![&agent_id_text, &name],
-                        )?;
-                    }
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await
-    }
-
-    pub async fn update_skill_global_override(
-        &self,
-        name: &str,
-        enabled: Option<bool>,
-    ) -> AppResult<()> {
-        let _guard = self.skill_lock.lock().await;
-        let name = name.trim().to_ascii_lowercase();
-        self.database
-            .call(move |conn| {
-                if name == BUILTIN_WEIAGENT_CLI_SKILL_NAME {
-                    conn.execute(
-                        "DELETE FROM skill_global_overrides WHERE skill_name = ?1",
-                        [&name],
-                    )?;
-                    return Ok(());
-                }
-                if let Some(enabled) = enabled {
-                    conn.execute(
-                        "INSERT INTO skill_global_overrides(skill_name, enabled) VALUES (?1, ?2)
-                     ON CONFLICT(skill_name) DO UPDATE SET enabled = excluded.enabled",
-                        params![name, bool_to_i64(enabled)],
-                    )?;
-                } else {
-                    conn.execute(
-                        "DELETE FROM skill_global_overrides WHERE skill_name = ?1",
-                        [name],
-                    )?;
-                }
-                Ok(())
-            })
-            .await
-    }
-
-    pub async fn update_skill_global_group_override(
-        &self,
-        group: &str,
-        enabled: Option<bool>,
-    ) -> AppResult<()> {
-        let _guard = self.skill_lock.lock().await;
-        let group = group.trim().to_string();
-        self.database
-            .call(move |conn| {
-                if let Some(enabled) = enabled {
-                    conn.execute(
-                    "INSERT INTO skill_global_group_overrides(group_name, enabled) VALUES (?1, ?2)
-                     ON CONFLICT(group_name) DO UPDATE SET enabled = excluded.enabled",
-                    params![group, bool_to_i64(enabled)],
-                )?;
-                } else {
-                    conn.execute(
-                        "DELETE FROM skill_global_group_overrides WHERE group_name = ?1",
-                        [group],
-                    )?;
-                }
-                Ok(())
-            })
             .await
     }
 
@@ -619,27 +464,15 @@ impl Store {
         self.database.call(move |conn| {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM skill_agent_overrides WHERE agent_id = ?1", [agent_id.to_string()])?;
-            tx.execute("DELETE FROM skill_agent_group_overrides WHERE agent_id = ?1", [agent_id.to_string()])?;
             for item in overrides.skills {
-                if let Some(enabled) = item.enabled {
-                    tx.execute(
-                        "INSERT INTO skill_agent_overrides(agent_id, skill_name, enabled) VALUES (?1, ?2, ?3)",
-                        params![agent_id.to_string(), item.name.trim().to_ascii_lowercase(), bool_to_i64(enabled)],
-                    )?;
+                let name = item.name.trim().to_ascii_lowercase();
+                if name == BUILTIN_WEIAGENT_CLI_SKILL_NAME || item.enabled != Some(true) {
+                    continue;
                 }
-            }
-            for item in overrides.groups {
-                if let Some(enabled) = item.enabled {
-                    let group_name = item
-                        .group_id
-                        .as_deref()
-                        .and_then(|group_id| tx.query_row("SELECT name FROM skill_groups WHERE id = ?1", [group_id], |row| row.get::<_, String>(0)).ok())
-                        .unwrap_or_else(|| item.group.trim().to_string());
-                    tx.execute(
-                        "INSERT INTO skill_agent_group_overrides(agent_id, group_name, enabled) VALUES (?1, ?2, ?3)",
-                        params![agent_id.to_string(), group_name, bool_to_i64(enabled)],
-                    )?;
-                }
+                tx.execute(
+                    "INSERT INTO skill_agent_overrides(agent_id, skill_name, enabled) VALUES (?1, ?2, 1)",
+                    params![agent_id.to_string(), name],
+                )?;
             }
             tx.commit()?;
             Ok(())
@@ -654,10 +487,6 @@ impl Store {
                 let tx = conn.transaction()?;
                 for name in names {
                     tx.execute(
-                        "DELETE FROM skill_global_overrides WHERE skill_name = ?1",
-                        [name.clone()],
-                    )?;
-                    tx.execute(
                         "DELETE FROM skill_agent_overrides WHERE skill_name = ?1",
                         [name],
                     )?;
@@ -669,39 +498,11 @@ impl Store {
     }
 }
 
-fn read_global_overrides_conn(conn: &Connection) -> AppResult<SkillOverrides> {
-    let mut skills = Vec::new();
-    let mut stmt =
-        conn.prepare("SELECT skill_name, enabled FROM skill_global_overrides ORDER BY skill_name")?;
-    for row in stmt.query_map([], |row| {
-        Ok(SkillOverride {
-            name: row.get(0)?,
-            enabled: Some(row.get::<_, bool>(1)?),
-        })
-    })? {
-        skills.push(row?);
-    }
-    let mut groups = Vec::new();
-    let mut stmt = conn.prepare(
-        "SELECT group_name, enabled FROM skill_global_group_overrides ORDER BY group_name",
-    )?;
-    for row in stmt.query_map([], |row| {
-        Ok(SkillGroupOverride {
-            group: row.get(0)?,
-            group_id: None,
-            enabled: Some(row.get::<_, bool>(1)?),
-        })
-    })? {
-        groups.push(row?);
-    }
-    Ok(SkillOverrides { skills, groups })
-}
-
 fn read_agent_overrides_conn(conn: &Connection, agent_id: Uuid) -> AppResult<SkillOverrides> {
     let agent_id = agent_id.to_string();
     let mut skills = Vec::new();
     let mut stmt = conn.prepare("SELECT skill_name, enabled FROM skill_agent_overrides WHERE agent_id = ?1 ORDER BY skill_name")?;
-    for row in stmt.query_map([agent_id.clone()], |row| {
+    for row in stmt.query_map([agent_id], |row| {
         Ok(SkillOverride {
             name: row.get(0)?,
             enabled: Some(row.get::<_, bool>(1)?),
@@ -709,16 +510,5 @@ fn read_agent_overrides_conn(conn: &Connection, agent_id: Uuid) -> AppResult<Ski
     })? {
         skills.push(row?);
     }
-    let mut groups = Vec::new();
-    let mut stmt = conn.prepare("SELECT group_name, enabled FROM skill_agent_group_overrides WHERE agent_id = ?1 ORDER BY group_name")?;
-    for row in stmt.query_map([agent_id], |row| {
-        Ok(SkillGroupOverride {
-            group: row.get(0)?,
-            group_id: None,
-            enabled: Some(row.get::<_, bool>(1)?),
-        })
-    })? {
-        groups.push(row?);
-    }
-    Ok(SkillOverrides { skills, groups })
+    Ok(SkillOverrides { skills })
 }

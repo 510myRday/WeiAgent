@@ -137,10 +137,6 @@ pub async fn parse_skill(root: PathBuf) -> AppResult<SkillManifest> {
         updated_at: updated_at.to_rfc3339(),
         diagnostics: Vec::new(),
         enabled: true,
-        global_override: None,
-        group_override: None,
-        agent_override: None,
-        agent_group_override: None,
     })
 }
 
