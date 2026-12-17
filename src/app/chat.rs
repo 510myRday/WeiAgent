@@ -421,11 +421,7 @@ async fn normalize_history_for_llm(
         if message.role == ChatRole::Tool {
             message.content = normalize_stored_tool_result_for_llm(&message.content);
         }
-        if !supports_multimodal && !message.attachments.is_empty() {
-            append_text_only_attachment_references(&mut message.content, &message.attachments);
-            message.attachments.clear();
-        }
-        normalize_attachments_for_llm(&mut message.attachments).await?;
+        prepare_attachments_for_model(&mut message, supports_multimodal).await?;
 
         if message.role == ChatRole::Assistant
             && !message.attachments.is_empty()
@@ -467,6 +463,37 @@ async fn normalize_history_for_llm(
     Ok(normalized)
 }
 
+/// Prepare a transient message copy for a model request. Raster images are
+/// normalized for multimodal models. Other presentation-only formats, such as
+/// generated SVG files, remain available in persisted history while their
+/// metadata is handed to the model as text.
+pub(crate) async fn prepare_attachments_for_model(
+    message: &mut ChatMessage,
+    supports_multimodal: bool,
+) -> AppResult<()> {
+    if message.attachments.is_empty() {
+        return Ok(());
+    }
+    if !supports_multimodal {
+        append_text_only_attachment_references(&mut message.content, &message.attachments);
+        message.attachments.clear();
+        return Ok(());
+    }
+
+    let mut model_attachments = Vec::with_capacity(message.attachments.len());
+    let mut metadata_only = Vec::new();
+    for attachment in std::mem::take(&mut message.attachments) {
+        if SUPPORTED_IMAGE_TYPES.contains(&attachment.media_type.as_str()) {
+            model_attachments.push(attachment);
+        } else {
+            metadata_only.push(attachment);
+        }
+    }
+    append_text_only_attachment_references(&mut message.content, &metadata_only);
+    message.attachments = model_attachments;
+    normalize_attachments_for_llm(&mut message.attachments).await
+}
+
 pub(crate) fn append_text_only_attachment_references(
     content: &mut String,
     attachments: &[ImageAttachment],
@@ -478,7 +505,7 @@ pub(crate) fn append_text_only_attachment_references(
         content.push('\n');
     }
     content.push_str(
-        "Image references available to tools (the selected chat model cannot view them directly):",
+        "Image attachments kept outside model input (the selected chat model cannot view them directly):",
     );
     for attachment in attachments {
         content.push_str(&format!(
@@ -486,7 +513,7 @@ pub(crate) fn append_text_only_attachment_references(
             attachment.id, attachment.name, attachment.media_type
         ));
     }
-    content.push_str("\nUse generate_image with these attachment IDs when image editing or generation is requested.");
+    content.push_str("\nUse these attachment IDs only with tools that explicitly accept image references.");
 }
 
 /// Normalize tool messages written by older runs before they enter a new
@@ -737,5 +764,47 @@ mod tests {
         assert!(normalized[0].attachments.is_empty());
         assert!(normalized[0].content.contains("id=generated-image"));
         assert!(normalized[0].content.contains("generated.png"));
+    }
+
+    #[tokio::test]
+    async fn generated_svg_stays_in_history_without_entering_multimodal_input() {
+        let mut svg = image_attachment(ImageSource::Local {
+            path: "/missing/generated-poster.svg".to_string(),
+        });
+        svg.id = "generated-svg".to_string();
+        svg.name = "generated-poster.svg".to_string();
+        svg.media_type = "image/svg+xml".to_string();
+        let history = vec![ChatMessage {
+            id: Uuid::new_v4(),
+            agent_id: Uuid::new_v4(),
+            conversation_id: Uuid::new_v4(),
+            role: ChatRole::Tool,
+            content: "{\"status\":\"completed\"}".to_string(),
+            reasoning_content: None,
+            openai_response_items: Vec::new(),
+            status: ChatMessageStatus::Done,
+            created_at: Utc::now(),
+            tool_calls: None,
+            tool_call_id: Some("generate-image-call".to_string()),
+            attachments: vec![image_attachment(ImageSource::Base64 { data: png_data() }), svg],
+            usage: None,
+            shortcut_actions: Vec::new(),
+            system_event: None,
+        }];
+
+        let normalized = normalize_history_for_llm(history, true)
+            .await
+            .expect("generated SVG must not break multimodal history normalization");
+
+        assert_eq!(normalized.len(), 1);
+        assert_eq!(normalized[0].attachments.len(), 1);
+        assert_eq!(normalized[0].attachments[0].media_type, "image/png");
+        assert!(matches!(
+            normalized[0].attachments[0].source,
+            ImageSource::Base64 { .. }
+        ));
+        assert!(normalized[0].content.contains("id=generated-svg"));
+        assert!(normalized[0].content.contains("generated-poster.svg"));
+        assert!(normalized[0].content.contains("kept outside model input"));
     }
 }

@@ -343,13 +343,19 @@ test('image providers show image request fields instead of text model pricing', 
 
   await user.click(screen.getAllByRole('button', { name: '创建提供商' })[0]);
   await user.click(screen.getByRole('button', { name: /自定义连接/ }));
-  await user.selectOptions(screen.getByLabelText(/^接口模式/), 'openai_images');
+  const protocol = screen.getByLabelText(/^接口模式/);
+  expect(within(protocol).getByRole('group', { name: '聊天接口' })).toBeInTheDocument();
+  expect(within(protocol).getByRole('group', { name: '图片接口' })).toBeInTheDocument();
+  await user.selectOptions(protocol, 'openai_images');
   await user.type(screen.getByLabelText(/^模型 ID/), 'gpt-image-2');
 
   const size = screen.getByLabelText('gpt-image-2 尺寸');
   const count = screen.getByLabelText('gpt-image-2 数量');
   expect(size).toBeInTheDocument();
-  expect(screen.getByLabelText('gpt-image-2 质量')).toBeInTheDocument();
+  const quality = screen.getByLabelText('gpt-image-2 质量');
+  expect(quality).toBeInTheDocument();
+  expect(within(quality).getByRole('option', { name: '超高' })).toBeInTheDocument();
+  expect(within(quality).getByRole('option', { name: '最高' })).toBeInTheDocument();
   expect(count).toBeInTheDocument();
   expect(within(count).getByRole('option', { name: '无' })).toBeInTheDocument();
   expect(within(size).getByRole('option', { name: '无' })).toBeInTheDocument();
@@ -358,7 +364,10 @@ test('image providers show image request fields instead of text model pricing', 
   await user.selectOptions(count, '');
   expect(size).toHaveValue('');
   expect(count).toHaveValue('');
-  expect(screen.getByLabelText('gpt-image-2 格式')).toBeInTheDocument();
+  const outputFormat = screen.getByLabelText('gpt-image-2 格式');
+  expect(outputFormat).toBeInTheDocument();
+  expect(within(outputFormat).getByRole('option', { name: 'GIF' })).toBeInTheDocument();
+  expect(within(outputFormat).getByRole('option', { name: 'SVG' })).toBeInTheDocument();
   expect(screen.getByLabelText('gpt-image-2 背景')).toBeInTheDocument();
   expect(screen.getByLabelText('gpt-image-2 风格')).not.toBeDisabled();
   expect(screen.getByLabelText('gpt-image-2 响应格式')).not.toBeDisabled();

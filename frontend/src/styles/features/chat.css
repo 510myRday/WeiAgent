@@ -2271,8 +2271,8 @@
 }
 
 .composer-box:focus-within {
-  border-color: var(--border-focus);
-  box-shadow: 0 5px 18px rgba(22, 34, 28, 0.065), 0 0 0 3px rgba(7, 193, 96, 0.08);
+  border-color: var(--border-hover);
+  box-shadow: 0 5px 18px rgba(22, 34, 28, 0.065);
 }
 
 .composer-box.is-dragging-files {

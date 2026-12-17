@@ -34,8 +34,10 @@ pub enum ApiKeyStrategy {
     Random,
 }
 
+pub const DEFAULT_CONTEXT_SIZE: u32 = 256_000;
+
 fn default_context_size() -> u32 {
-    128_000
+    DEFAULT_CONTEXT_SIZE
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -69,7 +71,7 @@ pub struct ModelConfig {
     pub multimodal: bool,
     #[serde(default)]
     pub thinking: bool,
-    /// Model context window size in tokens. Defaults to 128K.
+    /// Model context window size in tokens. Defaults to 256K.
     #[serde(default = "default_context_size")]
     pub context_size: u32,
     #[serde(default)]
@@ -414,11 +416,11 @@ mod tests {
 
         assert_eq!(config.cache_write_price, None);
         assert_eq!(config.cache_read_price, Some(0.25));
-        assert_eq!(config.context_size, 128_000);
+        assert_eq!(config.context_size, 256_000);
 
         let serialized = serde_json::to_value(config).unwrap();
         assert_eq!(serialized["cache_read_price"], 0.25);
-        assert_eq!(serialized["context_size"], 128_000);
+        assert_eq!(serialized["context_size"], 256_000);
     }
 
     #[test]

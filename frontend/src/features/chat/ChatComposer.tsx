@@ -37,6 +37,7 @@ import { AvatarBadge } from '../../components/AvatarPicker';
 import { agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
 import { Button, Dialog, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { useI18n } from '../../i18n';
+import { DEFAULT_CONTEXT_SIZE } from '../../modelDefaults';
 import { readChatDraft, writeChatDraft } from './chatDrafts';
 import { Menu } from '../../components/ui/Menu';
 import { readComposerDraft, writeComposerDraft, type ComposerDraft } from './composerDrafts';
@@ -868,7 +869,7 @@ function ContextUsageRing({
   detailUsed: string;
   detailStats: string;
 }) {
-  const safeLimit = Math.max(1, Math.floor(limit) || 128000);
+  const safeLimit = Math.max(1, Math.floor(limit) || DEFAULT_CONTEXT_SIZE);
   const safeUsed = Math.max(0, used);
   const ratio = Math.min(1, safeUsed / safeLimit);
   const size = 16;
@@ -922,7 +923,7 @@ function formatTokenCount(value: number, locale: string): string {
 }
 
 function formatUsagePercent(used: number, limit: number): number {
-  const safeLimit = Math.max(1, Math.floor(limit) || 128000);
+  const safeLimit = Math.max(1, Math.floor(limit) || DEFAULT_CONTEXT_SIZE);
   const safeUsed = Math.max(0, used);
   return Math.min(100, Math.round((safeUsed / safeLimit) * 100));
 }

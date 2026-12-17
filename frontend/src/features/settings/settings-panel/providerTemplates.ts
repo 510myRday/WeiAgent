@@ -80,6 +80,17 @@ export const PROTOCOL_PRESETS: ProtocolPreset[] = [
   },
 ];
 
+export const PROTOCOL_GROUPS: Array<{ labelKey: string; types: ProviderType[] }> = [
+  {
+    labelKey: 'provider.protocolGroup.chat',
+    types: ['openai_compatible', 'openai_responses', 'anthropic_messages', 'google_gemini'],
+  },
+  {
+    labelKey: 'provider.protocolGroup.image',
+    types: ['openai_images'],
+  },
+];
+
 export const protocolPresetByType = Object.fromEntries(
   PROTOCOL_PRESETS.map((preset) => [preset.type, preset]),
 ) as Record<ProviderType, ProtocolPreset>;

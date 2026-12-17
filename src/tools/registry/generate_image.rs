@@ -533,6 +533,7 @@ fn extension_for_media_type(media_type: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "image/gif" => "gif",
+        "image/svg+xml" => "svg",
         _ => "png",
     }
 }

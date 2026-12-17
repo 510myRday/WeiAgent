@@ -56,7 +56,7 @@ const chatToolCallSchema = looseObject({
 const imageAttachmentSchema = looseObject({
   id: string(),
   name: string(),
-  media_type: picklist(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  media_type: picklist(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']),
   is_mask: optional(boolean()),
   source_type: picklist(['base64', 'url', 'local']),
   data: optional(string()),

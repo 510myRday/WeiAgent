@@ -161,8 +161,8 @@
 
 .search-input:focus-within {
   border-color: var(--color-primary);
-  outline: 2px solid var(--color-primary-deep);
-  outline-offset: 3px;
+  outline: 2px solid transparent;
+  outline-offset: 0;
 }
 
 .toggle-switch {

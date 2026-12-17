@@ -33,6 +33,7 @@ pub enum ThinkingLevel {
     Medium,
     High,
     XHigh,
+    Max,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

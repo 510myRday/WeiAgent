@@ -1812,19 +1812,15 @@ async fn store_tool_result(
             .await?;
     }
     let mut message_for_llm = tool_message;
-    if model_supports_multimodal(prepared) {
-        // Persisted tool attachments remain file-backed, but the next chat
-        // completion needs self-contained image data. Normalize only the
-        // transient copy so history and frontend rendering keep using the
-        // compact local attachment references.
-        crate::app::chat::normalize_attachments_for_llm(&mut message_for_llm.attachments).await?;
-    } else if !message_for_llm.attachments.is_empty() {
-        crate::app::chat::append_text_only_attachment_references(
-            &mut message_for_llm.content,
-            &message_for_llm.attachments,
-        );
-        message_for_llm.attachments.clear();
-    }
+    // Persisted tool attachments remain file-backed, but the next chat
+    // completion needs self-contained raster image data. Normalize only the
+    // transient copy so history and frontend rendering keep using the compact
+    // local attachment references.
+    crate::app::chat::prepare_attachments_for_model(
+        &mut message_for_llm,
+        model_supports_multimodal(prepared),
+    )
+    .await?;
     Ok(message_for_llm)
 }
 

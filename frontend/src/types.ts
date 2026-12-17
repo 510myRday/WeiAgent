@@ -45,7 +45,7 @@ export type ModelConfig = {
   model_id: string;
   multimodal: boolean;
   thinking: boolean;
-  /** Context window size in tokens. Defaults to 128000 (128K). */
+  /** Context window size in tokens. Defaults to 256000 (256K). */
   context_size: number;
   input_price?: number;
   output_price?: number;
@@ -164,12 +164,12 @@ export type Conversation = {
 };
 
 export type ChatRole = 'user' | 'assistant' | 'tool';
-export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'x_high';
+export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'x_high' | 'max';
 
 export type ImageAttachment = {
   id: string;
   name: string;
-  media_type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  media_type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'image/svg+xml';
   is_mask?: boolean;
 } & (
   | { source_type: 'base64'; data: string }

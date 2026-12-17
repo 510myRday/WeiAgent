@@ -212,27 +212,30 @@ fn build_anthropic_request(
                 let call_id = message.tool_call_id.as_deref().ok_or_else(|| {
                     AppError::Llm("stored tool message is missing tool_call_id".to_string())
                 })?;
-                let content = json!(message.content);
-                ("user", {
-                    let mut blocks = vec![json!({
+                let content = if message.attachments.is_empty() {
+                    json!(message.content)
+                } else {
+                    let mut content = Vec::with_capacity(message.attachments.len() + 1);
+                    if !message.content.is_empty() {
+                        content.push(json!({"type": "text", "text": message.content}));
+                    }
+                    content.extend(message.attachments.iter().map(|attachment| match &attachment.source {
+                        ImageSource::Base64 { data } => json!({
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": attachment.media_type, "data": data}
+                        }),
+                        ImageSource::Url { url } | ImageSource::Local { path: url } => json!({
+                            "type": "image",
+                            "source": {"type": "url", "url": url}
+                        }),
+                    }));
+                    Value::Array(content)
+                };
+                ("user", vec![json!({
                     "type": "tool_result",
                     "tool_use_id": call_id,
                     "content": content,
-                    })];
-                    if !message.attachments.is_empty() {
-                        blocks.extend(message.attachments.iter().map(|attachment| match &attachment.source {
-                                ImageSource::Base64 { data } => json!({
-                                    "type": "image",
-                                    "source": {"type": "base64", "media_type": attachment.media_type, "data": data}
-                                }),
-                                ImageSource::Url { url } | ImageSource::Local { path: url } => json!({
-                                    "type": "image",
-                                    "source": {"type": "url", "url": url}
-                                }),
-                            }));
-                    }
-                    blocks
-                })
+                })])
             }
         };
         if blocks.is_empty() {
@@ -281,7 +284,8 @@ fn build_anthropic_request(
                         ThinkingLevel::Low => "low",
                         ThinkingLevel::Medium => "medium",
                         ThinkingLevel::High => "high",
-                        ThinkingLevel::XHigh => "max",
+                        ThinkingLevel::XHigh => "xhigh",
+                        ThinkingLevel::Max => "max",
                         ThinkingLevel::Off => unreachable!(),
                     }
                 }),
@@ -296,6 +300,7 @@ fn build_anthropic_request(
                         ThinkingLevel::Medium => 4096,
                         ThinkingLevel::High => 8192,
                         ThinkingLevel::XHigh => 16384,
+                        ThinkingLevel::Max => 24576,
                         ThinkingLevel::Off => unreachable!(),
                     }
                 }),
@@ -354,7 +359,21 @@ fn context_1m_enabled(provider: &ModelProvider, model_id: &str) -> bool {
 
 fn supports_adaptive_thinking(model_id: &str) -> bool {
     let normalized = model_id.to_ascii_lowercase();
-    normalized.contains("4-6") || normalized.contains("4.6")
+    let Some(after_claude) = normalized.split_once("claude-").map(|(_, value)| value) else {
+        return normalized.contains("4-6") || normalized.contains("4.6");
+    };
+    let mut numbers = after_claude.split(['-', '.']).filter_map(|part| {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        (!digits.is_empty())
+            .then(|| digits.parse::<u32>().ok())
+            .flatten()
+    });
+    let Some(major) = numbers.next() else {
+        return false;
+    };
+    // Date snapshots such as `claude-sonnet-4-20250514` are not minor versions.
+    let minor = numbers.next().filter(|minor| *minor < 100).unwrap_or(0);
+    major > 4 || (major == 4 && minor >= 6)
 }
 
 fn parse_anthropic_output(value: &Value) -> AppResult<ChatCompletionOutput> {
@@ -404,22 +423,35 @@ fn parse_anthropic_output(value: &Value) -> AppResult<ChatCompletionOutput> {
 }
 
 fn parse_anthropic_usage(value: &Value) -> TokenUsage {
-    let input = value["input_tokens"].as_u64().unwrap_or(0);
-    let write = value["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-    let read = value["cache_read_input_tokens"].as_u64().unwrap_or(0);
-    TokenUsage {
-        input_tokens: input,
-        output_tokens: value["output_tokens"].as_u64().unwrap_or(0),
-        cache_write_tokens: write,
-        cache_read_tokens: read,
-        total_prompt_tokens: input.saturating_add(write).saturating_add(read),
-        uncached_input_tokens: input,
-        cache_hit_ratio: if input.saturating_add(read) == 0 {
-            0.0
-        } else {
-            read as f64 / input.saturating_add(read) as f64
-        },
-    }
+    let mut usage = TokenUsage::default();
+    merge_anthropic_usage(value, &mut usage);
+    usage
+}
+
+/// Stream usage fields are cumulative. `message_start` seeds the input and
+/// cache counters, while `message_delta` normally advances output tokens and
+/// may omit unchanged input counters. Merge only fields present as numbers.
+fn merge_anthropic_usage(value: &Value, usage: &mut TokenUsage) {
+    let update = |field: &str, target: &mut u64| {
+        if let Some(value) = value[field].as_u64() {
+            *target = value;
+        }
+    };
+    update("input_tokens", &mut usage.input_tokens);
+    update("output_tokens", &mut usage.output_tokens);
+    update("cache_creation_input_tokens", &mut usage.cache_write_tokens);
+    update("cache_read_input_tokens", &mut usage.cache_read_tokens);
+    usage.uncached_input_tokens = usage.input_tokens;
+    usage.total_prompt_tokens = usage
+        .input_tokens
+        .saturating_add(usage.cache_write_tokens)
+        .saturating_add(usage.cache_read_tokens);
+    usage.cache_hit_ratio = if usage.input_tokens.saturating_add(usage.cache_read_tokens) == 0 {
+        0.0
+    } else {
+        usage.cache_read_tokens as f64
+            / usage.input_tokens.saturating_add(usage.cache_read_tokens) as f64
+    };
 }
 
 fn validate_anthropic_stop_reason(reason: Option<&str>) -> AppResult<()> {
@@ -465,7 +497,8 @@ impl AnthropicStreamParser {
     fn parse_event(&mut self, value: &Value) -> Vec<AppResult<StreamEvent>> {
         match value["type"].as_str() {
             Some("message_start") => {
-                self.usage = parse_anthropic_usage(&value["message"]["usage"]);
+                self.usage = TokenUsage::default();
+                merge_anthropic_usage(&value["message"]["usage"], &mut self.usage);
                 Vec::new()
             }
             Some("content_block_start") => {
@@ -572,10 +605,7 @@ impl AnthropicStreamParser {
                 if let Some(reason) = value["delta"]["stop_reason"].as_str() {
                     self.stop_reason = Some(reason.to_string());
                 }
-                let usage = parse_anthropic_usage(&value["usage"]);
-                if usage.output_tokens > 0 {
-                    self.usage.output_tokens = usage.output_tokens;
-                }
+                merge_anthropic_usage(&value["usage"], &mut self.usage);
                 Vec::new()
             }
             Some("message_stop") => self.finish(),
@@ -946,6 +976,135 @@ mod tests {
         );
         let events = parser.parse_line(r#"data: {"type":"message_stop"}"#);
         assert!(events.into_iter().next().unwrap().is_err());
+    }
+
+    #[test]
+    fn adaptive_thinking_covers_current_claude_families_and_effort_names() {
+        for model in [
+            "claude-sonnet-4-6",
+            "claude-sonnet-4-6@20260205",
+            "claude-sonnet-4-6-v1:0",
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+            "claude-sonnet-5",
+            "claude-haiku-5-5",
+        ] {
+            assert!(supports_adaptive_thinking(model), "{model}");
+        }
+        for model in [
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-20250514",
+            "claude-opus-4-20250514",
+            "claude-sonnet-4-5-20250929",
+        ] {
+            assert!(!supports_adaptive_thinking(model), "{model}");
+        }
+
+        let (mut agent, messages) = fixture();
+        agent.model_id = "claude-opus-5-5".to_string();
+        let request = build_anthropic_request(
+            &agent,
+            &test_provider(),
+            &messages,
+            true,
+            "system",
+            &Value::Null,
+            None,
+            Some(ThinkingLevel::XHigh),
+        )
+        .unwrap();
+        assert_eq!(request["thinking"]["type"], "adaptive");
+        assert_eq!(request["output_config"]["effort"], "xhigh");
+
+        let request = build_anthropic_request(
+            &agent,
+            &test_provider(),
+            &messages,
+            true,
+            "system",
+            &Value::Null,
+            None,
+            Some(ThinkingLevel::Max),
+        )
+        .unwrap();
+        assert_eq!(request["output_config"]["effort"], "max");
+
+        agent.model_id = "claude-sonnet-4-5".to_string();
+        let request = build_anthropic_request(
+            &agent,
+            &test_provider(),
+            &messages,
+            true,
+            "system",
+            &Value::Null,
+            None,
+            Some(ThinkingLevel::Medium),
+        )
+        .unwrap();
+        assert_eq!(request["thinking"]["type"], "enabled");
+        assert_eq!(request["thinking"]["budget_tokens"], 4096);
+    }
+
+    #[test]
+    fn stream_usage_merges_cumulative_message_delta_fields() {
+        let mut parser = AnthropicStreamParser::new();
+        parser.parse_line(
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_creation_input_tokens":10,"cache_read_input_tokens":20,"output_tokens":1}}}"#,
+        );
+        parser.parse_line(
+            r#"data: {"type":"message_delta","usage":{"input_tokens":null,"cache_creation_input_tokens":null,"cache_read_input_tokens":25,"output_tokens":30}}"#,
+        );
+        let events = parser.parse_line(r#"data: {"type":"message_stop"}"#);
+        let usage = events
+            .into_iter()
+            .filter_map(Result::ok)
+            .find_map(|event| match event {
+                StreamEvent::Usage(usage) => Some(usage),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.cache_write_tokens, 10);
+        assert_eq!(usage.cache_read_tokens, 25);
+        assert_eq!(usage.total_prompt_tokens, 135);
+        assert_eq!(usage.output_tokens, 30);
+    }
+
+    #[test]
+    fn embeds_tool_result_images_inside_the_tool_result_block() {
+        let (agent, mut messages) = fixture();
+        messages[1].attachments.push(crate::domain::ImageAttachment {
+            id: "tool-image".to_string(),
+            name: "result.png".to_string(),
+            media_type: "image/png".to_string(),
+            is_mask: false,
+            source: ImageSource::Base64 {
+                data: "aGVsbG8=".to_string(),
+            },
+        });
+        let request = build_anthropic_request(
+            &agent,
+            &test_provider(),
+            &messages,
+            false,
+            "system",
+            &Value::Null,
+            None,
+            Some(ThinkingLevel::High),
+        )
+        .unwrap();
+        let tool_result = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .find(|block| block["type"] == "tool_result")
+            .unwrap();
+        let content = tool_result["content"].as_array().unwrap();
+        assert!(content.iter().any(|block| block["type"] == "text"));
+        assert!(content.iter().any(|block| {
+            block["type"] == "image" && block["source"]["type"] == "base64"
+        }));
     }
 
     #[test]

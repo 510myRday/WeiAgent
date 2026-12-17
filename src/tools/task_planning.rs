@@ -206,55 +206,21 @@ impl AgentTool for TaskPlanningTool {
                         };
                     }
                 };
-                let planning_id = match (provided_planning_id, active_plan.as_ref()) {
-                    (Some(value), Some(active_plan)) if value == active_plan.public_id() => {
-                        Some(active_plan.planning_id)
+                let (planning_id, mut plan) = match (provided_planning_id, active_plan) {
+                    (Some(value), Some(plan)) if value == plan.public_id() => {
+                        (plan.planning_id, plan)
                     }
-                    (Some(value), Some(active_plan)) => Uuid::parse_str(value)
+                    (Some(value), Some(plan)) => match Uuid::parse_str(value)
                         .ok()
-                        .filter(|value| *value == active_plan.planning_id),
-                    _ => None,
+                        .filter(|value| *value == plan.planning_id)
+                    {
+                        Some(planning_id) => (planning_id, plan),
+                        None => return plan_identity_blocked(provided_planning_id, Some(&plan)),
+                    },
+                    (provided_planning_id, active_plan) => {
+                        return plan_identity_blocked(provided_planning_id, active_plan.as_ref());
+                    }
                 };
-                if planning_id != active_plan.as_ref().map(|plan| plan.planning_id) {
-                    let has_provided_id = provided_planning_id.is_some();
-                    let (code, reason) = match active_plan.as_ref() {
-                        Some(active_plan) if has_provided_id => (
-                            "PlanningIdInvalid",
-                            format!(
-                                "本次 set_status 的 planning_id 无效，或不属于当前会话。请使用当前 active 计划的 planning_id 重试：{}",
-                                active_plan.public_id()
-                            ),
-                        ),
-                        Some(active_plan) => (
-                            "PlanningRequired",
-                            format!(
-                                "本次 set_status 缺少 planning_id。请使用当前 active 计划的 planning_id 重试：{}",
-                                active_plan.public_id()
-                            ),
-                        ),
-                        None if has_provided_id => (
-                            "PlanningIdInvalid",
-                            "本次 set_status 提供的 planning_id 无效，当前会话也没有 active 任务计划。请先调用 task_planning 创建计划，再使用新返回的 planning_id 重试。"
-                                .to_string(),
-                        ),
-                        None => (
-                            "PlanningRequired",
-                            "当前会话没有 active 任务计划，请先调用 task_planning 创建计划。"
-                                .to_string(),
-                        ),
-                    };
-                    return ToolResult::Blocked {
-                        reason,
-                        code: Some(code.to_string()),
-                        details: Some(serde_json::json!({
-                            "tool": TASK_PLANNING_TOOL_NAME,
-                            "provided_planning_id": provided_planning_id,
-                            "active_planning_id": active_plan.as_ref().map(|plan| plan.public_id()),
-                            "required_argument": "planning_id"
-                        })),
-                    };
-                }
-                let planning_id = planning_id.expect("active plan identity was checked above");
                 let Some(status) = args.status else {
                     return ToolResult::Error {
                         message: "task_planning set_status requires status".to_string(),
@@ -263,19 +229,6 @@ impl AgentTool for TaskPlanningTool {
                 let items = match normalize_item_indexes(args.item.as_ref(), "set_status") {
                     Ok(items) => items,
                     Err(message) => return ToolResult::Error { message },
-                };
-                let Some(mut plan) = active_plan else {
-                    return ToolResult::Blocked {
-                        reason: "当前 active 任务计划已经不存在，请先调用 task_planning 创建计划。"
-                            .to_string(),
-                        code: Some("PlanningRequired".to_string()),
-                        details: Some(serde_json::json!({
-                            "tool": TASK_PLANNING_TOOL_NAME,
-                            "provided_planning_id": provided_planning_id,
-                            "active_planning_id": null,
-                            "required_argument": "planning_id"
-                        })),
-                    };
                 };
                 if let Err(message) = validate_item_indexes(&items, plan.plan.len()) {
                     return ToolResult::Error { message };
@@ -355,6 +308,48 @@ impl AgentTool for TaskPlanningTool {
                 updated
             }
         }
+    }
+}
+
+fn plan_identity_blocked(
+    provided_planning_id: Option<&str>,
+    active_plan: Option<&TaskPlan>,
+) -> ToolResult {
+    let has_provided_id = provided_planning_id.is_some();
+    let (code, reason) = match active_plan {
+        Some(active_plan) if has_provided_id => (
+            "PlanningIdInvalid",
+            format!(
+                "本次 set_status 的 planning_id 无效，或不属于当前会话。请使用当前 active 计划的 planning_id 重试：{}",
+                active_plan.public_id()
+            ),
+        ),
+        Some(active_plan) => (
+            "PlanningRequired",
+            format!(
+                "本次 set_status 缺少 planning_id。请使用当前 active 计划的 planning_id 重试：{}",
+                active_plan.public_id()
+            ),
+        ),
+        None if has_provided_id => (
+            "PlanningIdInvalid",
+            "本次 set_status 提供的 planning_id 无效，当前会话也没有 active 任务计划。请先调用 task_planning 创建计划，再使用新返回的 planning_id 重试。"
+                .to_string(),
+        ),
+        None => (
+            "PlanningRequired",
+            "当前会话没有 active 任务计划，请先调用 task_planning 创建计划。".to_string(),
+        ),
+    };
+    ToolResult::Blocked {
+        reason,
+        code: Some(code.to_string()),
+        details: Some(serde_json::json!({
+            "tool": TASK_PLANNING_TOOL_NAME,
+            "provided_planning_id": provided_planning_id,
+            "active_planning_id": active_plan.map(|plan| plan.public_id()),
+            "required_argument": "planning_id"
+        })),
     }
 }
 
@@ -906,6 +901,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(retained, 1);
+    }
+
+    #[tokio::test]
+    async fn set_status_without_an_active_plan_is_blocked_instead_of_panicking() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(temp_dir.path()).await.unwrap());
+        let conversation_id = Uuid::new_v4();
+        let tool = TaskPlanningTool;
+
+        for (planning_id, expected_code) in [
+            (None, "PlanningRequired"),
+            (Some("abc123"), "PlanningIdInvalid"),
+        ] {
+            let mut arguments = serde_json::json!({
+                "action": "set_status",
+                "item": 1,
+                "status": "completed"
+            });
+            if let Some(planning_id) = planning_id {
+                arguments["planning_id"] = serde_json::json!(planning_id);
+            }
+            let result = tool
+                .execute(arguments, context(store.clone(), conversation_id))
+                .await;
+            let ToolResult::Blocked { code, details, .. } = result else {
+                panic!("expected set_status without an active plan to be blocked");
+            };
+            assert_eq!(code.as_deref(), Some(expected_code));
+            assert_eq!(details.unwrap()["active_planning_id"], serde_json::Value::Null);
+        }
+    }
+
+    #[tokio::test]
+    async fn set_status_with_stale_planning_id_after_completion_is_blocked() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(temp_dir.path()).await.unwrap());
+        let conversation_id = Uuid::new_v4();
+        let tool = TaskPlanningTool;
+
+        let created = tool
+            .execute(
+                serde_json::json!({
+                    "action": "create",
+                    "explanation": "Complete plan then reuse stale id",
+                    "plan": [{"step": "First", "status": "in_progress"}]
+                }),
+                context(store.clone(), conversation_id),
+            )
+            .await;
+        let ToolResult::Completed { stdout, .. } = created else {
+            panic!("expected plan creation to succeed");
+        };
+        let planning_id = serde_json::from_str::<serde_json::Value>(&stdout).unwrap()["planning_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let completed = tool
+            .execute(
+                serde_json::json!({
+                    "action": "set_status",
+                    "planning_id": planning_id,
+                    "item": 1,
+                    "status": "completed"
+                }),
+                context(store.clone(), conversation_id),
+            )
+            .await;
+        assert!(matches!(completed, ToolResult::Completed { .. }));
+        assert_eq!(store.read_task_plan(conversation_id).await.unwrap(), None);
+
+        let stale = tool
+            .execute(
+                serde_json::json!({
+                    "action": "set_status",
+                    "planning_id": planning_id,
+                    "item": 1,
+                    "status": "completed"
+                }),
+                context(store.clone(), conversation_id),
+            )
+            .await;
+        let ToolResult::Blocked { code, details, .. } = stale else {
+            panic!("expected stale planning_id to be blocked");
+        };
+        assert_eq!(code.as_deref(), Some("PlanningIdInvalid"));
+        let details = details.unwrap();
+        assert_eq!(details["provided_planning_id"], planning_id);
+        assert_eq!(details["active_planning_id"], serde_json::Value::Null);
     }
 
     #[tokio::test]

@@ -130,19 +130,19 @@ fn build_openai_responses_request(
                 }));
             }
             ChatRole::Assistant => {
-                input.extend(
-                    message
-                        .openai_response_items
-                        .iter()
-                        .filter(|item| {
-                            item["type"] == "reasoning"
-                                && item["encrypted_content"]
-                                    .as_str()
-                                    .is_some_and(|content| !content.is_empty())
-                        })
-                        .cloned(),
-                );
-                if !message.content.is_empty() {
+                let replayed = message
+                    .openai_response_items
+                    .iter()
+                    .filter_map(responses_replay_item)
+                    .collect::<Vec<_>>();
+                let has_message = replayed
+                    .iter()
+                    .any(|item| item["type"].as_str() == Some("message"));
+                let has_function_calls = replayed
+                    .iter()
+                    .any(|item| item["type"].as_str() == Some("function_call"));
+                input.extend(replayed);
+                if !has_message && !message.content.is_empty() {
                     input.push(json!({
                         "type": "message",
                         "role": "assistant",
@@ -152,26 +152,24 @@ fn build_openai_responses_request(
                         }],
                     }));
                 }
-                for call in message_tool_calls(message)? {
-                    input.push(json!({
-                        "type": "function_call",
-                        "call_id": call.id,
-                        "name": call.function.name,
-                        "arguments": call.function.arguments,
-                    }));
+                if !has_function_calls {
+                    for call in message_tool_calls(message)? {
+                        input.push(json!({
+                            "type": "function_call",
+                            "call_id": call.id,
+                            "name": call.function.name,
+                            "arguments": call.function.arguments,
+                        }));
+                    }
                 }
             }
             ChatRole::Tool => {
                 let call_id = message.tool_call_id.as_deref().ok_or_else(|| {
                     AppError::Llm("stored tool message is missing tool_call_id".to_string())
                 })?;
-                let output = json!(message.content);
-                input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": call_id,
-                    "output": output,
-                }));
-                if !message.attachments.is_empty() {
+                let output = if message.attachments.is_empty() {
+                    json!(message.content)
+                } else {
                     let mut content = Vec::with_capacity(message.attachments.len() + 1);
                     if !message.content.is_empty() {
                         content.push(json!({"type": "input_text", "text": message.content}));
@@ -183,12 +181,13 @@ fn build_openai_responses_request(
                             "detail": "original"
                         })
                     }));
-                    input.push(json!({
-                        "type": "message",
-                        "role": "user",
-                        "content": content,
-                    }));
-                }
+                    Value::Array(content)
+                };
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": output,
+                }));
             }
         }
     }
@@ -294,6 +293,27 @@ fn build_openai_responses_request(
     )
 }
 
+
+fn responses_replay_item(item: &Value) -> Option<Value> {
+    match item["type"].as_str() {
+        Some("reasoning")
+            if item["encrypted_content"]
+                .as_str()
+                .is_some_and(|content| !content.is_empty()) =>
+        {
+            Some(item.clone())
+        }
+        Some("message") if item["content"].is_array() => Some(item.clone()),
+        Some("function_call")
+            if item["call_id"].as_str().is_some_and(|id| !id.is_empty())
+                && item["name"].as_str().is_some_and(|name| !name.is_empty()) =>
+        {
+            Some(item.clone())
+        }
+        _ => None,
+    }
+}
+
 fn parse_openai_responses_output(value: &Value) -> AppResult<ChatCompletionOutput> {
     validate_openai_responses_status(value)?;
 
@@ -304,12 +324,27 @@ fn parse_openai_responses_output(value: &Value) -> AppResult<ChatCompletionOutpu
     for item in value["output"].as_array().into_iter().flatten() {
         match item["type"].as_str() {
             Some("message") => {
+                let mut has_text = false;
                 for block in item["content"].as_array().into_iter().flatten() {
                     if block["type"] == "output_text"
                         && let Some(text) = block["text"].as_str()
                     {
+                        has_text = true;
                         content.push_str(text);
                     }
+                    if block["type"] == "refusal"
+                        && let Some(refusal) = block["refusal"]
+                            .as_str()
+                            .filter(|refusal| !refusal.trim().is_empty())
+                    {
+                        return Err(AppError::Llm(format!(
+                            "OpenAI refused the request: {}",
+                            refusal.trim()
+                        )));
+                    }
+                }
+                if has_text {
+                    openai_response_items.push(item.clone());
                 }
             }
             Some("function_call") => {
@@ -325,6 +360,7 @@ fn parse_openai_responses_output(value: &Value) -> AppResult<ChatCompletionOutpu
                         arguments: item["arguments"].as_str().unwrap_or("{}").to_string(),
                     },
                 });
+                openai_response_items.push(item.clone());
             }
             Some("reasoning") => {
                 for summary in item["summary"].as_array().into_iter().flatten() {
@@ -382,6 +418,31 @@ fn validate_openai_responses_status(value: &Value) -> AppResult<()> {
     }
 }
 
+fn responses_stream_error(event_type: &str, value: &Value) -> AppError {
+    let response = &value["response"];
+    if event_type == "response.incomplete" {
+        let reason = response["incomplete_details"]["reason"]
+            .as_str()
+            .unwrap_or("unknown reason");
+        return AppError::Llm(format!(
+            "OpenAI Responses request was incomplete: {reason}"
+        ));
+    }
+    let error = response.get("error").unwrap_or(&value["error"]);
+    let message = error["message"]
+        .as_str()
+        .or_else(|| value["message"].as_str())
+        .unwrap_or("OpenAI Responses stream failed");
+    let code = error["code"]
+        .as_str()
+        .or_else(|| value["code"].as_str())
+        .filter(|code| !code.trim().is_empty());
+    AppError::Llm(code.map_or_else(
+        || message.to_string(),
+        |code| format!("{message} (code: {code})"),
+    ))
+}
+
 struct OpenAiResponsesStreamParser {
     saw_tool_calls: bool,
     finished: bool,
@@ -416,15 +477,50 @@ impl OpenAiResponsesStreamParser {
             Some("response.output_item.added") => self.function_item(value, false),
             Some("response.output_item.done") => {
                 let item = &value["item"];
-                if item["type"] == "reasoning"
-                    && item["encrypted_content"]
-                        .as_str()
-                        .is_some_and(|content| !content.is_empty())
-                {
-                    vec![Ok(StreamEvent::OpenAiResponseItem(item.clone()))]
-                } else {
-                    self.function_item(value, true)
+                match item["type"].as_str() {
+                    Some("reasoning")
+                        if item["encrypted_content"]
+                            .as_str()
+                            .is_some_and(|content| !content.is_empty()) =>
+                    {
+                        vec![Ok(StreamEvent::OpenAiResponseItem(item.clone()))]
+                    }
+                    Some("message") => {
+                        if let Some(refusal) = item["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find_map(|block| {
+                                (block["type"] == "refusal")
+                                    .then(|| block["refusal"].as_str())
+                                    .flatten()
+                            })
+                            .filter(|refusal| !refusal.trim().is_empty())
+                        {
+                            return vec![Err(AppError::Llm(format!(
+                                "OpenAI refused the request: {}",
+                                refusal.trim()
+                            )))];
+                        }
+                        vec![Ok(StreamEvent::OpenAiResponseItem(item.clone()))]
+                    }
+                    Some("function_call") => {
+                        let mut events = vec![Ok(StreamEvent::OpenAiResponseItem(item.clone()))];
+                        events.extend(self.function_item(value, true));
+                        events
+                    }
+                    _ => Vec::new(),
                 }
+            }
+            Some("response.refusal.delta") => {
+                let refusal = value["delta"]
+                    .as_str()
+                    .filter(|refusal| !refusal.trim().is_empty())
+                    .unwrap_or("the model declined the request");
+                vec![Err(AppError::Llm(format!(
+                    "OpenAI refused the request: {}",
+                    refusal.trim()
+                )))]
             }
             Some("response.function_call_arguments.delta") => {
                 let index = value["output_index"].as_u64().unwrap_or(0) as usize;
@@ -455,12 +551,8 @@ impl OpenAiResponsesStreamParser {
                 events.extend(self.finish());
                 events
             }
-            Some("response.failed" | "response.incomplete" | "error") => {
-                let message = value["error"]["message"]
-                    .as_str()
-                    .or_else(|| value["message"].as_str())
-                    .unwrap_or("OpenAI Responses stream failed");
-                vec![Err(AppError::Llm(message.to_string()))]
+            Some(event_type @ ("response.failed" | "response.incomplete" | "error")) => {
+                vec![Err(responses_stream_error(event_type, value))]
             }
             _ => Vec::new(),
         }
@@ -941,7 +1033,10 @@ mod tests {
         .unwrap();
         assert_eq!(output.content, "hello");
         assert_eq!(output.reasoning_content, "considering");
-        assert_eq!(output.openai_response_items.len(), 1);
+        assert_eq!(output.openai_response_items.len(), 3);
+        assert_eq!(output.openai_response_items[0]["type"], "reasoning");
+        assert_eq!(output.openai_response_items[1]["type"], "message");
+        assert_eq!(output.openai_response_items[2]["type"], "function_call");
         assert_eq!(
             output.openai_response_items[0]["encrypted_content"],
             "opaque-output"
@@ -973,6 +1068,124 @@ mod tests {
             StreamEvent::OpenAiResponseItem(item)
                 if item["encrypted_content"] == "opaque-stream"
         ));
+    }
+
+    #[test]
+    fn replays_phased_messages_and_calls_in_original_order_without_duplicates() {
+        let (agent, mut messages) = fixture();
+        let items = vec![
+            json!({
+                "id": "rs-1",
+                "type": "reasoning",
+                "summary": [],
+                "encrypted_content": "opaque"
+            }),
+            json!({
+                "id": "msg-commentary",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "phase": "commentary",
+                "content": [{"type": "output_text", "text": "checking"}]
+            }),
+            json!({
+                "id": "msg-final",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "phase": "final_answer",
+                "content": [{"type": "output_text", "text": "done"}]
+            }),
+            json!({
+                "id": "fc-1",
+                "type": "function_call",
+                "call_id": "call-1",
+                "name": "run",
+                "arguments": "{}"
+            }),
+        ];
+        messages[1].content = "done".to_string();
+        messages[1].openai_response_items = items.clone();
+        let request = build_openai_responses_request(
+            &agent,
+            &test_provider(),
+            &messages,
+            true,
+            "system",
+            &Value::Null,
+            None,
+            None,
+        )
+        .unwrap();
+        let input = request["input"].as_array().unwrap();
+        let positions = items
+            .iter()
+            .map(|item| input.iter().position(|value| value == item).unwrap())
+            .collect::<Vec<_>>();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(input[positions[1]]["phase"], "commentary");
+        assert_eq!(input[positions[2]]["phase"], "final_answer");
+        assert_eq!(
+            input
+                .iter()
+                .filter(|item| item["type"] == "function_call" && item["call_id"] == "call-1")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn embeds_tool_images_in_function_call_output() {
+        let (agent, mut messages) = fixture();
+        messages[2].attachments.push(crate::domain::ImageAttachment {
+            id: "tool-image".to_string(),
+            name: "result.png".to_string(),
+            media_type: "image/png".to_string(),
+            is_mask: false,
+            source: crate::domain::ImageSource::Base64 {
+                data: "aGVsbG8=".to_string(),
+            },
+        });
+        let request = build_openai_responses_request(
+            &agent,
+            &test_provider(),
+            &messages,
+            true,
+            "system",
+            &Value::Null,
+            None,
+            None,
+        )
+        .unwrap();
+        let output = request["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["type"] == "function_call_output")
+            .unwrap()["output"]
+            .as_array()
+            .unwrap();
+        assert!(output.iter().any(|block| block["type"] == "input_text"));
+        assert!(output.iter().any(|block| block["type"] == "input_image"));
+    }
+
+    #[test]
+    fn stream_surfaces_provider_failure_details_and_refusals() {
+        let mut parser = OpenAiResponsesStreamParser::new();
+        let events = parser.parse_line(
+            r#"data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"boom"}}}"#,
+        );
+        let error = events.into_iter().next().unwrap().unwrap_err();
+        assert!(error.to_string().contains("boom"));
+        assert!(error.to_string().contains("server_error"));
+
+        let events = parser.parse_line(
+            r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        );
+        assert!(events.into_iter().next().unwrap().unwrap_err().to_string().contains("max_output_tokens"));
+
+        let events = parser.parse_line(r#"data: {"type":"response.refusal.delta","delta":"cannot comply"}"#);
+        assert!(events.into_iter().next().unwrap().unwrap_err().to_string().contains("cannot comply"));
     }
 
     #[test]

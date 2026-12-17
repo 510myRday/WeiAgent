@@ -5,8 +5,9 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        ApiKeyStrategy, CreateModelProviderRequest, ImageModelConfig, ModelConfig, ModelProvider,
-        ModelProviderResponse, ProviderType, UpdateModelProviderRequest,
+        ApiKeyStrategy, CreateModelProviderRequest, DEFAULT_CONTEXT_SIZE, ImageModelConfig,
+        ModelConfig, ModelProvider, ModelProviderResponse, ProviderType,
+        UpdateModelProviderRequest,
         merge_api_keys_with_labels,
     },
     error::{AppError, AppResult},
@@ -291,7 +292,7 @@ fn default_model_config(model_id: &str, provider_type: &ProviderType) -> ModelCo
         model_id: model_id.to_string(),
         multimodal: false,
         thinking: false,
-        context_size: 128_000,
+        context_size: DEFAULT_CONTEXT_SIZE,
         input_price: None,
         output_price: None,
         cache_write_price: None,
@@ -342,12 +343,14 @@ fn normalize_image_options(options: &mut Option<ImageModelConfig>) -> AppResult<
     config.quality = normalized_enum(
         "image quality",
         config.quality.take(),
-        &["auto", "low", "medium", "high", "standard", "hd"],
+        &[
+            "auto", "low", "medium", "high", "xhigh", "max", "standard", "hd",
+        ],
     )?;
     config.output_format = normalized_enum(
         "image output_format",
         config.output_format.take(),
-        &["png", "jpeg", "webp"],
+        &["png", "jpeg", "webp", "gif", "svg"],
     )?;
     config.background = normalized_enum(
         "image background",
@@ -712,7 +715,7 @@ mod tests {
         assert_eq!(configs.len(), 2);
         assert_eq!(configs[0].model_id, "model-a");
         assert!(!configs[0].multimodal);
-        assert_eq!(configs[0].context_size, 128_000);
+        assert_eq!(configs[0].context_size, 256_000);
         assert_eq!(configs[1].model_id, "model-b");
         assert!(configs[1].multimodal);
         assert_eq!(configs[1].context_size, 200_000);
@@ -800,6 +803,39 @@ mod tests {
             }],
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn image_options_accept_current_quality_and_output_formats() {
+        for (quality, output_format) in [
+            ("xhigh", "gif"),
+            ("max", "svg"),
+            ("auto", "png"),
+            ("high", "webp"),
+        ] {
+            let result = normalize_model_configs(
+                &["image-model".to_string()],
+                vec![ModelConfig {
+                    model_id: "image-model".to_string(),
+                    multimodal: false,
+                    thinking: false,
+                    context_size: 128_000,
+                    input_price: None,
+                    output_price: None,
+                    cache_write_price: None,
+                    cache_read_price: None,
+                    image_options: Some(ImageModelConfig {
+                        quality: Some(quality.to_string()),
+                        output_format: Some(output_format.to_string()),
+                        ..Default::default()
+                    }),
+                }],
+            )
+            .unwrap();
+            let options = result[0].image_options.as_ref().unwrap();
+            assert_eq!(options.quality.as_deref(), Some(quality));
+            assert_eq!(options.output_format.as_deref(), Some(output_format));
+        }
     }
 
     #[test]

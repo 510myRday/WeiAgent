@@ -46,7 +46,7 @@ For secrets or advanced fields, use a JSON file:
       "model_id": "MODEL_ID",
       "multimodal": false,
       "thinking": true,
-      "context_size": 128000,
+      "context_size": 256000,
       "input_price": null,
       "output_price": null
     }

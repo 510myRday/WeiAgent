@@ -112,7 +112,7 @@
     "openTask": "打开待办事项：{title}",
     "completeTask": "完成待办事项：{title}",
     "reopenTask": "重新打开待办事项：{title}",
-    "reminderSet": "已设提醒",
+    "reminderSet": "已设提醒：{time}",
     "dueAt": "截止时间：{time}",
     "unavailableAgent": "智能体已不可用",
     "unavailableGroup": "群聊已不可用",
@@ -341,7 +341,8 @@
       "low": "低",
       "medium": "中",
       "high": "高",
-      "x_high": "超高"
+      "x_high": "超高",
+      "max": "最大"
     },
     "contextUsage": "上下文 {used} / {limit}",
     "retryingByReason": {
@@ -1403,7 +1404,11 @@
       "url": "URL",
       "png": "PNG",
       "jpeg": "JPEG",
-      "webp": "WebP"
+      "webp": "WebP",
+      "xhigh": "超高",
+      "max": "最高",
+      "gif": "GIF",
+      "svg": "SVG"
     },
     "modelConfigurationEmpty": "在左侧输入模型 ID 后，这里会同步生成配置。",
     "model": "模型",
@@ -1415,7 +1420,7 @@
     "outputPrice": "输出",
     "cacheWritePrice": "缓存写入",
     "cacheReadPrice": "缓存读取",
-    "priceUnit": "价格单位：美元 / 百万 tokens。留空表示暂未设置。上下文单位：tokens，默认 128000（128K）。",
+    "priceUnit": "价格单位：美元 / 百万 tokens。留空表示暂未设置。上下文单位：tokens，默认 256000（256K）。",
     "modelsPlaceholder": "每行输入一个模型 ID",
     "modelsRequired": "必填，请至少配置一个模型",
     "fetchModels": "获取模型",
@@ -1562,6 +1567,10 @@
       "geminiShort": "Gemini",
       "openaiImages": "OpenAI Images API",
       "openaiImagesShort": "Images"
+    },
+    "protocolGroup": {
+      "chat": "聊天接口",
+      "image": "图片接口"
     }
   },
   "error": {

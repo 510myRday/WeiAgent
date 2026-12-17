@@ -157,11 +157,25 @@ fn build_gemini_request(
         .iter()
         .map(|message| message_tool_calls(message))
         .collect::<AppResult<Vec<_>>>()?;
-    let call_names: HashMap<&str, &str> = message_calls
-        .iter()
-        .flatten()
-        .map(|call| (call.id.as_str(), call.function.name.as_str()))
-        .collect();
+    let mut call_info: HashMap<String, (String, Option<String>)> = HashMap::new();
+    for (message, calls) in selected.iter().zip(&message_calls) {
+        let provider_call_ids = message
+            .openai_response_items
+            .iter()
+            .filter_map(|item| unwrap_provider_response_item(item, "gemini"))
+            .filter_map(|part| part.get("functionCall"))
+            .filter_map(|call| call["id"].as_str())
+            .collect::<Vec<_>>();
+        for call in calls {
+            let provider_id = provider_call_ids
+                .iter()
+                .find(|id| **id == call.id.as_str())
+                .map(|id| (*id).to_string());
+            call_info
+                .entry(call.id.clone())
+                .or_insert_with(|| (call.function.name.clone(), provider_id));
+        }
+    }
 
     let mut contents: Vec<Value> = Vec::new();
     for (message, calls) in selected.iter().zip(&message_calls) {
@@ -225,23 +239,36 @@ fn build_gemini_request(
                 let call_id = message.tool_call_id.as_deref().ok_or_else(|| {
                     AppError::Llm("stored tool message is missing tool_call_id".to_string())
                 })?;
-                let name = call_names.get(call_id).ok_or_else(|| {
+                let (name, provider_id) = call_info.get(call_id).ok_or_else(|| {
                     AppError::Llm(format!(
                         "stored tool result references unknown call id {call_id}"
                     ))
                 })?;
                 let response = normalize_gemini_tool_result(&message.content);
-                let mut tool_parts = vec![json!({
-                    "functionResponse": {
-                        "name": name,
-                        "response": response,
-                    }
-                })];
-                tool_parts.extend(message.attachments.iter().map(|attachment| match &attachment.source {
-                    ImageSource::Base64 { data } => json!({"inlineData": {"mimeType": attachment.media_type, "data": data}}),
-                    ImageSource::Url { url } | ImageSource::Local { path: url } => json!({"fileData": {"mimeType": attachment.media_type, "fileUri": url}}),
-                }));
-                ("user", tool_parts)
+                let mut function_response = json!({
+                    "name": name,
+                    "response": response,
+                });
+                if let Some(provider_id) = provider_id {
+                    function_response["id"] = json!(provider_id);
+                }
+                if !message.attachments.is_empty() {
+                    function_response["parts"] = json!(message.attachments.iter().map(|attachment| match &attachment.source {
+                        ImageSource::Base64 { data } => json!({
+                            "inlineData": {
+                                "mimeType": attachment.media_type,
+                                "data": data,
+                            }
+                        }),
+                        ImageSource::Url { url } | ImageSource::Local { path: url } => json!({
+                            "fileData": {
+                                "mimeType": attachment.media_type,
+                                "fileUri": url,
+                            }
+                        }),
+                    }).collect::<Vec<_>>());
+                }
+                ("user", vec![json!({"functionResponse": function_response})])
             }
         };
         if parts.is_empty() {
@@ -313,6 +340,7 @@ fn build_gemini_request(
 fn gemini_thinking_config(model_id: &str, level: ThinkingLevel) -> Option<Value> {
     let lower = model_id.to_ascii_lowercase();
     if lower.contains("2.5") {
+        let max_budget = if lower.contains("pro") { 32768 } else { 24576 };
         return Some(json!({
             "includeThoughts": true,
             "thinkingBudget": match level {
@@ -320,6 +348,7 @@ fn gemini_thinking_config(model_id: &str, level: ThinkingLevel) -> Option<Value>
                 ThinkingLevel::Medium => 4096,
                 ThinkingLevel::High => 8192,
                 ThinkingLevel::XHigh => 16384,
+                ThinkingLevel::Max => max_budget,
                 ThinkingLevel::Off => unreachable!(),
             }
         }));
@@ -336,10 +365,12 @@ fn gemini_thinking_config(model_id: &str, level: ThinkingLevel) -> Option<Value>
         json!({
             "includeThoughts": true,
             "thinkingLevel": match level {
-                ThinkingLevel::Low => "MINIMAL",
-                ThinkingLevel::Medium => "LOW",
-                ThinkingLevel::High => "MEDIUM",
-                ThinkingLevel::XHigh => "HIGH",
+                ThinkingLevel::Low => "LOW",
+                ThinkingLevel::Medium => "MEDIUM",
+                ThinkingLevel::High => "HIGH",
+                ThinkingLevel::XHigh => "XHIGH",
+                // Gemini currently tops out at XHIGH; map the app's Max level to it.
+                ThinkingLevel::Max => "XHIGH",
                 ThinkingLevel::Off => unreachable!(),
             }
         })
@@ -713,6 +744,9 @@ fn validate_gemini_finish_reason(reason: Option<&str>) -> AppResult<()> {
         Some("LANGUAGE") => Err(AppError::Llm(
             "Gemini response was blocked for unsupported language".to_string(),
         )),
+        Some("OTHER") => Err(AppError::Llm(
+            "Gemini response stopped for an unspecified reason".to_string(),
+        )),
         Some("BLOCKLIST") => Err(AppError::Llm(
             "Gemini response was blocked by blocklist".to_string(),
         )),
@@ -724,6 +758,45 @@ fn validate_gemini_finish_reason(reason: Option<&str>) -> AppResult<()> {
         )),
         Some("MALFORMED_FUNCTION_CALL") => Err(AppError::Llm(
             "Gemini response ended with a malformed function call".to_string(),
+        )),
+        Some("UNEXPECTED_TOOL_CALL") => Err(AppError::Llm(
+            "Gemini returned an unexpected or unavailable tool call".to_string(),
+        )),
+        Some("TOO_MANY_TOOL_CALLS") => Err(AppError::Llm(
+            "Gemini stopped after too many tool calls".to_string(),
+        )),
+        Some("MISSING_THOUGHT_SIGNATURE") => Err(AppError::Llm(
+            "Gemini rejected the request because a thought signature was missing".to_string(),
+        )),
+        Some("MALFORMED_RESPONSE") => Err(AppError::Llm(
+            "Gemini returned a malformed response".to_string(),
+        )),
+        Some("IMAGE_SAFETY") => Err(AppError::Llm(
+            "Gemini image generation was blocked by safety filters".to_string(),
+        )),
+        Some("IMAGE_PROHIBITED_CONTENT") => Err(AppError::Llm(
+            "Gemini image generation was blocked for prohibited content".to_string(),
+        )),
+        Some("IMAGE_RECITATION") => Err(AppError::Llm(
+            "Gemini image generation was blocked for recitation".to_string(),
+        )),
+        Some("IMAGE_OTHER") => Err(AppError::Llm(
+            "Gemini image generation stopped for an unspecified reason".to_string(),
+        )),
+        Some("NO_IMAGE") => Err(AppError::Llm(
+            "Gemini did not produce the requested image".to_string(),
+        )),
+        Some("CONTINUATION") => Err(AppError::Llm(
+            "Gemini response requires a continuation request to finish".to_string(),
+        )),
+        Some("ESCALATION") => Err(AppError::Llm(
+            "Gemini request was blocked by an escalation rule".to_string(),
+        )),
+        Some("PUP_LIMITED_DISABLED") => Err(AppError::Llm(
+            "Gemini generation was stopped because the account is limited or disabled".to_string(),
+        )),
+        Some("MODEL_ARMOR") => Err(AppError::Llm(
+            "Gemini response was blocked by Model Armor".to_string(),
         )),
         Some("FINISH_REASON_UNSPECIFIED") => Err(AppError::Llm(
             "Gemini response ended with an unspecified finish reason".to_string(),
@@ -946,6 +1019,22 @@ mod tests {
                 system_event: None,
             },
         );
+        messages[1].openai_response_items = vec![wrap_provider_response_item(
+            "gemini",
+            json!({
+                "functionCall": {"id": "call-1", "name": "run", "args": {}},
+                "thoughtSignature": "SIG-TOOL"
+            }),
+        )];
+        messages[2].attachments.push(crate::domain::ImageAttachment {
+            id: "tool-image".to_string(),
+            name: "result.png".to_string(),
+            media_type: "image/png".to_string(),
+            is_mask: false,
+            source: ImageSource::Base64 {
+                data: "aGVsbG8=".to_string(),
+            },
+        });
         let request = build_gemini_request(
             "gemini-3-pro",
             &provider,
@@ -958,19 +1047,28 @@ mod tests {
         .unwrap();
         assert_eq!(
             request["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "HIGH"
+            "XHIGH"
         );
-        assert!(
-            request["contents"]
+        assert!(request["contents"].as_array().unwrap().iter().any(|message| {
+            message["parts"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|message| message["parts"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|part| part.get("functionResponse").is_some()))
+                .any(|part| part["functionResponse"]["id"] == "call-1")
+        }));
+        let function_response = request["contents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["parts"].as_array().into_iter().flatten())
+            .find(|part| part["functionResponse"]["id"] == "call-1")
+            .unwrap()["functionResponse"]
+            .clone();
+        assert_eq!(
+            function_response["parts"][0]["inlineData"]["mimeType"],
+            "image/png"
         );
+        assert_eq!(function_response["parts"][0]["inlineData"]["data"], "aGVsbG8=");
         assert!(
             request["contents"]
                 .as_array()
@@ -1275,6 +1373,20 @@ mod tests {
         assert!(gemini_thinking_config("gemini-2.5-flash", ThinkingLevel::High).is_some());
         assert!(gemini_thinking_config("gemini-3-pro", ThinkingLevel::High).is_some());
         assert!(gemini_thinking_config("gemini-2.0-flash", ThinkingLevel::High).is_none());
+        assert_eq!(
+            gemini_thinking_config("gemini-3-pro", ThinkingLevel::Max).unwrap()["thinkingLevel"],
+            "XHIGH"
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-2.5-pro", ThinkingLevel::Max).unwrap()
+                ["thinkingBudget"],
+            32768
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-2.5-flash", ThinkingLevel::Max).unwrap()
+                ["thinkingBudget"],
+            24576
+        );
     }
 
     #[test]

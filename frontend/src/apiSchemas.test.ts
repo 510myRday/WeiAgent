@@ -25,6 +25,30 @@ test('conversation page accepts a null cursor on the last history page', () => {
   });
 });
 
+test('conversation page accepts generated SVG attachments', () => {
+  expect(conversationMessagePageRuntimeSchema.parse({
+    messages: [{
+      id: 'message-1',
+      agent_id: 'agent-1',
+      conversation_id: 'conversation-1',
+      role: 'tool',
+      content: 'generated',
+      status: 'done',
+      created_at: '2026-07-17T00:00:00Z',
+      attachments: [{
+        id: 'image-1',
+        name: 'generated.svg',
+        media_type: 'image/svg+xml',
+        source_type: 'local',
+        path: '/tmp/generated.svg',
+      }],
+    }],
+    has_more: false,
+  })).toMatchObject({
+    messages: [{ attachments: [{ media_type: 'image/svg+xml' }] }],
+  });
+});
+
 test('agent run accepts nullable fields emitted by Rust Option values', () => {
   expect(agentRunRuntimeSchema.parse({
     id: 'run-1',

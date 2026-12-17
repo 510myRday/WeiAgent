@@ -175,39 +175,134 @@ pub fn build_context(
     }
 }
 
-/// Mark each user message's last cacheable content block so GPT-5.6+ can reuse
-/// the stable instructions/tools/history prefix across agent tool loops.
-pub fn apply_responses_prompt_cache_breakpoints(input: &mut [Value]) {
-    for item in input.iter_mut() {
-        if item.get("type").and_then(|value| value.as_str()) != Some("message") {
-            continue;
+const MAX_PROMPT_CACHE_BREAKPOINTS: usize = 4;
+
+fn prompt_cache_breakpoint() -> Value {
+    json!({ "mode": "explicit" })
+}
+
+fn mark_last_response_content_block(content: &mut Value) -> bool {
+    match content {
+        Value::String(text) if !text.is_empty() => {
+            let text = std::mem::take(text);
+            *content = json!([{
+                "type": "input_text",
+                "text": text,
+                "prompt_cache_breakpoint": prompt_cache_breakpoint(),
+            }]);
+            true
         }
-        if item.get("role").and_then(|value| value.as_str()) != Some("user") {
-            continue;
-        }
-        let Some(content) = item
-            .get_mut("content")
-            .and_then(|value| value.as_array_mut())
-        else {
-            continue;
-        };
-        let last_idx = content.iter().enumerate().rev().find_map(|(index, block)| {
-            match block.get("type").and_then(|value| value.as_str()) {
-                Some("input_text") | Some("input_image") | Some("input_file") => Some(index),
-                _ => None,
-            }
-        });
-        let Some(index) = last_idx else {
-            continue;
-        };
-        if let Some(block) = content
-            .get_mut(index)
-            .and_then(|value| value.as_object_mut())
-        {
+        Value::Array(blocks) => {
+            let index = blocks.iter().enumerate().rev().find_map(|(index, block)| {
+                match block["type"].as_str() {
+                    Some("input_text") => block["text"]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty())
+                        .then_some(index),
+                    Some("input_image" | "input_file") => Some(index),
+                    _ => None,
+                }
+            });
+            let Some(block) = index
+                .and_then(|index| blocks.get_mut(index))
+                .and_then(Value::as_object_mut)
+            else {
+                return false;
+            };
             block.insert(
                 "prompt_cache_breakpoint".to_string(),
-                json!({ "mode": "explicit" }),
+                prompt_cache_breakpoint(),
             );
+            true
+        }
+        _ => false,
+    }
+}
+
+fn mark_last_chat_content_block(content: &mut Value, image_input: bool) -> bool {
+    match content {
+        Value::String(text) if !text.is_empty() => {
+            let text = std::mem::take(text);
+            *content = json!([{
+                "type": "text",
+                "text": text,
+                "prompt_cache_breakpoint": prompt_cache_breakpoint(),
+            }]);
+            true
+        }
+        Value::Array(blocks) => {
+            let index = blocks.iter().enumerate().rev().find_map(|(index, block)| {
+                match block["type"].as_str() {
+                    Some("text") => block["text"]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty())
+                        .then_some(index),
+                    Some("image_url" | "input_audio" | "file") if image_input => Some(index),
+                    _ => None,
+                }
+            });
+            let Some(block) = index
+                .and_then(|index| blocks.get_mut(index))
+                .and_then(Value::as_object_mut)
+            else {
+                return false;
+            };
+            block.insert(
+                "prompt_cache_breakpoint".to_string(),
+                prompt_cache_breakpoint(),
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Mark up to the latest four cacheable input blocks so GPT-5.6+ can reuse the
+/// stable instructions/tools/history prefix across agent tool loops. The API
+/// accepts at most four new breakpoints per request.
+pub fn apply_responses_prompt_cache_breakpoints(input: &mut [Value]) {
+    let mut marked = 0;
+    for item in input.iter_mut().rev() {
+        if marked >= MAX_PROMPT_CACHE_BREAKPOINTS {
+            break;
+        }
+        let Some(object) = item.as_object_mut() else {
+            continue;
+        };
+        let content = match object.get("type").and_then(Value::as_str) {
+            Some("message") if object.get("role").and_then(Value::as_str) == Some("user") => {
+                object.get_mut("content")
+            }
+            Some("function_call_output") => object.get_mut("output"),
+            _ => None,
+        };
+        if content.is_some_and(mark_last_response_content_block) {
+            marked += 1;
+        }
+    }
+}
+
+/// OpenAI Chat Completions also supports explicit prompt cache breakpoints on
+/// content parts. Mark the latest messages so tool loops keep a reusable prefix.
+pub fn apply_chat_prompt_cache_breakpoints(messages: &mut [Value]) {
+    let mut marked = 0;
+    for message in messages.iter_mut().rev() {
+        if marked >= MAX_PROMPT_CACHE_BREAKPOINTS {
+            break;
+        }
+        let Some(object) = message.as_object_mut() else {
+            continue;
+        };
+        let image_input = match object.get("role").and_then(Value::as_str) {
+            Some("user") => true,
+            Some("assistant" | "tool") => false,
+            _ => continue,
+        };
+        let Some(content) = object.get_mut("content") else {
+            continue;
+        };
+        if mark_last_chat_content_block(content, image_input) {
+            marked += 1;
         }
     }
 }
@@ -368,6 +463,64 @@ mod tests {
                 .is_none()
         );
         assert!(input[1].get("prompt_cache_breakpoint").is_none());
+    }
+
+    #[test]
+    fn caps_response_breakpoints_and_marks_latest_tool_output() {
+        let mut input = (0..6)
+            .map(|index| {
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": format!("turn {index}")}]
+                })
+            })
+            .collect::<Vec<_>>();
+        input.push(json!({
+            "type": "function_call_output",
+            "call_id": "call-1",
+            "output": "tool result"
+        }));
+
+        apply_responses_prompt_cache_breakpoints(&mut input);
+
+        let marked = input
+            .iter()
+            .filter(|item| {
+                item.pointer("/content/0/prompt_cache_breakpoint").is_some()
+                    || item.pointer("/output/0/prompt_cache_breakpoint").is_some()
+            })
+            .count();
+        assert_eq!(marked, MAX_PROMPT_CACHE_BREAKPOINTS);
+        assert!(input[2].pointer("/content/0/prompt_cache_breakpoint").is_none());
+        assert!(input[3].pointer("/content/0/prompt_cache_breakpoint").is_some());
+        assert_eq!(
+            input[6]["output"][0]["prompt_cache_breakpoint"]["mode"],
+            "explicit"
+        );
+    }
+
+    #[test]
+    fn marks_latest_chat_content_parts_within_the_api_limit() {
+        let mut messages = vec![
+            json!({"role": "system", "content": "system"}),
+            json!({"role": "user", "content": "first"}),
+            json!({"role": "assistant", "content": "reply"}),
+            json!({"role": "tool", "content": "result", "tool_call_id": "call-1"}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "see image"},
+                {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}}
+            ]}),
+        ];
+
+        apply_chat_prompt_cache_breakpoints(&mut messages);
+
+        assert!(messages[0].get("prompt_cache_breakpoint").is_none());
+        assert_eq!(messages[1]["content"][0]["prompt_cache_breakpoint"]["mode"], "explicit");
+        assert_eq!(messages[2]["content"][0]["prompt_cache_breakpoint"]["mode"], "explicit");
+        assert_eq!(messages[3]["content"][0]["prompt_cache_breakpoint"]["mode"], "explicit");
+        assert!(messages[4]["content"][0].get("prompt_cache_breakpoint").is_none());
+        assert_eq!(messages[4]["content"][1]["prompt_cache_breakpoint"]["mode"], "explicit");
     }
 
     #[test]

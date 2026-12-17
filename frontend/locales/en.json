@@ -112,7 +112,7 @@
     "openTask": "Open to-do: {title}",
     "completeTask": "Complete to-do: {title}",
     "reopenTask": "Reopen to-do: {title}",
-    "reminderSet": "Reminder set",
+    "reminderSet": "Reminder: {time}",
     "dueAt": "Due: {time}",
     "unavailableAgent": "Agent unavailable",
     "unavailableGroup": "Group unavailable",
@@ -341,7 +341,8 @@
       "low": "Low",
       "medium": "Medium",
       "high": "High",
-      "x_high": "Extra high"
+      "x_high": "Extra high",
+      "max": "Max"
     },
     "contextUsage": "Context {used} / {limit}",
     "retryingByReason": {
@@ -596,7 +597,11 @@
       "url": "URL",
       "png": "PNG",
       "jpeg": "JPEG",
-      "webp": "WebP"
+      "webp": "WebP",
+      "xhigh": "Extra high",
+      "max": "Maximum",
+      "gif": "GIF",
+      "svg": "SVG"
     },
     "modelConfigurationEmpty": "Add model IDs on the left to create their configuration rows.",
     "model": "Model",
@@ -608,7 +613,7 @@
     "outputPrice": "Output",
     "cacheWritePrice": "Cache write",
     "cacheReadPrice": "Cache read",
-    "priceUnit": "Prices are in USD per million tokens. Leave blank when unset. Context is in tokens and defaults to 128000 (128K).",
+    "priceUnit": "Prices are in USD per million tokens. Leave blank when unset. Context is in tokens and defaults to 256000 (256K).",
     "modelsPlaceholder": "Enter one model ID per line",
     "modelsRequired": "Required: add at least one model",
     "fetchModels": "Fetch Models",
@@ -755,6 +760,10 @@
       "geminiShort": "Gemini",
       "openaiImages": "OpenAI Images API",
       "openaiImagesShort": "Images"
+    },
+    "protocolGroup": {
+      "chat": "Chat APIs",
+      "image": "Image API"
     }
   },
   "error": {

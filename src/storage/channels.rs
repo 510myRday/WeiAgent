@@ -656,6 +656,38 @@ impl Store {
     pub async fn retry_channel_deliveries(&self, id: Uuid) -> AppResult<()> {
         self.database.call(move |conn| {read(conn,id)?;conn.execute("UPDATE channel_outbox SET status='pending',attempts=0,retry_at=0 WHERE channel_id=?1 AND status='failed'",[id.to_string()])?;Ok(())}).await
     }
+
+    /// Re-arm any failed task digest chunks for a channel after their retry
+    /// backoff. This also recovers a digest that failed before a process restart.
+    pub async fn retry_failed_task_digest_deliveries(&self, id: Uuid) -> AppResult<()> {
+        self.database
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE channel_outbox
+                     SET status='pending', attempts=0, retry_at=0
+                     WHERE channel_id=?1 AND id LIKE 'task-digest:%'
+                       AND status='failed' AND retry_at <= unixepoch()",
+                    [id.to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Return whether every chunk for a logical notification has been sent.
+    pub async fn channel_delivery_complete(&self, id: Uuid, key: String) -> AppResult<bool> {
+        self.database
+            .read(move |conn| {
+                let (total, sent): (i64, i64) = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(status='sent'), 0)
+                     FROM channel_outbox WHERE channel_id=?1 AND id LIKE ?2",
+                    params![id.to_string(), format!("{key}:%")],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                Ok(total > 0 && total == sent)
+            })
+            .await
+    }
     pub async fn recover_channel_inputs(&self) -> AppResult<()> {
         self.database.call(|conn| {
             let rows:Vec<(String,String,String,String)>={let mut stmt=conn.prepare("SELECT channel_id,message_key,status,payload FROM channel_inbox WHERE status IN ('claimed','processing','running')")?;stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?.collect::<Result<_,_>>()?};

@@ -11,6 +11,7 @@ import {
   AUTO_SAVE_DELAY_MS,
   type AutoSaveStatus,
 } from '../../../hooks/useSerializedAutoSave';
+import { DEFAULT_CONTEXT_SIZE } from '../../../modelDefaults';
 import { protocolPresetByType } from './providerTemplates';
 import type { ProviderTemplate } from './providerTemplates';
 
@@ -122,7 +123,7 @@ export function defaultModelConfig(modelId: string): ModelConfig {
     model_id: modelId,
     multimodal: false,
     thinking: false,
-    context_size: 128000,
+    context_size: DEFAULT_CONTEXT_SIZE,
   };
 }
 
@@ -146,7 +147,7 @@ export function normalizeModelConfig(modelId: string, config: ModelConfig): Mode
     thinking: Boolean(config.thinking),
     context_size: Number.isFinite(config.context_size) && config.context_size > 0
       ? Math.floor(config.context_size)
-      : 128000,
+      : DEFAULT_CONTEXT_SIZE,
     input_price: config.input_price,
     output_price: config.output_price,
     cache_write_price: config.cache_write_price,
@@ -228,9 +229,9 @@ export function parseOptionalPrice(value: string): number | undefined {
 }
 
 export function parseContextSize(value: string): number {
-  if (!value.trim()) return 128000;
+  if (!value.trim()) return DEFAULT_CONTEXT_SIZE;
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 128000;
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_CONTEXT_SIZE;
   return Math.floor(parsed);
 }
 

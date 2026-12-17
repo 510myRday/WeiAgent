@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        Agent, ChatMessage, ChatMessageStatus, ChatRole, ContextCheckpoint, ModelProvider,
-        ProviderType, TaskPlan, TaskPlanItemStatus, ThinkingLevel,
+        Agent, ChatMessage, ChatMessageStatus, ChatRole, ContextCheckpoint, DEFAULT_CONTEXT_SIZE,
+        ModelProvider, ProviderType, TaskPlan, TaskPlanItemStatus, ThinkingLevel,
         settings::coerce_context_compress_threshold,
     },
     error::{AppError, AppResult},
@@ -84,7 +84,7 @@ impl CompactionConfig {
             .find(|config| config.model_id == agent.model_id)
             .map(|config| config.context_size)
             .filter(|size| *size > 0)
-            .unwrap_or(128_000);
+            .unwrap_or(DEFAULT_CONTEXT_SIZE);
         let context_size_u64 = u64::from(context_size.max(1));
         let desired_output_reserve =
             if thinking_level.is_some_and(|level| level != ThinkingLevel::Off) {

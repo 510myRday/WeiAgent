@@ -30,6 +30,7 @@ import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, AGENT_TOOLS_CONFIG_CHANGED_EVENT, ap
 import type { McpServer, SkillSettings, TaskPlan, AgentToolsSettings } from '../../toolTypes';
 import { pollWhileVisible, usePolling } from '../../hooks/usePolling';
 import { useI18n } from '../../i18n';
+import { DEFAULT_CONTEXT_SIZE } from '../../modelDefaults';
 import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { AgentListItem, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
@@ -106,14 +107,15 @@ const EMPTY_MESSAGES: UiMessageItem[] = [];
 const EMPTY_PROVIDER_ID = '00000000-0000-0000-0000-000000000000';
 const THINKING_LEVEL_STORAGE_KEY = 'weiagent-thinking-levels';
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'high';
-const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'x_high'];
+const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'x_high', 'max'];
 
 function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return value === 'off'
     || value === 'low'
     || value === 'medium'
     || value === 'high'
-    || value === 'x_high';
+    || value === 'x_high'
+    || value === 'max';
 }
 
 function readThinkingLevels(): Record<string, ThinkingLevel> {
@@ -1739,7 +1741,7 @@ export function ChatPanel({
             isModelSavePending={isModelSavePending}
             supportsImages={supportsImages}
             usage={conversationUsage}
-            contextSize={activeModelConfig?.context_size ?? 128000}
+            contextSize={activeModelConfig?.context_size ?? DEFAULT_CONTEXT_SIZE}
             onUnsupportedImage={handleUnsupportedImage}
             onSend={handleSendMessage}
             onSteer={handleSteerMessage}

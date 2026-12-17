@@ -354,8 +354,8 @@
 }
 
 .task-composer:has(input:focus) {
-  border-color: var(--color-primary-border);
-  box-shadow: 0 0 0 3px var(--focus-ring), var(--shadow-xs);
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-xs);
 }
 
 .task-composer:has(input:focus-visible) {

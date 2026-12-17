@@ -11,8 +11,9 @@ import type {
 import { ImageSizeControl } from '../../../components/ImageSizeControl';
 import { useI18n } from '../../../i18n';
 import { Button, FormField, IconButton } from '../../../components/ui';
+import { DEFAULT_CONTEXT_SIZE } from '../../../modelDefaults';
 import { displayProxyUrl } from '../web-search/utils';
-import { PROTOCOL_PRESETS } from './providerTemplates';
+import { PROTOCOL_GROUPS, protocolPresetByType } from './providerTemplates';
 import {
   isMaskedApiKey,
   parseContextSize,
@@ -137,12 +138,19 @@ export function ProviderEditorForm({
             disabled={isSubmittingProvider || providerConnectionLocked}
             required
           >
-            {PROTOCOL_PRESETS.map((preset) => (
-              <option key={preset.type} value={preset.type}>
-                {t(preset.labelKey)}
-                {' '}
-                ({preset.endpoint})
-              </option>
+            {PROTOCOL_GROUPS.map((group) => (
+              <optgroup key={group.labelKey} label={t(group.labelKey)}>
+                {group.types.map((type) => {
+                  const preset = protocolPresetByType[type];
+                  return (
+                    <option key={type} value={type}>
+                      {t(preset.labelKey)}
+                      {' '}
+                      ({preset.endpoint})
+                    </option>
+                  );
+                })}
+              </optgroup>
             ))}
           </select>
         </FormField>
@@ -389,7 +397,7 @@ export function ProviderEditorForm({
                                 aria-label={`${config.model_id} ${t('provider.imageQuality')}`}
                               >
                                 <option value="">{t('provider.imageDefault')}</option>
-                                {['auto', 'low', 'medium', 'high', 'standard', 'hd'].map((quality) => (
+                                {['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'standard', 'hd'].map((quality) => (
                                   <option key={quality} value={quality}>{t(`provider.imageOption.${quality}`)}</option>
                                 ))}
                               </select>
@@ -417,7 +425,7 @@ export function ProviderEditorForm({
                                 aria-label={`${config.model_id} ${t('provider.imageOutputFormat')}`}
                               >
                                 <option value="">{t('provider.imageDefault')}</option>
-                                {['png', 'jpeg', 'webp'].map((format) => (
+                                {['png', 'jpeg', 'webp', 'gif', 'svg'].map((format) => (
                                   <option key={format} value={format}>{t(`provider.imageOption.${format}`)}</option>
                                 ))}
                               </select>
@@ -567,7 +575,7 @@ export function ProviderEditorForm({
                             step="1"
                             inputMode="numeric"
                             value={config.context_size}
-                            placeholder="128000"
+                            placeholder={String(DEFAULT_CONTEXT_SIZE)}
                             onChange={(event) => onPatchModelConfig(config.model_id, {
                               context_size: parseContextSize(event.target.value),
                             })}

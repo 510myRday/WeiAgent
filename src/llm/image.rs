@@ -320,6 +320,10 @@ impl ImageClient for OpenAiImagesClient {
             .client_for_image_fetch(provider.proxy_url.as_deref())?;
         let mut keys = ApiKeyCycle::new(&provider)?;
         let image_options = effective_image_options(image_options);
+        validate_image_option_combinations(
+            &image_options,
+            references.iter().any(|reference| reference.is_mask),
+        )?;
         if references.is_empty() {
             let mut body = Map::new();
             body.insert("model".to_string(), json!(model));
@@ -351,9 +355,8 @@ impl ImageClient for OpenAiImagesClient {
             if let Some(response_format) = image_options.response_format {
                 body.insert("response_format".to_string(), json!(response_format));
             }
-            if let Some(input_fidelity) = image_options.input_fidelity {
-                body.insert("input_fidelity".to_string(), json!(input_fidelity));
-            }
+            // `input_fidelity` is an image-edit-only parameter in the Images API.
+            // It is deliberately forwarded only by the multipart edit branch below.
             if let Value::Object(extra) = &provider.extra_body {
                 for (key, value) in extra {
                     if matches!(key.as_str(), "stream" | "partial_images") {
@@ -479,9 +482,8 @@ impl ImageClient for OpenAiImagesClient {
                 if let Some(moderation) = &image_options.moderation {
                     form = form.text("moderation", moderation.clone());
                 }
-                if let Some(style) = &image_options.style {
-                    form = form.text("style", style.clone());
-                }
+                // `style` is a legacy image-generation-only parameter and is not
+                // accepted by the current image edit endpoint.
                 if let Some(response_format) = &image_options.response_format {
                     form = form.text("response_format", response_format.clone());
                 }
@@ -666,13 +668,37 @@ fn log_excerpt(value: &str, max_bytes: usize) -> String {
 fn effective_image_options(mut options: ImageRequestOptions) -> ImageRequestOptions {
     options.n = options.n.filter(|value| (1..=10).contains(value));
     options.output_compression = options.output_compression.filter(|value| *value <= 100);
-    options.output_format = allowed_value(options.output_format, &["png", "jpeg", "webp"]);
+    options.output_format = allowed_value(options.output_format, &["png", "jpeg", "webp", "gif", "svg"]);
+    if matches!(options.output_format.as_deref(), Some("png" | "gif" | "svg")) {
+        // Custom compression is only accepted for JPEG and WebP output.
+        options.output_compression = None;
+    }
     options.background = allowed_value(options.background, &["auto", "opaque", "transparent"]);
     options.moderation = allowed_value(options.moderation, &["auto", "low"]);
     options.style = allowed_value(options.style, &["vivid", "natural"]);
     options.response_format = allowed_value(options.response_format, &["b64_json", "url"]);
     options.input_fidelity = allowed_value(options.input_fidelity, &["low", "high"]);
     options
+}
+
+fn validate_image_option_combinations(
+    options: &ImageRequestOptions,
+    has_mask: bool,
+) -> AppResult<()> {
+    let Some(format) = options.output_format.as_deref() else {
+        return Ok(());
+    };
+    if format == "svg" && options.n.is_some_and(|count| count != 1) {
+        return Err(AppError::BadRequest(
+            "SVG output supports exactly one image (n=1)".to_string(),
+        ));
+    }
+    if has_mask && matches!(format, "gif" | "svg") {
+        return Err(AppError::BadRequest(format!(
+            "{format} output does not support mask_image"
+        )));
+    }
+    Ok(())
 }
 
 fn allowed_value(value: Option<String>, allowed: &[&str]) -> Option<String> {
@@ -805,7 +831,7 @@ fn validate_image_size(
 }
 
 fn detected_media_type(bytes: &[u8]) -> AppResult<String> {
-    crate::image_util::detect_image_media_type(bytes)
+    crate::image_util::detect_generated_image_media_type(bytes)
         .map(str::to_string)
         .ok_or_else(|| {
             AppError::Llm("image response did not contain a supported image".to_string())
@@ -897,7 +923,8 @@ mod tests {
 
     use super::{
         ImageRequestOptions, ReferenceImage, default_image_endpoint, detected_media_type,
-        effective_image_options, parse_image_usage, validate_mask_image, validate_remote_image_url,
+        effective_image_options, parse_image_usage, validate_image_option_combinations,
+        validate_mask_image, validate_remote_image_url,
     };
 
     #[test]
@@ -921,6 +948,50 @@ mod tests {
         assert_eq!(filtered.input_fidelity.as_deref(), Some("high"));
         assert_eq!(filtered.style.as_deref(), Some("vivid"));
         assert_eq!(filtered.background.as_deref(), Some("transparent"));
+        for format in ["gif", "svg"] {
+            let filtered = effective_image_options(ImageRequestOptions {
+                output_format: Some(format.to_string()),
+                ..Default::default()
+            });
+            assert_eq!(filtered.output_format.as_deref(), Some(format));
+        }
+    }
+
+    #[test]
+    fn filters_compression_and_rejects_unsupported_output_combinations() {
+        for format in ["png", "gif", "svg"] {
+            let filtered = effective_image_options(ImageRequestOptions {
+                output_format: Some(format.to_string()),
+                output_compression: Some(80),
+                ..Default::default()
+            });
+            assert_eq!(filtered.output_compression, None, "{format}");
+        }
+        for format in ["jpeg", "webp"] {
+            let filtered = effective_image_options(ImageRequestOptions {
+                output_format: Some(format.to_string()),
+                output_compression: Some(80),
+                ..Default::default()
+            });
+            assert_eq!(filtered.output_compression, Some(80), "{format}");
+        }
+
+        let svg_multiple = ImageRequestOptions {
+            output_format: Some("svg".to_string()),
+            n: Some(2),
+            ..Default::default()
+        };
+        assert!(validate_image_option_combinations(&svg_multiple, false).is_err());
+
+        for format in ["gif", "svg"] {
+            let masked = ImageRequestOptions {
+                output_format: Some(format.to_string()),
+                n: Some(1),
+                ..Default::default()
+            };
+            assert!(validate_image_option_combinations(&masked, true).is_err());
+            assert!(validate_image_option_combinations(&masked, false).is_ok());
+        }
     }
 
     #[tokio::test]

@@ -49,9 +49,9 @@ pub use mcp::{
     McpToolOverride, McpTransport, qualify_tool_name, qualify_tool_name_with_suffix,
 };
 pub use providers::{
-    ApiKeyStrategy, CreateModelProviderRequest, FetchProviderModelsRequest, ImageModelConfig,
-    ModelConfig, ModelProvider, ModelProviderResponse, ProviderType, UpdateModelProviderRequest,
-    merge_api_keys_with_labels,
+    ApiKeyStrategy, CreateModelProviderRequest, DEFAULT_CONTEXT_SIZE, FetchProviderModelsRequest,
+    ImageModelConfig, ModelConfig, ModelProvider, ModelProviderResponse, ProviderType,
+    UpdateModelProviderRequest, merge_api_keys_with_labels,
 };
 pub use runtime::{
     EnvironmentRuntimeStatus, RuntimeComponentKind, RuntimeComponentStatus, RuntimeSource,

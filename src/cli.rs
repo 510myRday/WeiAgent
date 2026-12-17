@@ -385,6 +385,7 @@ pub enum ThinkingLevelArg {
     Medium,
     High,
     XHigh,
+    Max,
 }
 
 impl From<ThinkingLevelArg> for ThinkingLevel {
@@ -395,6 +396,7 @@ impl From<ThinkingLevelArg> for ThinkingLevel {
             ThinkingLevelArg::Medium => Self::Medium,
             ThinkingLevelArg::High => Self::High,
             ThinkingLevelArg::XHigh => Self::XHigh,
+            ThinkingLevelArg::Max => Self::Max,
         }
     }
 }

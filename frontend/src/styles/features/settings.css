@@ -138,8 +138,8 @@
 }
 
 .key-edit-dialog__field input:focus {
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--focus-ring-control);
+  border-color: var(--border-hover);
+  box-shadow: none;
 }
 
 .provider-key-row__badge {
@@ -641,8 +641,8 @@
 
 .image-model-field input:focus,
 .image-model-field select:focus {
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--focus-ring-control);
+  border-color: var(--border-hover);
+  box-shadow: none;
 }
 
 .image-model-number-field input {
@@ -834,8 +834,8 @@
 }
 
 .model-price-field__input:focus-within {
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--focus-ring-control);
+  border-color: var(--border-hover);
+  box-shadow: none;
 }
 
 .model-price-field__input input {
@@ -883,8 +883,8 @@
 }
 
 .model-context-field__input:focus-within {
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--focus-ring-control);
+  border-color: var(--border-hover);
+  box-shadow: none;
 }
 
 .model-context-field__input input {

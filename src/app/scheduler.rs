@@ -62,8 +62,8 @@ async fn queue_task_message(
     channel: &crate::domain::channels::Channel,
     key: String,
     text: String,
-) {
-    if let Err(error) = state
+) -> bool {
+    match state
         .store
         .queue_channel_text(
             channel.id,
@@ -73,7 +73,11 @@ async fn queue_task_message(
         )
         .await
     {
-        tracing::warn!(%error, channel_id = %channel.id, "failed to queue task notification");
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, channel_id = %channel.id, "failed to queue task notification");
+            false
+        }
     }
 }
 
@@ -145,18 +149,7 @@ async fn process_task_daily_digest(state: &AppState) -> AppResult<()> {
     if !settings.daily_digest_enabled {
         return Ok(());
     }
-    let Some((hour, minute)) = parse_digest_time(&settings.daily_digest_time) else {
-        return Ok(());
-    };
     let now = Utc::now();
-    let local_now = now.with_timezone(&Local);
-    if local_now.hour() < hour || (local_now.hour() == hour && local_now.minute() < minute) {
-        return Ok(());
-    }
-    let date_key = crate::storage::local_date_key(now);
-    if settings.last_digest_date.as_deref() == Some(date_key.as_str()) {
-        return Ok(());
-    }
     if settings.reminder_channel_ids.is_empty() {
         return Ok(());
     }
@@ -165,6 +158,23 @@ async fn process_task_daily_digest(state: &AppState) -> AppResult<()> {
         &settings.reminder_channel_ids,
     );
     if channels.is_empty() {
+        return Ok(());
+    }
+    for channel in &channels {
+        state
+            .store
+            .retry_failed_task_digest_deliveries(channel.id)
+            .await?;
+    }
+    let Some((hour, minute)) = parse_digest_time(&settings.daily_digest_time) else {
+        return Ok(());
+    };
+    let local_now = now.with_timezone(&Local);
+    if local_now.hour() < hour || (local_now.hour() == hour && local_now.minute() < minute) {
+        return Ok(());
+    }
+    let date_key = crate::storage::local_date_key(now);
+    if settings.last_digest_date.as_deref() == Some(date_key.as_str()) {
         return Ok(());
     }
     let summary = state.store.task_summary().await?;
@@ -224,16 +234,30 @@ async fn process_task_daily_digest(state: &AppState) -> AppResult<()> {
     text.push_str("
 
 发送「/tasks」查看任务列表。");
+    let digest_key = format!("task-digest:{date_key}");
+    let mut queued = true;
     for channel in &channels {
-        queue_task_message(
+        queued &= queue_task_message(
             state,
             channel,
-            format!("task-digest:{date_key}"),
+            digest_key.clone(),
             text.clone(),
         )
         .await;
     }
-    state.store.mark_daily_digest(&date_key).await?;
+    if !queued {
+        return Ok(());
+    }
+    let mut complete = true;
+    for channel in &channels {
+        complete &= state
+            .store
+            .channel_delivery_complete(channel.id, digest_key.clone())
+            .await?;
+    }
+    if complete {
+        state.store.mark_daily_digest(&date_key).await?;
+    }
     Ok(())
 }
 

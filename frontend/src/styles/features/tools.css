@@ -1755,8 +1755,8 @@
 }
 
 .mcp-json-editor-shell:focus-within {
-  border-color: var(--color-primary-deep);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  border-color: var(--border-hover);
+  box-shadow: none;
 }
 
 .mcp-json-editor-shell.has-error {

@@ -99,7 +99,7 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
           label={t('nav.groups')}
           showUnread={groupUnreadCount > 0}
         />
-        <NavButton active={activeNav === 'tasks'} onClick={() => onNavChange('tasks')} icon={<ListTodo size={21} />} label={t('nav.tasks')} showUnread={taskCount > 0} />
+        <NavButton active={activeNav === 'tasks'} onClick={() => onNavChange('tasks')} icon={<ListTodo size={21} />} label={t('nav.tasks')} showUnread={activeNav !== 'tasks' && taskCount > 0} />
         <NavButton active={activeNav === 'scheduling'} onClick={() => onNavChange('scheduling')} icon={<CalendarClock size={21} />} label={t('nav.scheduling')} />
         {secondaryNav.map(({ key, icon: Icon }) => <NavButton key={key} className="desktop-nav-item" active={activeNav === key} onClick={() => onNavChange(key)} icon={<Icon size={21} />} label={t(`nav.${key}`)} />)}
         <NavButton className="mobile-more-button" active={secondaryNav.some(({ key }) => key === activeNav)} onClick={() => setMoreOpen(true)} icon={<MoreHorizontal size={21} />} label={t('ux.more')} />

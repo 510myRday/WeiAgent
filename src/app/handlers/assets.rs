@@ -75,13 +75,22 @@ pub async fn read_local_asset(
     })
     .await
     .map_err(|error| AppError::Process(error.to_string()))??;
-    Response::builder()
+    let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, bytes.len())
         .header(header::CONTENT_DISPOSITION, "inline")
         .header("x-content-type-options", "nosniff")
-        .header("referrer-policy", "no-referrer")
+        .header("referrer-policy", "no-referrer");
+    if content_type == "image/svg+xml" {
+        // SVGs may be opened directly from the asset endpoint. Sandboxing the
+        // response prevents embedded scripts while still rendering inside <img>.
+        response = response.header(
+            "content-security-policy",
+            "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+        );
+    }
+    response
         .body(Body::from(bytes))
         .map_err(|error| AppError::Process(error.to_string()))
 }
@@ -233,6 +242,21 @@ pub async fn read_remote_asset(
 }
 
 fn validate_image_bytes(path: &std::path::Path, bytes: &[u8]) -> AppResult<&'static str> {
+    if path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+    {
+        return if crate::image_util::detect_generated_image_media_type(bytes)
+            == Some("image/svg+xml")
+        {
+            Ok("image/svg+xml")
+        } else {
+            Err(AppError::BadRequest(
+                "local asset is not a valid SVG image".to_string(),
+            ))
+        };
+    }
     let expected_format = allowed_image_format(path)?;
     let detected_format = image::guess_format(bytes)
         .map_err(|_| AppError::BadRequest("local asset is not a valid image".to_string()))?;
@@ -347,7 +371,7 @@ fn allowed_image_format(path: &std::path::Path) -> AppResult<image::ImageFormat>
         Some("webp") => Ok(image::ImageFormat::WebP),
         Some("gif") => Ok(image::ImageFormat::Gif),
         _ => Err(AppError::BadRequest(
-            "local assets must be PNG, JPEG, WebP, or GIF".to_string(),
+            "local assets must be PNG, JPEG, WebP, GIF, or SVG".to_string(),
         )),
     }
 }
@@ -445,9 +469,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_svg_and_mismatched_or_invalid_image_content() {
+    fn accepts_svg_and_rejects_mismatched_or_invalid_image_content() {
+        assert_eq!(
+            validate_image_bytes(
+                std::path::Path::new("generated.svg"),
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+            )
+            .unwrap(),
+            "image/svg+xml"
+        );
         assert!(matches!(
-            validate_image_bytes(std::path::Path::new("image.svg"), b"<svg></svg>"),
+            validate_image_bytes(std::path::Path::new("image.svg"), b"<html></html>"),
             Err(AppError::BadRequest(_))
         ));
         assert!(matches!(

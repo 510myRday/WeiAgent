@@ -176,6 +176,7 @@ pub(crate) fn thinking_effort_str(level: ThinkingLevel) -> Option<&'static str> 
         ThinkingLevel::Medium => Some("medium"),
         ThinkingLevel::High => Some("high"),
         ThinkingLevel::XHigh => Some("xhigh"),
+        ThinkingLevel::Max => Some("max"),
     }
 }
 
@@ -352,6 +353,11 @@ pub struct ChatCompletionMessage {
     pub content: Option<String>,
     #[serde(default)]
     pub reasoning_content: Option<String>,
+    /// Compatibility alias emitted by some OpenAI-compatible gateways.
+    #[serde(default)]
+    pub reasoning: Option<String>,
+    #[serde(default)]
+    pub refusal: Option<String>,
     #[serde(default)]
     pub tool_calls: Option<Vec<ToolCall>>,
 }
@@ -376,6 +382,11 @@ pub struct StreamDelta {
     pub content: Option<String>,
     #[serde(default)]
     pub reasoning_content: Option<String>,
+    /// Compatibility alias emitted by some OpenAI-compatible gateways.
+    #[serde(default)]
+    pub reasoning: Option<String>,
+    #[serde(default)]
+    pub refusal: Option<String>,
     pub tool_calls: Option<Vec<StreamToolCallDelta>>,
 }
 
@@ -492,6 +503,16 @@ mod tests {
 
     use super::*;
     use crate::domain::{Agent, ChatMessageStatus, ChatRole};
+
+    #[test]
+    fn reasoning_effort_maps_all_supported_levels() {
+        assert_eq!(thinking_effort_str(ThinkingLevel::Off), None);
+        assert_eq!(thinking_effort_str(ThinkingLevel::Low), Some("low"));
+        assert_eq!(thinking_effort_str(ThinkingLevel::Medium), Some("medium"));
+        assert_eq!(thinking_effort_str(ThinkingLevel::High), Some("high"));
+        assert_eq!(thinking_effort_str(ThinkingLevel::XHigh), Some("xhigh"));
+        assert_eq!(thinking_effort_str(ThinkingLevel::Max), Some("max"));
+    }
 
     #[test]
     fn deepseek_cache_usage_normalizes_hit_and_miss_tokens() {
