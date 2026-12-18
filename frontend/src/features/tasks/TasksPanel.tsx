@@ -49,7 +49,7 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
     if (selectedTask) main.current?.scrollTo({ top: 0 });
     else {
       main.current?.scrollTo({ top: listScroll.current });
-      const row = [...(rows.current?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])].find((element) => element.dataset.taskId === focusTask.current);
+      const row = [...(rows.current?.querySelectorAll<HTMLElement>('[data-task-seq]') ?? [])].find((element) => element.dataset.taskSeq === focusTask.current);
       row?.querySelector<HTMLButtonElement>('.task-row-open')?.focus({ preventScroll: true });
     }
   }, [selectedTask]);
@@ -76,23 +76,23 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
   }
 
   async function toggleTask(task: AssistantTask) {
-    if (pendingRef.current.has(task.id) || task.status === 'doing') return;
-    pendingRef.current.add(task.id);
+    if (pendingRef.current.has(String(task.seq)) || task.status === 'doing') return;
+    pendingRef.current.add(String(task.seq));
     setPending(new Set(pendingRef.current));
     try {
-      await updateTask(task.id, { status: task.status === 'done' ? 'open' : 'done' });
+      await updateTask(String(task.seq), { status: task.status === 'done' ? 'open' : 'done' });
       await taskList.refreshAll();
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : t('tasks.saveFailed'));
     } finally {
-      pendingRef.current.delete(task.id);
+      pendingRef.current.delete(String(task.seq));
       setPending(new Set(pendingRef.current));
     }
   }
 
   function openTask(task: AssistantTask) {
     listScroll.current = main.current?.scrollTop ?? 0;
-    focusTask.current = task.id;
+    focusTask.current = String(task.seq);
     void refreshGroups();
     setSelectedTask(task);
     onOpenMain();
@@ -113,7 +113,7 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
         <div className="main-pane config-main tasks-main" ref={main}>
           {selectedTask ? (
             <TaskDetail
-              key={selectedTask.id}
+              key={selectedTask.seq}
               initialTask={selectedTask}
               agents={agents}
               groups={groups}
@@ -154,7 +154,7 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
                   />
                 ) : null}
                 {tasks.length ? <ul className="task-rows">{tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} agents={agents} groups={groups} now={now} pending={pending.has(task.id)} onOpen={() => openTask(task)} onToggle={() => void toggleTask(task)} />
+                  <TaskRow key={String(task.seq)} task={task} agents={agents} groups={groups} now={now} pending={pending.has(String(task.seq))} onOpen={() => openTask(task)} onToggle={() => void toggleTask(task)} />
                 ))}</ul> : null}
                 {hasMore ? <div className="task-list-more"><Button disabled={loading} onClick={taskList.loadMore}>{t('tasks.loadMore')}</Button></div> : null}
               </div>

@@ -110,7 +110,7 @@ async fn process_task_reminders(state: &AppState) -> AppResult<()> {
         .await?;
     for task in tasks {
         let mut text = format!("⏰ 任务提醒 · #{}
-{}", task.public_id, task.title);
+{}", task.seq, task.title);
         if let Some(due_at) = task.due_at {
             text.push_str(&format!(
                 "
@@ -224,10 +224,10 @@ async fn process_task_daily_digest(state: &AppState) -> AppResult<()> {
             let due = format_task_due(task);
             if due.is_empty() {
                 text.push_str(&format!("
-• #{} {}", task.public_id, task.title));
+• #{} {}", task.seq, task.title));
             } else {
                 text.push_str(&format!("
-• #{} {}（{}）", task.public_id, task.title, due));
+• #{} {}（{}）", task.seq, task.title, due));
             }
         }
     }

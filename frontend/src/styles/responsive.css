@@ -145,10 +145,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .scroll-to-bottom-button {
-    bottom: 168px;
-  }
-
   .config-main {
     padding: 16px 14px 28px;
   }

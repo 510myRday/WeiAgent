@@ -7,7 +7,7 @@ use crate::{
     domain::{
         AssistantTask, AssistantTaskRun, AssistantTaskSettings, AssistantTaskSource,
         AssistantTaskStatus, AssistantTaskSummary, AssistantTaskView, NewAssistantTask,
-        UpdateTaskRequest, UpdateTaskSettingsRequest, task_public_id_candidate,
+        UpdateTaskRequest, UpdateTaskSettingsRequest,
     },
     error::{AppError, AppResult},
 };
@@ -15,8 +15,9 @@ use crate::{
 pub(super) const TASKS_SCHEMA_VERSION: i64 = 40;
 pub(super) const TASK_REMINDER_CHANNELS_SCHEMA_VERSION: i64 = 43;
 pub(super) const TASK_GROUP_EXECUTOR_SCHEMA_VERSION: i64 = 44;
+pub(super) const TASK_SEQUENCE_SCHEMA_VERSION: i64 = 45;
 
-const TASK_COLUMNS: &str = "id, public_id, title, notes, status, source, source_conversation_id, source_channel_id, due_at, remind_at, reminder_queued_at, executor_agent_id, executor_group_id, default_instruction, completed_at, created_at, updated_at";
+const TASK_COLUMNS: &str = "id, seq, title, notes, status, source, source_conversation_id, source_channel_id, due_at, remind_at, reminder_queued_at, executor_agent_id, executor_group_id, default_instruction, completed_at, created_at, updated_at";
 
 const RUN_COLUMNS: &str = "id, task_id, agent_id, group_id, conversation_id, status, instruction, output_preview, notify_channel_id, started_at, finished_at, error";
 
@@ -33,7 +34,7 @@ pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS assistant_tasks (
             id TEXT PRIMARY KEY NOT NULL,
-            public_id TEXT NOT NULL UNIQUE,
+            seq INTEGER NOT NULL UNIQUE,
             title TEXT NOT NULL,
             notes TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'doing', 'done')),
@@ -189,6 +190,136 @@ pub(super) fn migrate_group_executor(conn: &mut Connection) -> AppResult<()> {
     Ok(())
 }
 
+pub(super) fn migrate_sequence(conn: &mut Connection) -> AppResult<()> {
+    let applied = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+        [TASK_SEQUENCE_SCHEMA_VERSION],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if applied {
+        return Ok(());
+    }
+
+    let foreign_keys_enabled =
+        conn.query_row("PRAGMA foreign_keys", [], |row| row.get::<_, bool>(0))?;
+    if foreign_keys_enabled {
+        conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+    }
+
+    let migration_result: AppResult<()> = (|| {
+        let tx = conn.transaction()?;
+        let has_seq = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assistant_tasks') WHERE name = 'seq')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !has_seq {
+            tx.execute("ALTER TABLE assistant_tasks ADD COLUMN seq INTEGER", [])?;
+        }
+
+        // Backfill in Rust rather than with a self-referencing UPDATE: once a
+        // unique index exists on seq, updating rows while selecting from the
+        // same table can change the window ordering and assign duplicate values.
+        let mut max_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM assistant_tasks",
+            [],
+            |row| row.get(0),
+        )?;
+        let missing_seq_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM assistant_tasks WHERE seq IS NULL ORDER BY created_at, id",
+            )?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in missing_seq_ids {
+            max_seq += 1;
+            tx.execute(
+                "UPDATE assistant_tasks SET seq = ?1 WHERE id = ?2",
+                params![max_seq, id],
+            )?;
+        }
+
+        tx.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_assistant_tasks_seq ON assistant_tasks(seq)",
+            [],
+        )?;
+        tx.execute(
+            "CREATE TABLE IF NOT EXISTS assistant_task_sequence (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                next_seq INTEGER NOT NULL
+            )",
+            [],
+        )?;
+        let next_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM assistant_tasks",
+            [],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO assistant_task_sequence(id, next_seq) VALUES(1, ?1)
+             ON CONFLICT(id) DO UPDATE SET next_seq = MAX(next_seq, excluded.next_seq)",
+            [next_seq],
+        )?;
+
+        let has_public_id = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assistant_tasks') WHERE name = 'public_id')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if has_public_id {
+            // Older SQLite versions cannot drop a UNIQUE column directly. Rebuild the
+            // table inside this migration while preserving the internal UUID key used
+            // by task runs and all task data. Foreign keys are restored immediately.
+            tx.execute_batch(
+                "
+                CREATE TABLE assistant_tasks_new (
+                    id TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL UNIQUE,
+                    title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','doing','done')),
+                    source TEXT NOT NULL DEFAULT 'web' CHECK (source IN ('web','wechat','agent','api')),
+                    source_conversation_id TEXT, source_channel_id TEXT, due_at TEXT,
+                    remind_at TEXT, reminder_queued_at TEXT, executor_agent_id TEXT,
+                    executor_group_id TEXT, default_instruction TEXT NOT NULL DEFAULT '',
+                    completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    FOREIGN KEY(source_conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
+                    FOREIGN KEY(source_channel_id) REFERENCES channels(id) ON DELETE SET NULL,
+                    FOREIGN KEY(executor_agent_id) REFERENCES agents(id) ON DELETE SET NULL,
+                    FOREIGN KEY(executor_group_id) REFERENCES chat_groups(id) ON DELETE SET NULL
+                );
+                INSERT INTO assistant_tasks_new (id,seq,title,notes,status,source,source_conversation_id,source_channel_id,due_at,remind_at,reminder_queued_at,executor_agent_id,executor_group_id,default_instruction,completed_at,created_at,updated_at)
+                  SELECT id,seq,title,notes,status,source,source_conversation_id,source_channel_id,due_at,remind_at,reminder_queued_at,executor_agent_id,executor_group_id,default_instruction,completed_at,created_at,updated_at FROM assistant_tasks;
+                DROP TABLE assistant_tasks;
+                ALTER TABLE assistant_tasks_new RENAME TO assistant_tasks;
+                CREATE INDEX IF NOT EXISTS idx_assistant_tasks_status_due ON assistant_tasks(status,due_at,created_at);
+                CREATE INDEX IF NOT EXISTS idx_assistant_tasks_reminders ON assistant_tasks(status,remind_at,reminder_queued_at);
+                CREATE INDEX IF NOT EXISTS idx_assistant_tasks_completed ON assistant_tasks(completed_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_assistant_tasks_executor_group ON assistant_tasks(executor_group_id);
+                ",
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO app_schema_migrations(version,name,applied_at) VALUES(?1,?2,?3)",
+            params![
+                TASK_SEQUENCE_SCHEMA_VERSION,
+                "assistant_tasks_sequence_v45",
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })();
+
+    let restore_result: AppResult<()> = if foreign_keys_enabled {
+        conn.execute_batch("PRAGMA foreign_keys=ON")
+            .map_err(AppError::from)
+    } else {
+        Ok(())
+    };
+    migration_result.and(restore_result)
+}
+
 fn parse_datetime(value: &str, field: &str) -> rusqlite::Result<DateTime<Utc>> {
     crate::storage::sql_util::parse_datetime(value, field)
         .map_err(|_| rusqlite::Error::InvalidQuery)
@@ -217,7 +348,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantTask> {
     let source: String = row.get("source")?;
     Ok(AssistantTask {
         id: Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
-        public_id: row.get("public_id")?,
+        seq: row.get("seq")?,
         title: row.get("title")?,
         notes: row.get("notes")?,
         status: AssistantTaskStatus::parse(&status).ok_or(rusqlite::Error::InvalidQuery)?,
@@ -288,13 +419,11 @@ fn find_task_conn(conn: &Connection, reference: &str) -> AppResult<AssistantTask
         .trim_start_matches('#')
         .trim_start_matches('＃')
         .to_ascii_lowercase();
-    if let Ok(id) = Uuid::parse_str(&reference) {
-        return get_task_conn(conn, id);
-    }
+    let seq = reference.parse::<i64>().map_err(|_| AppError::BadRequest("task sequence must be a positive integer".to_string()))?;
+    if seq <= 0 { return Err(AppError::BadRequest("task sequence must be a positive integer".to_string())); }
     conn.query_row(
-        &format!("SELECT {TASK_COLUMNS} FROM assistant_tasks WHERE public_id = ?1"),
-        [reference],
-        task_from_row,
+        &format!("SELECT {TASK_COLUMNS} FROM assistant_tasks WHERE seq = ?1"),
+        [seq], task_from_row,
     )
     .optional()?
     .ok_or(AppError::NotFound)
@@ -417,31 +546,16 @@ impl Store {
         self.database
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let mut nonce = 0u32;
-                let public_id = loop {
-                    let candidate = task_public_id_candidate(id, nonce);
-                    let occupied = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM assistant_tasks WHERE public_id = ?1)",
-                        [&candidate],
-                        |row| row.get::<_, bool>(0),
-                    )?;
-                    if !occupied {
-                        break candidate;
-                    }
-                    // The UUID is fixed; vary the nonce only on the exceptionally
-                    // rare collision so the stored public id stays predictable.
-                    nonce += 1;
-                };
+                let seq: i64 = tx.query_row("UPDATE assistant_task_sequence SET next_seq = next_seq + 1 RETURNING next_seq - 1", [], |row| row.get(0))?;
                 tx.execute(
                     "INSERT INTO assistant_tasks (
-                        id, public_id, title, notes, status, source,
+                        id, seq, title, notes, status, source,
                         source_conversation_id, source_channel_id, due_at, remind_at,
                         reminder_queued_at, executor_agent_id, executor_group_id,
                         default_instruction, completed_at, created_at, updated_at
                      ) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, NULL, ?13, ?13)",
                     params![
-                        id.to_string(),
-                        public_id,
+                        id.to_string(), seq,
                         title,
                         notes,
                         source,
@@ -1020,8 +1134,8 @@ mod tests {
     #[tokio::test]
     async fn task_crud_and_search_round_trip() {
         let (_root, store, task, _, _) = fixture().await;
-        let by_public_id = store.find_task(&format!("#{}", task.public_id)).await.unwrap();
-        assert_eq!(by_public_id.id, task.id);
+        let by_seq = store.find_task(&format!("#{}", task.seq)).await.unwrap();
+        assert_eq!(by_seq.id, task.id);
 
         let found = store
             .list_tasks(AssistantTaskView::Inbox, Some("50%".to_string()), 20, 0)
@@ -1180,7 +1294,7 @@ mod tests {
         drop(store);
 
         let reopened = Store::new(root.path()).await.unwrap();
-        let task = reopened.find_task(&task.public_id).await.unwrap();
+        let task = reopened.find_task(&task.seq.to_string()).await.unwrap();
         assert_eq!(task.status, AssistantTaskStatus::Open);
         let runs = reopened.list_task_runs(task.id).await.unwrap();
         assert_eq!(runs.len(), 1);
@@ -1200,7 +1314,7 @@ mod tests {
             .await
             .unwrap();
         store.reopen_task_after_failed_run(task.id).await.unwrap();
-        let task = store.find_task(&task.public_id).await.unwrap();
+        let task = store.find_task(&task.seq.to_string()).await.unwrap();
         assert_eq!(task.status, AssistantTaskStatus::Done);
     }
 
@@ -1488,6 +1602,80 @@ mod tests {
                 )?)
             })
             .await
+            .unwrap();
+        assert!(applied);
+    }
+    #[test]
+    fn task_sequence_migration_backfills_legacy_tasks_with_unique_sequences() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_schema_migrations (
+                version INTEGER PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );
+            CREATE TABLE assistant_tasks (
+                id TEXT PRIMARY KEY NOT NULL,
+                public_id TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open',
+                source TEXT NOT NULL DEFAULT 'web',
+                source_conversation_id TEXT,
+                source_channel_id TEXT,
+                due_at TEXT,
+                remind_at TEXT,
+                reminder_queued_at TEXT,
+                executor_agent_id TEXT,
+                executor_group_id TEXT,
+                default_instruction TEXT NOT NULL DEFAULT '',
+                completed_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO assistant_tasks (id, public_id, title, created_at, updated_at) VALUES
+                ('task-c', 'cccccc', 'Third', '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z'),
+                ('task-a', 'aaaaaa', 'First', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z'),
+                ('task-b', 'bbbbbb', 'Second', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z');",
+        )
+        .unwrap();
+
+        migrate_sequence(&mut conn).unwrap();
+
+        let mut stmt = conn
+            .prepare("SELECT id, seq FROM assistant_tasks ORDER BY seq")
+            .unwrap();
+        let rows: Vec<(String, i64)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("task-a".to_string(), 1),
+                ("task-b".to_string(), 2),
+                ("task-c".to_string(), 3),
+            ]
+        );
+        let next_seq: i64 = conn
+            .query_row("SELECT next_seq FROM assistant_task_sequence WHERE id = 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(next_seq, 4);
+        let has_public_id: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assistant_tasks') WHERE name = 'public_id')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_public_id);
+        let applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+                [TASK_SEQUENCE_SCHEMA_VERSION],
+                |row| row.get(0),
+            )
             .unwrap();
         assert!(applied);
     }

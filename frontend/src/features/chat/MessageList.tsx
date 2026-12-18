@@ -485,33 +485,35 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
 
   if (isLoading || messages.length === 0) {
     return (
-      <div
-        className="messages"
-        aria-busy={isLoading || undefined}
-        aria-live="polite"
-        ref={scrollRef}
-        onScroll={handleScroll}
-      >
-        {activeAgent && isLoading ? <p className="muted centered">{t('chat.loading')}</p> : null}
-        {(!activeAgent || !isLoading) && messages.length === 0 ? (
-          <EmptyState
-            action={emptyAction}
-            icon={emptyIcon ?? (activeAgent ? <MessageSquare size={34} /> : <Bot size={34} />)}
-            title={emptyTitle ?? (activeAgent ? t('chat.emptyTitle') : t('chat.noAgent'))}
-            description={emptyDescription ?? (activeAgent ? t('chat.emptyHint') : (
-              <span className="empty-state-no-agent-hint">
-                <ArrowLeft size={18} aria-hidden="true" />
-                <span>{t('ux.chooseChatTarget')}</span>
-              </span>
-            ))}
-          />
-        ) : null}
+      <div className="message-list-shell">
+        <div
+          className="messages"
+          aria-busy={isLoading || undefined}
+          aria-live="polite"
+          ref={scrollRef}
+          onScroll={handleScroll}
+        >
+          {activeAgent && isLoading ? <p className="muted centered">{t('chat.loading')}</p> : null}
+          {(!activeAgent || !isLoading) && messages.length === 0 ? (
+            <EmptyState
+              action={emptyAction}
+              icon={emptyIcon ?? (activeAgent ? <MessageSquare size={34} /> : <Bot size={34} />)}
+              title={emptyTitle ?? (activeAgent ? t('chat.emptyTitle') : t('chat.noAgent'))}
+              description={emptyDescription ?? (activeAgent ? t('chat.emptyHint') : (
+                <span className="empty-state-no-agent-hint">
+                  <ArrowLeft size={18} aria-hidden="true" />
+                  <span>{t('ux.chooseChatTarget')}</span>
+                </span>
+              ))}
+            />
+          ) : null}
+        </div>
       </div>
     );
   }
 
   return (
-    <>
+    <div className="message-list-shell">
       <div
         className={`messages${isInitialPositioning ? ' is-initial-positioning' : ''}`}
         aria-busy={isInitialPositioning || undefined}
@@ -596,6 +598,6 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
           <ChevronDown size={22} strokeWidth={2.4} />
         </button>
       ) : null}
-    </>
+    </div>
   );
 });

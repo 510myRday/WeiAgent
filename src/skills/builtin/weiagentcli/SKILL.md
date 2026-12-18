@@ -10,7 +10,7 @@ Use `weiagent` through `execute_terminal` to carry out the requested operation. 
 ## Connection and scope
 
 - Terminal commands inherit `WEIAGENT_SERVER_URL`, `WEIAGENT_API_TOKEN`, and the service data directory. Keep those settings; do not guess replacement connection values or start a second service. Ordinary client commands connect or start the local service automatically. Use `--no-start` when an already-running service is required.
-- Discover resource UUIDs with `list`; Skills use names, Skill groups use their returned group IDs, and inbox tasks accept six-character public IDs or UUIDs. Current Agent/conversation IDs are identity hints. A new schedule needs an explicitly selected Agent; see the scheduling reference.
+- Discover resource UUIDs with `list`; Skills use names, Skill groups use their returned group IDs, and inbox tasks accept positive task sequence numbers (for example #3). Current Agent/conversation IDs are identity hints. A new schedule needs an explicitly selected Agent; see the scheduling reference.
 - A clear user request authorizes that change. Resolve missing targets or meaningful ambiguity in one clarification when possible; retain selections already supplied by the user.
 - Keep credentials out of command arguments and output. Prefer environment-backed keys or protected JSON files. Provider and MCP reads redact secrets; their references explain how to preserve them during edits.
 - The built-in `weiagentcli` Skill and `builtin` group cannot be removed or replaced globally. Its availability for an Agent follows that Agent's terminal tool setting and cannot be toggled independently.

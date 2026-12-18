@@ -648,7 +648,7 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
             };
             format!(
                 "#{} · {} · {}{}{}",
-                task.public_id,
+                task.seq,
                 task_status_label(task.status),
                 task.title,
                 due,
@@ -969,7 +969,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .await?;
             format!(
                 "✅ 已记下任务 #{}\n\n{}\n\n查看 → 「/tasks」\n完成 → 「/done」#{}",
-                task.public_id, task.title, task.public_id
+                task.seq, task.title, task.seq
             )
         }
         "/tasks" => tasks_inbox_reply(state, args).await?,
@@ -986,13 +986,13 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
             match command {
                 "/done" => {
                     if task.status == AssistantTaskStatus::Done {
-                        format!("任务 #{} 已经是完成状态。", task.public_id)
+                        format!("任务 #{} 已经是完成状态。", task.seq)
                     } else {
                         let done = state
                             .store
                             .set_task_status(task.id, AssistantTaskStatus::Done)
                             .await?;
-                        format!("✅ 已完成任务 #{}：{}", done.public_id, done.title)
+                        format!("✅ 已完成任务 #{}：{}", done.seq, done.title)
                     }
                 }
                 "/reopen" => {
@@ -1000,7 +1000,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                         .store
                         .set_task_status(task.id, AssistantTaskStatus::Open)
                         .await?;
-                    format!("🔄 已重新打开任务 #{}：{}", reopened.public_id, reopened.title)
+                    format!("🔄 已重新打开任务 #{}：{}", reopened.seq, reopened.title)
                 }
                 _ => {
                     let fallback_agent_id = if task.executor_agent_id.is_none()

@@ -22,7 +22,7 @@ export function TaskRow({ task, agents, groups, pending, now, onOpen, onToggle }
   const showStatus = task.status === 'doing';
   const hasMeta = showStatus || Boolean(task.due_at) || Boolean(task.remind_at && task.status !== 'done') || Boolean(executorName);
   return (
-    <li data-task-id={task.id} className={`task-row${task.status === 'done' ? ' is-done' : ''}`}>
+    <li data-task-seq={String(task.seq)} className={`task-row${task.status === 'done' ? ' is-done' : ''}`}>
       <IconButton
         className="task-complete-button"
         variant={task.status === 'done' ? 'default' : 'ghost'}

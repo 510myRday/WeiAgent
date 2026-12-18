@@ -709,8 +709,7 @@ export type AssistantTaskSource = 'web' | 'wechat' | 'agent' | 'api';
 export type AssistantTaskView = 'today' | 'inbox' | 'done' | 'all';
 
 export type AssistantTask = {
-  id: string;
-  public_id: string;
+  seq: number;
   title: string;
   notes: string;
   status: AssistantTaskStatus;

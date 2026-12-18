@@ -38,7 +38,9 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   const { t, locale } = useI18n();
   const { toast, confirm } = useFeedback();
   const [task, setTask] = useState(initialTask);
-  const [draft, setDraft] = useSessionState<TaskDraft | null>(`task-draft:${initialTask.id}`, null);
+  const taskSeq = String(task.seq);
+  const initialTaskSeq = String(initialTask.seq);
+  const [draft, setDraft] = useSessionState<TaskDraft | null>(`task-draft:${String(initialTask.seq)}`, null);
   const [runs, setRuns] = useState<AssistantTaskRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(true);
   const [runsError, setRunsError] = useState('');
@@ -66,8 +68,8 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
 
   const autoSaveItem = useMemo<PendingTaskSave | null>(() => {
     if (!autoSaveReady || !valid) return null;
-    return { contextKey: task.id, serialized: draftSerialized, draft: value };
-  }, [autoSaveReady, draftSerialized, task.id, valid, value]);
+    return { contextKey: taskSeq, serialized: draftSerialized, draft: value };
+  }, [autoSaveReady, draftSerialized, taskSeq, valid, value]);
 
   const {
     status: autoSaveStatus,
@@ -76,7 +78,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
     markPersisted,
     resetContext,
   } = useSerializedAutoSave<PendingTaskSave>({
-    contextKey: task.id,
+    contextKey: taskSeq,
     enabled: Boolean(autoSaveItem),
     item: autoSaveItem,
     persist: async (item) => {
@@ -102,7 +104,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
 
   const refresh = useCallback(async () => {
     const version = ++request.current;
-    const results = await Promise.allSettled([readTask(initialTask.id), listTaskRuns(initialTask.id)]);
+    const results = await Promise.allSettled([readTask(initialTaskSeq), listTaskRuns(initialTaskSeq)]);
     if (!alive.current || request.current !== version) return;
     const [taskResult, runsResult] = results;
     if (taskResult.status === 'fulfilled') {
@@ -110,7 +112,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
       setTask(nextTask);
       if (!dirtyRef.current) {
         setDraft(null);
-        markPersisted(initialTask.id, serializeTask(nextTask));
+        markPersisted(initialTaskSeq, serializeTask(nextTask));
       }
       setLoadError('');
     } else {
@@ -119,7 +121,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
     if (runsResult.status === 'fulfilled') { setRuns(runsResult.value); setRunsError(''); }
     else setRunsError(runsResult.reason instanceof Error ? runsResult.reason.message : t('tasks.loadFailed'));
     setRunsLoading(false);
-  }, [initialTask.id, markPersisted, setDraft, t]);
+  }, [initialTaskSeq, markPersisted, setDraft, t]);
 
   useEffect(() => {
     alive.current = true;
@@ -130,9 +132,9 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
 
   const initialSerialized = useMemo(() => serializeTask(initialTask), [initialTask]);
   useEffect(() => {
-    markPersisted(initialTask.id, initialSerialized);
+    markPersisted(initialTaskSeq, initialSerialized);
     setAutoSaveReady(true);
-  }, [initialSerialized, initialTask.id, markPersisted]);
+  }, [initialSerialized, initialTaskSeq, markPersisted]);
 
   async function perform(operation: () => Promise<void>, fallback = t('tasks.saveFailed')) {
     if (locked.current) return;
@@ -153,7 +155,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   async function setStatus(status: 'open' | 'done') {
     await perform(async () => {
       await flushDraft();
-      const updated = await updateTask(task.id, { status } satisfies UpdateTaskPayload);
+      const updated = await updateTask(String(task.seq), { status } satisfies UpdateTaskPayload);
       if (alive.current) setTask(updated);
       await onChanged();
     });
@@ -161,7 +163,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   async function run() {
     await perform(async () => {
       await flushDraft();
-      const started = await runTask(task.id, taskRunPayload(value.executor));
+      const started = await runTask(String(task.seq), taskRunPayload(value.executor));
       if (alive.current) { setRuns((current) => [started, ...current.filter((item) => item.id !== started.id)]); setTask((current) => ({ ...current, status: 'doing' })); }
       toast.success(t('tasks.runStarted'));
       await Promise.all([refresh(), onChanged()]);
@@ -169,7 +171,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   }
   async function cancel(run: AssistantTaskRun) {
     await perform(async () => {
-      await cancelTaskRun(task.id, run.id);
+      await cancelTaskRun(String(task.seq), run.id);
       toast.success(t('tasks.runCancelled'));
       await Promise.all([refresh(), onChanged()]);
     }, t('tasks.cancelFailed'));
@@ -180,9 +182,9 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
     try {
       if (!await confirm({ title: t('tasks.deleteTitle'), message: t('tasks.deleteConfirm', { title: task.title }), confirmLabel: t('common.delete'), tone: 'danger' })) return;
       await perform(async () => {
-        resetContext(task.id);
+        resetContext(String(task.seq));
         try {
-          await deleteTask(task.id);
+          await deleteTask(String(task.seq));
         } catch (cause) {
           if (alive.current) setDraft({ ...value });
           throw cause;

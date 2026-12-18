@@ -794,8 +794,17 @@
   accent-color: var(--color-primary);
 }
 
+.message-list-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .messages {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   gap: 10px;
   min-height: 0;
@@ -806,7 +815,7 @@
 .scroll-to-bottom-button {
   position: absolute;
   left: 50%;
-  bottom: 176px;
+  bottom: 16px;
   z-index: 20;
   display: inline-grid;
   place-items: center;

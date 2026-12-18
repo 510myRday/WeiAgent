@@ -803,8 +803,8 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["source"], "agent");
     assert_eq!(created["source_conversation_id"], json!(conversation_id));
-    let task_id = created["id"].as_str().unwrap().to_string();
-    let public_id = created["public_id"].as_str().unwrap().to_string();
+    let task_id = created["seq"].as_i64().unwrap().to_string();
+    let seq = task_id.clone();
 
     let (status, tasks) = json_api_request(&app, "GET", "/api/tasks?view=inbox", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -813,7 +813,7 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
     let (status, run) = json_api_request(
         &app,
         "POST",
-        &format!("/api/tasks/{public_id}/runs"),
+        &format!("/api/tasks/{seq}/runs"),
         Some(json!({"agent_id": agent_id})),
     )
     .await;
@@ -823,7 +823,7 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let run_status = loop {
         let (status, runs) =
-            json_api_request(&app, "GET", &format!("/api/tasks/{public_id}/runs"), None).await;
+            json_api_request(&app, "GET", &format!("/api/tasks/{seq}/runs"), None).await;
         assert_eq!(status, StatusCode::OK);
         let current = runs[0]["status"].as_str().unwrap_or_default().to_string();
         if current != "running" {
@@ -837,7 +837,7 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
     };
     assert_eq!(run_status, "completed");
 
-    let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{public_id}"), None).await;
+    let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{seq}"), None).await;
     assert_eq!(
         task["status"], "doing",
         "a finished run must await user confirmation"
@@ -846,7 +846,7 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
     let (status, task) = json_api_request(
         &app,
         "PATCH",
-        &format!("/api/tasks/{public_id}"),
+        &format!("/api/tasks/{seq}"),
         Some(json!({"status": "done"})),
     )
     .await;
@@ -855,7 +855,7 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
     assert!(task["completed_at"].as_str().is_some());
 
     let (_, done) = json_api_request(&app, "GET", "/api/tasks?view=done", None).await;
-    assert_eq!(done.as_array().unwrap()[0]["id"], task_id);
+    assert_eq!(done.as_array().unwrap()[0]["seq"], task_id.parse::<i64>().unwrap());
 }
 
 #[tokio::test]
@@ -878,7 +878,7 @@ async fn task_cancel_stops_running_execution_and_reopens_task() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let task_id = created["id"].as_str().unwrap().to_string();
+    let task_id = created["seq"].as_i64().unwrap().to_string();
 
     let (status, run) = json_api_request(
         &app,
@@ -956,7 +956,7 @@ async fn task_run_with_group_executor_uses_group_conversation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["executor_group_id"], json!(group_id));
     assert!(created["executor_agent_id"].is_null());
-    let task_id = created["id"].as_str().unwrap().to_string();
+    let task_id = created["seq"].as_i64().unwrap().to_string();
 
     let (status, run) = json_api_request(
         &app,
@@ -1040,7 +1040,7 @@ async fn task_cancel_stops_group_execution_and_reopens_task() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let task_id = created["id"].as_str().unwrap().to_string();
+    let task_id = created["seq"].as_i64().unwrap().to_string();
 
     let (status, run) = json_api_request(
         &app,
@@ -2787,7 +2787,7 @@ async fn task_run_with_group_executor_waits_for_delegated_members() {
     assert!(dispatches.iter().all(|dispatch| {
         dispatch.status == "done" && dispatch.outcome.as_deref() == Some("completed")
     }));
-    let stored = state.store.find_task(&task.public_id).await.unwrap();
+    let stored = state.store.find_task(&task.seq.to_string()).await.unwrap();
     assert_eq!(stored.status, crate::domain::AssistantTaskStatus::Doing);
 }
 

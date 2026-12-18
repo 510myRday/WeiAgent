@@ -609,4 +609,44 @@ export function toUiMessageItems(raw: ChatMessage[]): UiMessageItem[] {
   return items;
 }
 
-
+/**
+ * Merge a history snapshot with messages that arrived while that snapshot was
+ * loading (an optimistic send or the live run stream). History is the base;
+ * live messages are kept when they are not already represented in history.
+ */
+export function mergeLoadedAndLiveMessages(
+  loaded: UiMessageItem[],
+  live: UiMessageItem[],
+  loadedStartedAtMs: number,
+): UiMessageItem[] {
+  if (live.length === 0) return loaded;
+  const result = [...loaded];
+  const idIndexes = new Map<string, number>();
+  result.forEach((item, index) => {
+    if (item.id) idIndexes.set(item.id, index);
+  });
+  for (const item of live) {
+    if (item.id && idIndexes.has(item.id)) {
+      const index = idIndexes.get(item.id)!;
+      // Prefer the live copy because it can contain streamed updates that the
+      // history snapshot (taken before those updates) does not have yet.
+      result[index] = item;
+      continue;
+    }
+    if (!item.id && isUserMessage(item)) {
+      const loadedUser = result.some((loadedItem) => (
+        Boolean(loadedItem.id)
+        && isUserMessage(loadedItem)
+        && loadedItem.conversation_id === item.conversation_id
+        && loadedItem.agent_id === item.agent_id
+        && loadedItem.content === item.content
+        && (loadedItem.attachments?.length ?? 0) === (item.attachments?.length ?? 0)
+        && Date.parse(loadedItem.created_at) >= loadedStartedAtMs - 1000
+      ));
+      if (loadedUser) continue;
+    }
+    result.push(item);
+    if (item.id) idIndexes.set(item.id, result.length - 1);
+  }
+  return result;
+}

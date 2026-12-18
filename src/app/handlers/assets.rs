@@ -315,6 +315,19 @@ async fn resolve_local_asset_path(
         }
     }
 
+    // Legacy generated-image references can be stored relative to the process
+    // working directory (for example `data/workspace/attachments/...` when dev
+    // mode uses a relative data directory). Keep those historical records
+    // displayable after workspace-relative and Skill-relative lookup misses.
+    if let Ok(current_dir) = std::env::current_dir() {
+        let current_path = current_dir.join(&requested);
+        match canonicalize_local_asset(&current_path).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+
     Err(AppError::NotFound)
 }
 
@@ -512,6 +525,29 @@ mod tests {
             resolve_local_asset_path(relative.to_string_lossy().as_ref(), &current_dir, &[])
                 .await
                 .unwrap();
+
+        assert_eq!(resolved, tokio::fs::canonicalize(image).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn resolves_legacy_relative_image_paths_from_the_process_directory() {
+        let current_dir = std::env::current_dir().unwrap();
+        let directory = tempfile::tempdir_in(&current_dir).unwrap();
+        let workspace = directory.path().join("data").join("workspace");
+        let image = workspace.join("attachments").join("legacy.png");
+        tokio::fs::create_dir_all(image.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&image, valid_png()).await.unwrap();
+        let relative = image.strip_prefix(&current_dir).unwrap();
+
+        let resolved = resolve_local_asset_path(
+            relative.to_string_lossy().as_ref(),
+            &workspace,
+            &[],
+        )
+        .await
+        .unwrap();
 
         assert_eq!(resolved, tokio::fs::canonicalize(image).await.unwrap());
     }

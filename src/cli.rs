@@ -2463,8 +2463,8 @@ pub enum TaskCommand {
         #[arg(long, default_value_t = 0)]
         offset: u64,
     },
-    /// Show a task by its six-character public ID or UUID.
-    Show { id: String },
+    /// Show a task by its positive sequence number (for example 3 or #3).
+    Show { #[arg(value_parser = parse_task_seq)] id: String },
     /// Create a task with a required title and optional notes and times.
     Create {
         #[arg(long)]
@@ -2474,7 +2474,7 @@ pub enum TaskCommand {
     },
     /// Update only supplied fields; use clear flags to remove times or the executor. Status: open or doing.
     Update {
-        id: String,
+        #[arg(value_parser = parse_task_seq)] id: String,
         #[arg(long)]
         title: Option<String>,
         #[arg(long, value_parser = ["open", "doing", "done"], hide_possible_values = true)]
@@ -2490,17 +2490,17 @@ pub enum TaskCommand {
     },
     /// Start a managed Agent run for a task and return the run record.
     Run {
-        id: String,
+        #[arg(value_parser = parse_task_seq)] id: String,
         #[arg(long)]
         agent: Option<Uuid>,
         #[arg(long)]
         instruction: Option<String>,
     },
     /// List the recent managed executions for a task.
-    Runs { id: String },
+    Runs { #[arg(value_parser = parse_task_seq)] id: String },
     /// Cancel a task's running execution, or a specific run with --run.
     Cancel {
-        id: String,
+        #[arg(value_parser = parse_task_seq)] id: String,
         #[arg(long)]
         run: Option<Uuid>,
     },
@@ -2594,6 +2594,14 @@ fn parse_task_time(
             "invalid --{flag} value: {value:?} (expected RFC3339, local YYYY-MM-DD HH:MM[:SS] or YYYY-MM-DDTHH:MM[:SS], or YYYY-MM-DD; local time must be unambiguous)"
         ))
     })
+}
+
+fn parse_task_seq(value: &str) -> Result<String, String> {
+    let normalized = value.trim().trim_start_matches('#').trim_start_matches('＃');
+    match normalized.parse::<u64>() {
+        Ok(number) if number > 0 => Ok(number.to_string()),
+        _ => Err("task sequence must be a positive integer, for example 3 or #3".to_string()),
+    }
 }
 
 fn validate_task_status(status: Option<&str>) -> AppResult<()> {
@@ -2917,10 +2925,7 @@ fn retain_writable_task_settings(settings: &mut Value) {
 }
 
 fn task_path_id(id: &str) -> String {
-    // Encode a single path segment without interpreting the public ID.
-    let mut url = reqwest::Url::parse("http://localhost/").expect("static URL");
-    url.path_segments_mut().expect("base URL").push(id);
-    url.path().trim_start_matches('/').to_string()
+    id.trim().trim_start_matches('#').trim_start_matches('＃').to_string()
 }
 
 async fn run_cron(cli: &Cli, command: CronCommand) -> AppResult<()> {
@@ -3398,7 +3403,7 @@ mod tests {
                 "task", "list", "--view", "today", "--search", "a b", "--limit", "500", "--offset",
                 "2",
             ],
-            vec!["task", "show", "ABC123"],
+            vec!["task", "show", "3"],
             vec![
                 "task",
                 "create",
@@ -3418,7 +3423,7 @@ mod tests {
             vec![
                 "task",
                 "update",
-                "ABC123",
+                "3",
                 "--title",
                 "New",
                 "--status",
@@ -3430,18 +3435,18 @@ mod tests {
             vec![
                 "task",
                 "run",
-                "ABC123",
+                "3",
                 "--agent",
                 "00000000-0000-0000-0000-000000000001",
                 "--instruction",
                 "Draft the report",
             ],
-            vec!["task", "runs", "ABC123"],
-            vec!["task", "cancel", "ABC123"],
+            vec!["task", "runs", "3"],
+            vec!["task", "cancel", "3"],
             vec![
                 "task",
                 "cancel",
-                "ABC123",
+                "3",
                 "--run",
                 "00000000-0000-0000-0000-000000000002",
             ],
@@ -3477,7 +3482,7 @@ mod tests {
                 "weiagent",
                 "task",
                 "update",
-                "ABC123",
+                "3",
                 "--due-at",
                 "2026-12-20 09:00",
                 "--clear-due-at",
@@ -3486,7 +3491,7 @@ mod tests {
                 "weiagent",
                 "task",
                 "update",
-                "ABC123",
+                "3",
                 "--executor-agent",
                 "00000000-0000-0000-0000-000000000001",
                 "--clear-executor-agent",
@@ -3504,7 +3509,7 @@ mod tests {
             assert!(Cli::try_parse_from(args).is_err());
         }
         assert!(Cli::try_parse_from(["weiagent", "task", "list", "--limit", "501"]).is_err());
-        let cli = Cli::try_parse_from(["weiagent", "task", "update", "ABC123", "--status", "done"])
+        let cli = Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "done"])
             .unwrap();
         let Some(Command::Task {
             command: TaskCommand::Update { status, fields, .. },
@@ -3522,7 +3527,7 @@ mod tests {
 
     #[tokio::test]
     async fn task_update_and_settings_require_fields_before_connecting() {
-        let cli = Cli::try_parse_from(["weiagent", "task", "update", "ABC123"]).unwrap();
+        let cli = Cli::try_parse_from(["weiagent", "task", "update", "3"]).unwrap();
         let Some(Command::Task { command }) = cli.command.clone() else {
             panic!("expected task update")
         };

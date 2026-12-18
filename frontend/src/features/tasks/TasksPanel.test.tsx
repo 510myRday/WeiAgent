@@ -17,7 +17,7 @@ vi.mock('../../api', () => ({
 }));
 
 const task: AssistantTask = {
-  id: 'task-a', public_id: 'abc123', title: 'Prepare the lesson', notes: 'Bring the handouts', status: 'open', source: 'web',
+  seq: 1, title: 'Prepare the lesson', notes: 'Bring the handouts', status: 'open', source: 'web',
   source_conversation_id: null, source_channel_id: null, due_at: null, remind_at: null,
   reminder_queued_at: null, executor_agent_id: 'agent-a', executor_group_id: null, default_instruction: '', completed_at: null,
   created_at: '2026-12-15T01:00:00Z', updated_at: '2026-12-15T01:00:00Z',
@@ -37,7 +37,7 @@ const pausedChannel: ChatChannel = {
   ...familyChannel, id: 'channel-work', name: 'Work group', enabled: false, status: 'paused',
 };
 const run: AssistantTaskRun = {
-  id: 'run-a', task_id: task.id, agent_id: 'agent-a', group_id: null, conversation_id: 'conversation-a', status: 'running',
+  id: 'run-a', task_id: String(task.seq), agent_id: 'agent-a', group_id: null, conversation_id: 'conversation-a', status: 'running',
   instruction: '', output_preview: null, notify_channel_id: null, started_at: task.created_at, finished_at: null, error: null,
 };
 function deferred<T>() {
@@ -306,7 +306,7 @@ test('empty search explains the result and offers clearing without changing the 
 });
 
 test('load more fetches the next page and preserves earlier tasks', async () => {
-  const firstPage = Array.from({ length: 100 }, (_, index) => ({ ...task, id: `task-${index}`, title: `Task ${index}` }));
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({ ...task, seq: index + 2, title: `Task ${index}` }));
   vi.mocked(api.listTasks).mockImplementation(async (query) => query?.offset ? [{ ...task, title: 'The next page' }] : firstPage);
   mount();
   fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
@@ -355,7 +355,7 @@ test('detail header uses an icon back button and auto-saves edits with status in
   expect(within(header as HTMLElement).getByText('Waiting to save')).toBeVisible();
 
   await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(
-    task.id,
+    String(task.seq),
     expect.objectContaining({ title: 'Prepare the revised lesson', notes: 'Bring colored handouts' }),
   ), { timeout: 1500 });
   await waitFor(() => expect(within(header as HTMLElement).getByText('Auto saved')).toBeVisible());
@@ -386,8 +386,8 @@ test('detail keeps task editing and execution in separate top regions with full-
   fireEvent.change(instructions, { target: { value: 'Keep the summary short.' } });
   expect(screen.getByText('Waiting to save')).toBeVisible();
   fireEvent.click(within(runPanel).getByRole('button', { name: 'Run with AI' }));
-  await waitFor(() => expect(api.runTask).toHaveBeenCalledWith(task.id, { agent_id: 'agent-b' }));
-  expect(api.updateTask).toHaveBeenCalledWith(task.id, expect.objectContaining({
+  await waitFor(() => expect(api.runTask).toHaveBeenCalledWith(String(task.seq), { agent_id: 'agent-b' }));
+  expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), expect.objectContaining({
     executor_agent_id: 'agent-b',
     default_instruction: 'Keep the summary short.',
   }));
@@ -408,8 +408,8 @@ test('executor dropdown groups agents and group chats, saves and runs with a sel
   fireEvent.change(select, { target: { value: 'group:group-a' } });
   await waitFor(() => expect(within(runPanel).getByRole('button', { name: 'Run with AI' })).toBeEnabled());
   fireEvent.click(within(runPanel).getByRole('button', { name: 'Run with AI' }));
-  await waitFor(() => expect(api.runTask).toHaveBeenCalledWith(task.id, { group_id: 'group-a' }));
-  expect(api.updateTask).toHaveBeenCalledWith(task.id, expect.objectContaining({
+  await waitFor(() => expect(api.runTask).toHaveBeenCalledWith(String(task.seq), { group_id: 'group-a' }));
+  expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), expect.objectContaining({
     executor_agent_id: null,
     executor_group_id: 'group-a',
   }));
@@ -480,7 +480,7 @@ test('dirty edits are saved before running, while double clicks still produce on
   const execute = screen.getByRole('button', { name: 'Run with AI' });
   fireEvent.click(execute); fireEvent.click(execute);
   await waitFor(() => expect(order).toEqual(['save', 'run']));
-  expect(api.updateTask).toHaveBeenCalledWith(task.id, expect.objectContaining({ title: 'Updated task' }));
+  expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), expect.objectContaining({ title: 'Updated task' }));
 });
 
 test('failed saves never start execution and keep the draft', async () => {
@@ -524,7 +524,7 @@ test('completed tasks can reopen', async () => {
   const reopen = await screen.findByRole('button', { name: 'Reopen' });
   await waitFor(() => expect(reopen).toBeEnabled());
   fireEvent.click(reopen);
-  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(task.id, { status: 'open' }));
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), { status: 'open' }));
   await waitFor(() => expect(within(header).getByText('Unfinished')).toHaveClass('task-status'));
 });
 
@@ -550,7 +550,7 @@ test('running tasks expose cancellation while completion and deletion are unavai
   expect(screen.getByRole('button', { name: 'Mark done' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
   fireEvent.click(cancel);
-  await waitFor(() => expect(api.cancelTaskRun).toHaveBeenCalledWith(task.id, run.id));
+  await waitFor(() => expect(api.cancelTaskRun).toHaveBeenCalledWith(String(task.seq), run.id));
 });
 
 test('a blank title cannot be saved automatically', async () => {
@@ -576,5 +576,5 @@ test('a completed execution still in doing can be confirmed done', async () => {
   await waitFor(() => expect(complete).toBeEnabled());
   expect(screen.getByText('Execution has finished. Review the result, then mark the to-do done.')).toBeVisible();
   fireEvent.click(complete);
-  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(task.id, { status: 'done' }));
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), { status: 'done' }));
 });

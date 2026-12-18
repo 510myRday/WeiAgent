@@ -50,6 +50,7 @@ import {
   toUiMessage,
   toUiMessageItems,
   listTools,
+  mergeLoadedAndLiveMessages,
   upsertToolOnMessages,
 } from './conversationMessages';
 import { parsePlanModeInteractionText, type PlanModeEvent } from '../features/chat/planModeProtocol';
@@ -167,6 +168,13 @@ export function useConversations({
   const resumeRequestIdRef = useRef(0);
   const sendRequestIdRef = useRef(0);
   const sendAbortControllerRef = useRef<AbortController | null>(null);
+  const foregroundRequestRef = useRef<{ requestId: number; conversationId: string; agentId: string } | null>(null);
+  const pendingCreateRunsRef = useRef(new Map<number, {
+    conversationId: string;
+    agentId: string;
+    cancelled: boolean;
+  }>());
+  const mountedRef = useRef(true);
   const unreadRefreshRequestIdRef = useRef(0);
   const activeRunIdRef = useRef('');
   const activeStreamRef = useRef({ agentId: '', conversationId: '', responderId: '' });
@@ -361,21 +369,6 @@ export function useConversations({
     }
   }, [activeAgentId, activeConversationId, markConversationRead]);
 
-  const selectConversation = useCallback((conversationId: string) => {
-    ++loadChatIdRef.current;
-    ++olderMessagesRequestIdRef.current;
-    ++resumeRequestIdRef.current;
-    setActiveConversationId(conversationId);
-    writePersistedConversationId(activeAgentId, conversationId);
-    setMessages([]);
-    setConversationUsage(EMPTY_USAGE);
-    setHasOlderMessages(false);
-    setIsLoadingOlderMessages(false);
-    setRetryStatus(null);
-    olderMessagesCursorRef.current = '';
-    setIsLoadingChat(Boolean(conversationId));
-  }, [activeAgentId]);
-
   const loadConversationsForAgent = useCallback(async (agentId: string) => {
     const requestId = ++conversationsRequestIdRef.current;
     setIsLoadingConversations(true);
@@ -429,6 +422,7 @@ export function useConversations({
 
   const loadMessages = useCallback(async (conversationId: string, silent = false) => {
     const sendGeneration = sendRequestIdRef.current;
+    const loadStartedAtMs = Date.now();
     resumeRequestIdRef.current += 1;
     olderMessagesRequestIdRef.current += 1;
     const requestId = ++loadChatIdRef.current;
@@ -437,6 +431,7 @@ export function useConversations({
       setIsLoadingChat(false);
       return true;
     }
+    if (silent && foregroundRequestRef.current?.conversationId === conversationId) return false;
     if (!silent) {
       setIsLoadingChat(true);
       setMessages([]);
@@ -445,8 +440,21 @@ export function useConversations({
     }
     try {
       const page = await readConversationMessages(conversationId, undefined, silent ? Math.max(80, messagesRef.current.length * 4) : 80);
-      if (requestId !== loadChatIdRef.current || (silent && sendGeneration !== sendRequestIdRef.current)) return false;
+      if (requestId !== loadChatIdRef.current) return false;
+      const sendStartedDuringLoad = sendGeneration !== sendRequestIdRef.current;
+      if (sendStartedDuringLoad && silent) return false;
       const nextMessages = toUiMessageItems(page.messages);
+      if (sendStartedDuringLoad) {
+        // The user sent a new message while the older history was loading.
+        // Keep the live optimistic/streamed messages instead of replacing them
+        // with a snapshot that predates the send.
+        setMessages((current) => mergeLoadedAndLiveMessages(nextMessages, current, loadStartedAtMs));
+        setConversationUsage(page.usage ?? EMPTY_USAGE);
+        olderMessagesCursorRef.current = page.next_cursor ?? '';
+        setHasOlderMessages(page.has_more);
+        // Do not let the caller resume a second stream over the active send.
+        return false;
+      }
       if (!silent || JSON.stringify(messagesRef.current) !== JSON.stringify(nextMessages)) {
         setMessages(nextMessages);
       }
@@ -613,13 +621,38 @@ export function useConversations({
     flushPendingDelta();
     resumeRequestIdRef.current += 1;
     sendRequestIdRef.current += 1;
+    // Only detach from the UI stream. The create-run POST and the server run
+    // itself are intentionally not aborted: switching conversations must not
+    // discard a message that has not been persisted yet.
     sendAbortControllerRef.current?.abort();
     sendAbortControllerRef.current = null;
     activeRunIdRef.current = '';
+    foregroundRequestRef.current = null;
     setRunPhase('idle');
     setIsSending(false);
     setRetryStatus(null);
   }, [flushPendingDelta]);
+
+  const selectConversation = useCallback((conversationId: string) => {
+    const foreground = foregroundRequestRef.current;
+    if (foreground && foreground.conversationId !== conversationId) {
+      // Switching views always detaches the visible stream, even when the
+      // switch did not originate from the conversation list.
+      detachActiveRun();
+    }
+    ++loadChatIdRef.current;
+    ++olderMessagesRequestIdRef.current;
+    ++resumeRequestIdRef.current;
+    setActiveConversationId(conversationId);
+    writePersistedConversationId(activeAgentId, conversationId);
+    setMessages([]);
+    setConversationUsage(EMPTY_USAGE);
+    setHasOlderMessages(false);
+    setIsLoadingOlderMessages(false);
+    setRetryStatus(null);
+    olderMessagesCursorRef.current = '';
+    setIsLoadingChat(Boolean(conversationId));
+  }, [activeAgentId, detachActiveRun]);
 
   const cancelActiveSend = useCallback(() => {
     flushPendingDelta();
@@ -627,10 +660,15 @@ export function useConversations({
     const runId = activeRunIdRef.current;
     const conversationId = activeStreamRef.current.conversationId;
     const agentId = activeStreamRef.current.agentId;
+    const cancelConversationId = activeConversationIdRef.current || conversationId;
+    for (const meta of pendingCreateRunsRef.current.values()) {
+      if (meta.conversationId === cancelConversationId) meta.cancelled = true;
+    }
     sendRequestIdRef.current += 1;
     sendAbortControllerRef.current?.abort();
     sendAbortControllerRef.current = null;
     activeRunIdRef.current = '';
+    foregroundRequestRef.current = null;
     if (runId) {
       setRunningConversationIds((current) => {
         const next = new Set(current);
@@ -1017,6 +1055,9 @@ export function useConversations({
     } finally {
       if (requestId === sendRequestIdRef.current) {
         sendAbortControllerRef.current = null;
+        if (foregroundRequestRef.current?.requestId === requestId) {
+          foregroundRequestRef.current = null;
+        }
         activeRunIdRef.current = '';
         setRunningConversationIds((current) => {
           const next = new Set(current);
@@ -1062,39 +1103,51 @@ export function useConversations({
     if (next) dispatchPendingMessage(next);
   }, [dispatchPendingMessage, takeNextPendingMessage]);
 
-  const resumeActiveRun = useCallback(async (conversationId: string, agentId: string) => {
+  const attachActiveRun = useCallback(async (conversationId: string, agentId: string): Promise<boolean> => {
     const resumeRequestId = ++resumeRequestIdRef.current;
+    if (foregroundRequestRef.current) return false;
     const run = await readActiveConversationRun(conversationId);
-    if (resumeRequestId !== resumeRequestIdRef.current) return;
+    if (resumeRequestId !== resumeRequestIdRef.current || foregroundRequestRef.current) return false;
     const isCurrentConversation = () => (
       activeAgentIdRef.current === agentId
       && activeConversationIdRef.current === conversationId
     );
     if (!run || run.status !== 'running') {
       if (isCurrentConversation()) dispatchNextPendingMessage(conversationId);
-      return;
+      return false;
     }
     const requestId = ++sendRequestIdRef.current;
     const controller = new AbortController();
     sendAbortControllerRef.current?.abort();
     sendAbortControllerRef.current = controller;
+    foregroundRequestRef.current = { requestId, conversationId, agentId };
     await followRun(run, agentId, controller, requestId, true);
     if (requestId === sendRequestIdRef.current && isCurrentConversation()) {
       dispatchNextPendingMessage(conversationId);
     }
+    return true;
   }, [dispatchNextPendingMessage, followRun]);
 
-  useEffect(() => () => {
-    resumeRequestIdRef.current += 1;
-    sendRequestIdRef.current += 1;
-    sendAbortControllerRef.current?.abort();
-    sendAbortControllerRef.current = null;
-    activeRunIdRef.current = '';
-    pendingDeltaRef.current = '';
-    if (deltaTimerRef.current !== undefined) {
-      window.clearTimeout(deltaTimerRef.current);
-      deltaTimerRef.current = undefined;
-    }
+  const resumeActiveRun = useCallback(async (conversationId: string, agentId: string): Promise<void> => {
+    await attachActiveRun(conversationId, agentId);
+  }, [attachActiveRun]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      resumeRequestIdRef.current += 1;
+      sendRequestIdRef.current += 1;
+      sendAbortControllerRef.current?.abort();
+      sendAbortControllerRef.current = null;
+      foregroundRequestRef.current = null;
+      activeRunIdRef.current = '';
+      pendingDeltaRef.current = '';
+      if (deltaTimerRef.current !== undefined) {
+        window.clearTimeout(deltaTimerRef.current);
+        deltaTimerRef.current = undefined;
+      }
+    };
   }, []);
 
   const send = useCallback(
@@ -1126,14 +1179,22 @@ export function useConversations({
       const optimisticUserClientId = genClientId();
       const optimisticAssistantClientId = genClientId();
       let targetConversationId = activeConversationId;
+      const createMeta = {
+        conversationId: activeConversationId,
+        agentId,
+        cancelled: false,
+      };
+      pendingCreateRunsRef.current.set(requestId, createMeta);
       sendAbortControllerRef.current?.abort();
       sendAbortControllerRef.current = controller;
+      foregroundRequestRef.current = { requestId, conversationId: activeConversationId, agentId };
       setPlanModeInteraction(null);
       setPlanModePending(false);
       setPlanModeStreamingInteraction(null);
       planModeCallIdsRef.current.clear();
       planModeArgumentsRef.current = '';
       setIsSending(true);
+      setIsLoadingChat(false);
       setRunPhase('waiting_for_model');
       setRetryStatus(null);
       setMessages((current) => {
@@ -1184,30 +1245,38 @@ export function useConversations({
             goalMode !== undefined ? { ...created, goal_mode: goalMode } : created,
             ...current,
           ]);
-          suppressNextLoadConversationIdRef.current = created.id;
-          setActiveConversationId(created.id);
-          writePersistedConversationId(agentId, created.id);
           conversationId = created.id;
           targetConversationId = created.id;
-          setMessages((current) => current.map((msg) => (
-            msg.clientId === optimisticUserClientId || msg.clientId === optimisticAssistantClientId
-              ? { ...msg, conversation_id: conversationId }
-              : msg
-          )));
-          setPendingMessages((current) => {
-            if (!current.some((message) => message.conversationId === '' && message.agentId === agentId)) {
-              return current;
-            }
-            const next = current.map((message) => (
-              message.conversationId === '' && message.agentId === agentId
-                ? { ...message, conversationId: created.id }
-                : message
-            ));
-            pendingMessagesRef.current = next;
-            return next;
-          });
+          createMeta.conversationId = created.id;
+          if (foregroundRequestRef.current?.requestId === requestId) {
+            foregroundRequestRef.current = { requestId, conversationId: created.id, agentId };
+          }
+          if (createMeta.cancelled) return;
+          if (requestId === sendRequestIdRef.current) {
+            suppressNextLoadConversationIdRef.current = created.id;
+            setActiveConversationId(created.id);
+            writePersistedConversationId(agentId, created.id);
+            setMessages((current) => current.map((msg) => (
+              msg.clientId === optimisticUserClientId || msg.clientId === optimisticAssistantClientId
+                ? { ...msg, conversation_id: conversationId }
+                : msg
+            )));
+            setPendingMessages((current) => {
+              if (!current.some((message) => message.conversationId === '' && message.agentId === agentId)) {
+                return current;
+              }
+              const next = current.map((message) => (
+                message.conversationId === '' && message.agentId === agentId
+                  ? { ...message, conversationId: created.id }
+                  : message
+              ));
+              pendingMessagesRef.current = next;
+              return next;
+            });
+          }
         }
 
+        if (createMeta.cancelled) return;
         if (isFirstUserMessage && content.trim()) {
           const fallbackTitle = content.trim().split(/\s+/).join(' ').slice(0, 40);
           const currentConversation = conversationsRef.current.find((conversation) => conversation.id === conversationId);
@@ -1224,7 +1293,12 @@ export function useConversations({
           }
         }
 
-        activeStreamRef.current = { agentId, conversationId, responderId: mentionAgentIds?.[0] ?? agentId };
+        if (requestId === sendRequestIdRef.current) {
+          activeStreamRef.current = { agentId, conversationId, responderId: mentionAgentIds?.[0] ?? agentId };
+        }
+        // The create-run request is intentionally not tied to the UI stream's
+        // AbortController: detaching from a conversation must let the server
+        // finish creating and persisting the user message.
         const run = await createMessageRun(
           conversationId,
           content,
@@ -1234,10 +1308,29 @@ export function useConversations({
           persistedRestartId,
           shortcutActions,
           planMode,
-          controller.signal,
+          undefined,
           mentionAgentIds,
           goalMode,
         );
+        pendingCreateRunsRef.current.delete(requestId);
+        if (!mountedRef.current) return;
+
+        if (createMeta.cancelled) {
+          void cancelMessageRun(run.id)
+            .then(async () => {
+              try {
+                setConversationUsage(await readConversationUsage(conversationId));
+              } catch {
+                // Usage refresh will retry when the conversation is opened again.
+              }
+              void loadConversationsForAgent(agentId);
+            })
+            .catch((cause) => {
+              onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.cancelRunFailed'));
+            });
+          return;
+        }
+
         if (isFirstUserMessage && content.trim()) {
           const titleInput = attachments.length > 0
             ? `${content.trim()}\n\n${imageAttachmentTitleNote}`
@@ -1252,7 +1345,37 @@ export function useConversations({
               // Title generation is best effort; the initial-message fallback is already set.
             });
         }
-        if (requestId !== sendRequestIdRef.current) return;
+
+        if (requestId !== sendRequestIdRef.current) {
+          conversationRunSnapshotsRef.current[run.conversation_id] = run.id;
+          writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
+          if (run.status === 'running') {
+            setRunningConversationIds((current) => (
+              current.has(run.conversation_id) ? current : new Set(current).add(run.conversation_id)
+            ));
+          }
+          const canAttach = () => (
+            mountedRef.current
+            && foregroundRequestRef.current === null
+            && activeAgentIdRef.current === agentId
+            && activeConversationIdRef.current === conversationId
+          );
+          if (canAttach()) {
+            // A history load started before the run was ready may still be in
+            // flight. It will merge with the live messages once it resolves.
+            setIsLoadingChat(false);
+            const attached = await attachActiveRun(conversationId, agentId);
+            if (!attached && canAttach()) {
+              await loadMessages(conversationId);
+            }
+          }
+          return;
+        }
+
+        if (foregroundRequestRef.current?.requestId !== requestId) {
+          foregroundRequestRef.current = { requestId, conversationId, agentId };
+        }
+        activeStreamRef.current = { agentId, conversationId, responderId: mentionAgentIds?.[0] ?? agentId };
         if (persistedRestartId) {
           try {
             setConversationUsage(await readConversationUsage(conversationId));
@@ -1262,6 +1385,7 @@ export function useConversations({
         }
         await followRun(run, agentId, controller, requestId, false);
       } catch (cause) {
+        pendingCreateRunsRef.current.delete(requestId);
         if (requestId === sendRequestIdRef.current) {
           setIsSending(false);
           setRunPhase('idle');
@@ -1271,10 +1395,16 @@ export function useConversations({
             });
             onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.sendFailed'));
           }
+        } else if (!isAbortError(cause)) {
+          onErrorRef.current?.(cause instanceof Error ? cause.message : tRef.current('error.sendFailed'));
         }
-    } finally {
+      } finally {
+        pendingCreateRunsRef.current.delete(requestId);
         if (requestId === sendRequestIdRef.current) {
           sendAbortControllerRef.current = null;
+          if (foregroundRequestRef.current?.requestId === requestId) {
+            foregroundRequestRef.current = null;
+          }
           setIsSending(false);
           setRunPhase('idle');
           dispatchNextPendingMessage(targetConversationId);
@@ -1287,8 +1417,11 @@ export function useConversations({
       followRun,
       imageAttachmentTitleNote,
       imageOnlyConversationTitle,
+      loadConversationsForAgent,
+      loadMessages,
       locale,
       newConversationTitle,
+      attachActiveRun,
       runInterruptedMessage,
     ],
   );

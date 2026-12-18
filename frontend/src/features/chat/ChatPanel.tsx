@@ -1166,7 +1166,7 @@ export function ChatPanel({
     const split = trimmed.split(/\s+/);
     const command = (split[0] ?? '').toLowerCase();
     const args = split.slice(1).join(' ').trim();
-    const taskId = args.replace(/^[#＃]+/, '').trim();
+    const taskSeq = args.replace(/^[#＃]+/, '').trim();
     if (command === '/tasks' || command === '/任务列表' || command === '/任务清单') {
       const requested = args.toLowerCase();
       const view = requested === 'today' || requested === '今日' || requested === '今天'
@@ -1185,29 +1185,29 @@ export function ChatPanel({
         return true;
       }
       void createTaskRequest({ title: args })
-        .then((task) => toast.success(t('tasks.commandCreated', { id: task.public_id })))
+        .then((task) => toast.success(t('tasks.commandCreated', { id: task.seq })))
         .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.createFailed')));
       return true;
     }
     if (command === '/done' || command === '/完成' || command === '/reopen' || command === '/重开') {
-      if (!taskId) {
+      if (!taskSeq) {
         toast.error(t('tasks.commandIdRequired'));
         return true;
       }
       const status = command === '/done' || command === '/完成' ? 'done' : 'open';
-      void readTaskRequest(taskId)
-        .then((task) => updateTaskRequest(task.id, { status }))
+      void readTaskRequest(taskSeq)
+        .then((task) => updateTaskRequest(String(task.seq), { status }))
         .then(() => toast.success(t(status === 'done' ? 'tasks.commandDone' : 'tasks.commandReopened')))
         .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.saveFailed')));
       return true;
     }
     if (command === '/run' || command === '/执行') {
-      if (!taskId) {
+      if (!taskSeq) {
         toast.error(t('tasks.commandIdRequired'));
         return true;
       }
-      void readTaskRequest(taskId)
-        .then((task) => runTaskRequest(task.id, activeAgent ? { agent_id: activeAgent.id } : {}))
+      void readTaskRequest(taskSeq)
+        .then((task) => runTaskRequest(String(task.seq), activeAgent ? { agent_id: activeAgent.id } : {}))
         .then(() => toast.success(t('tasks.runStarted')))
         .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.runFailed')));
       return true;

@@ -12,7 +12,7 @@ const QUERY_INDEXES_SCHEMA_VERSION: i64 = 12;
 const TASK_PLANNING_DEFAULT_SCHEMA_VERSION: i64 = 11;
 const LLM_STREAM_LOG_CLEANUP_SCHEMA_VERSION: i64 = 26;
 #[cfg(test)]
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 44;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 45;
 
 const STORAGE_INDEXES_SCHEMA_VERSION: i64 = 31;
 const STORAGE_INDEXES_MARKER: &str = "storage_query_indexes_v31";
@@ -43,6 +43,7 @@ pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     super::tasks::migrate(conn)?;
     super::tasks::migrate_reminder_channels(conn)?;
     super::tasks::migrate_group_executor(conn)?;
+    super::tasks::migrate_sequence(conn)?;
     ensure_storage_indexes(conn)?;
     Ok(())
 }

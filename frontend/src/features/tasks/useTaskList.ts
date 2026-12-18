@@ -50,7 +50,7 @@ export function useTaskList(view: AssistantTaskView, search: string) {
         listTasks({ view, search: settledSearch || undefined, limit: TASK_PAGE_SIZE, offset: page * TASK_PAGE_SIZE })
       )));
       if (!alive.current || request.current !== version || queryRef.current !== key) return;
-      const items = [...new Map(chunks.flat().map((task) => [task.id, task])).values()];
+      const items = [...new Map(chunks.flat().map((task) => [task.seq, task])).values()];
       setSnapshot({ key, items, more: chunks[chunks.length - 1].length === TASK_PAGE_SIZE, loading: false, error: '' });
     } catch (error) {
       if (!alive.current || request.current !== version || queryRef.current !== key) return;

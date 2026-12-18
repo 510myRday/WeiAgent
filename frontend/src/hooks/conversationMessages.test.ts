@@ -6,6 +6,7 @@ import {
   findPendingPlanInteraction,
   interruptActiveRun,
   mergeAssistantEvent,
+  mergeLoadedAndLiveMessages,
   upsertToolOnMessages,
   toUiMessageItems,
 } from './conversationMessages';
@@ -360,4 +361,56 @@ test('does not overwrite a member report with the coordinator streaming snapshot
   expect(rows).toHaveLength(2);
   expect(rows[0]).toMatchObject({ agent_id: 'member', content: 'Result' });
   expect(rows[1]).toMatchObject({ agent_id: 'coordinator', content: 'Summary' });
+});
+
+test('merges history with messages sent while the history request was loading', () => {
+  const started = Date.now();
+  const loaded = [
+    assistant({ id: 'old-assistant', content: 'older reply' }),
+  ];
+  const live = [
+    assistant({
+      id: '',
+      agent_id: 'agent-1',
+      conversation_id: 'conversation-1',
+      role: 'user',
+      content: 'new message',
+      status: 'done',
+      created_at: new Date(started + 10).toISOString(),
+      clientId: 'optimistic-user',
+    } as UiMessage),
+    assistant({
+      id: '',
+      content: '',
+      status: 'streaming',
+      created_at: new Date(started + 10).toISOString(),
+      clientId: 'optimistic-assistant',
+    }),
+  ];
+
+  const merged = mergeLoadedAndLiveMessages(loaded, live, started);
+  expect(merged.map((message) => message.content)).toEqual(['older reply', 'new message', '']);
+  expect(merged[1].role).toBe('user');
+});
+
+test('deduplicates an optimistic message that already reached the history snapshot', () => {
+  const started = Date.now();
+  const persisted = assistant({
+    id: 'persisted-user',
+    role: 'user',
+    content: 'same message',
+    status: 'done',
+    created_at: new Date(started + 20).toISOString(),
+    clientId: 'persisted-user',
+  } as UiMessage);
+  const optimistic = {
+    ...persisted,
+    id: '',
+    clientId: 'optimistic-user',
+    created_at: new Date(started + 15).toISOString(),
+  };
+
+  const merged = mergeLoadedAndLiveMessages([persisted], [optimistic], started);
+  expect(merged).toHaveLength(1);
+  expect(merged[0].id).toBe('persisted-user');
 });

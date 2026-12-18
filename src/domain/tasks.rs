@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub const DEFAULT_DAILY_DIGEST_TIME: &str = "21:30";
@@ -88,8 +87,9 @@ impl AssistantTaskView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssistantTask {
+    #[serde(skip_serializing)]
     pub id: Uuid,
-    pub public_id: String,
+    pub seq: i64,
     pub title: String,
     pub notes: String,
     pub status: AssistantTaskStatus,
@@ -110,6 +110,7 @@ pub struct AssistantTask {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssistantTaskRun {
     pub id: Uuid,
+    #[serde(skip_serializing)]
     pub task_id: Uuid,
     pub agent_id: Uuid,
     pub group_id: Option<Uuid>,
@@ -240,35 +241,9 @@ pub struct UpdateTaskSettingsRequest {
     pub reminder_channel_ids: Option<Vec<Uuid>>,
 }
 
-/// Six-character lowercase alphanumeric identifier used in chat commands.
-pub fn task_public_id_candidate(seed: Uuid, nonce: u32) -> String {
-    let material = format!("weiagent-task-v1\nseed={seed}\nnonce={nonce}");
-    let digest = Sha256::digest(material.as_bytes());
-    const ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    const SPACE: u32 = 36_u32.pow(6);
-    let mut value =
-        u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % SPACE;
-    let mut output = [b'0'; 6];
-    for index in (0..output.len()).rev() {
-        output[index] = ALPHABET[(value % 36) as usize];
-        value /= 36;
-    }
-    String::from_utf8(output.to_vec()).expect("task alphabet is valid UTF-8")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn task_public_ids_are_stable_and_six_chars() {
-        let seed = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
-        let first = task_public_id_candidate(seed, 0);
-        assert_eq!(first.len(), 6);
-        assert!(first.chars().all(|value| value.is_ascii_lowercase() || value.is_ascii_digit()));
-        assert_eq!(first, task_public_id_candidate(seed, 0));
-        assert_ne!(first, task_public_id_candidate(seed, 1));
-    }
 
     #[test]
     fn update_request_distinguishes_null_from_omitted() {

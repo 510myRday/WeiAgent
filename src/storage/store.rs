@@ -40,9 +40,17 @@ pub struct Store {
     pub(super) skill_lock: Mutex<()>,
 }
 
+fn absolute_store_root(root: &Path) -> AppResult<PathBuf> {
+    if root.is_absolute() {
+        Ok(root.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()?.join(root))
+    }
+}
+
 impl Store {
     pub async fn new(root: impl AsRef<Path>) -> AppResult<Self> {
-        let root = root.as_ref().to_path_buf();
+        let root = absolute_store_root(root.as_ref())?;
         let terminal_workspace_dir = crate::config::terminal_workspace_dir(&root);
         let attachments_dir = crate::config::attachments_dir(&root);
         let settings_file = root.join("settings.json");
@@ -174,5 +182,16 @@ mod tests {
             root.path().join(crate::config::TERMINAL_WORKSPACE_DIR_NAME)
         );
         assert!(store.terminal_workspace_dir.is_dir());
+    }
+
+    #[test]
+    fn relative_store_roots_are_resolved_to_absolute_paths() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            absolute_store_root(Path::new("data")).unwrap(),
+            cwd.join("data")
+        );
+        let absolute = cwd.join("custom-data");
+        assert_eq!(absolute_store_root(&absolute).unwrap(), absolute);
     }
 }
