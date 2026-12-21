@@ -1,14 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { FeedbackProvider } from '../../components/ui';
-import type { ScheduledTask } from '../../types';
+import type { Agent, ChatGroup, ScheduledTask } from '../../types';
 import * as api from '../../api';
 import { SchedulingPanel } from './SchedulingPanel';
 
 vi.mock('../../api', () => ({
   createScheduledTask: vi.fn(), deleteHeartbeat: vi.fn(), deleteScheduledTask: vi.fn(),
-  listConversations: vi.fn(), listHeartbeats: vi.fn(), listHeartbeatExecutions: vi.fn(),
+  listConversations: vi.fn(), listGroups: vi.fn(), listHeartbeats: vi.fn(), listHeartbeatExecutions: vi.fn(),
   listScheduledTaskExecutions: vi.fn(), listScheduledTasks: vi.fn(), runHeartbeat: vi.fn(),
   runScheduledTask: vi.fn(), setHeartbeat: vi.fn(), setHeartbeatEnabled: vi.fn(),
   setScheduledTaskEnabled: vi.fn(), updateScheduledTask: vi.fn(),
@@ -20,15 +20,122 @@ const task: ScheduledTask = {
   last_run_at: null, last_status: null, last_error: null, active_execution_id: null,
   latest_execution_conversation_id: null, created_at: '', updated_at: '',
 };
-function mount() {
-  return render(<I18nProvider><FeedbackProvider><SchedulingPanel agents={[]} providers={[]} onOpenMain={() => {}} onBackToList={() => {}} onOpenConversation={() => {}} /></FeedbackProvider></I18nProvider>);
+const agent: Agent = {
+  id: task.agent_id, name: 'Analyst', description: '', model_provider_id: '', model_id: '',
+  avatar_icon: 'bot', avatar_color: '', is_builtin: false, created_at: '', updated_at: '',
+};
+const group: ChatGroup = {
+  id: 'team', name: 'Review team', coordinator_agent_id: 'coordinator', member_ids: [agent.id],
+  created_at: '', updated_at: '',
+};
+function mount(onOpenConversation = vi.fn()) {
+  return render(<I18nProvider><FeedbackProvider><SchedulingPanel agents={[agent]} providers={[]} onOpenMain={() => {}} onBackToList={() => {}} onOpenConversation={onOpenConversation} /></FeedbackProvider></I18nProvider>);
 }
 beforeEach(() => {
   vi.clearAllMocks(); sessionStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
   vi.mocked(api.listScheduledTasks).mockResolvedValue([task]);
+  vi.mocked(api.listGroups).mockResolvedValue([group]);
   vi.mocked(api.listHeartbeats).mockResolvedValue([]);
   vi.mocked(api.listScheduledTaskExecutions).mockResolvedValue([]);
   vi.mocked(api.runScheduledTask).mockResolvedValue(task);
+});
+
+test('the executor picker groups agents and group chats and saves only the selected group', async () => {
+  vi.mocked(api.createScheduledTask).mockResolvedValue({ ...task, group_id: group.id, agent_id: group.coordinator_agent_id });
+  mount();
+  await screen.findByRole('button', { name: /Original task/ });
+  fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }));
+  const select = screen.getByRole('combobox', { name: /Executor/ });
+  expect(within(select).getByRole('group', { name: 'Agents' })).toHaveTextContent(agent.name);
+  expect(within(select).getByRole('group', { name: 'Group chats' })).toHaveTextContent(group.name);
+  fireEvent.change(select, { target: { value: 'group:team' } });
+  fireEvent.change(screen.getByLabelText(/What should it do/), { target: { value: 'Prepare review' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save unsaved changes' }));
+  await waitFor(() => expect(api.createScheduledTask).toHaveBeenCalledWith({
+    group_id: group.id, prompt: 'Prepare review', schedule: '0 9 * * *', timezone_offset: '+08:00',
+  }));
+  expect(screen.getByRole('combobox', { name: /Executor/ })).toHaveValue('group:team');
+});
+
+test('changing a group schedule to an agent keeps history linked to the original group', async () => {
+  const open = vi.fn();
+  vi.mocked(api.listScheduledTasks).mockResolvedValue([{ ...task, group_id: group.id, agent_id: group.coordinator_agent_id }]);
+  vi.mocked(api.updateScheduledTask).mockResolvedValue(task);
+  vi.mocked(api.listScheduledTaskExecutions).mockResolvedValue([{
+    id: 'run', task_id: task.id, agent_id: group.coordinator_agent_id, group_id: group.id,
+    conversation_id: 'old-chat', scheduled_at: '', started_at: null, finished_at: null, status: 'completed', error: null,
+  }]);
+  mount(open);
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  const select = screen.getByRole('combobox', { name: /Executor/ });
+  expect(select).toHaveValue('group:team');
+  fireEvent.change(select, { target: { value: agent.id } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save unsaved changes' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save unsaved changes' })).toBeNull());
+  expect(api.updateScheduledTask).toHaveBeenCalledWith(task.id, {
+    agent_id: agent.id, prompt: task.prompt, schedule: task.schedule_expr, timezone_offset: task.timezone_offset,
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Open conversation' }));
+  expect(open).toHaveBeenCalledWith('group:team', 'old-chat');
+});
+
+test('a missing group never falls back to its coordinator', async () => {
+  vi.mocked(api.listGroups).mockResolvedValue([]);
+  vi.mocked(api.listScheduledTasks).mockResolvedValue([{ ...task, group_id: 'deleted' }]);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  expect(screen.getByRole('combobox', { name: /Executor/ })).toHaveValue('group:deleted');
+  expect(screen.getByRole('option', { name: 'No group chats yet' })).toBeDisabled();
+});
+
+test('monthly dates share one time and save as a sorted list with at least one day', async () => {
+  vi.mocked(api.updateScheduledTask).mockResolvedValue({ ...task, schedule_expr: '5 18 15,31 * *' });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  fireEvent.change(screen.getByLabelText('Frequency'), { target: { value: 'monthly' } });
+  const day = (value: number) => screen.getByRole('button', { name: String(value) });
+  expect(day(1)).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(day(1));
+  expect(screen.getByText('Monthly on 1 at 09:00 · UTC+08:00')).toBeVisible();
+  fireEvent.click(day(31));
+  fireEvent.click(day(15));
+  fireEvent.click(day(1));
+  fireEvent.change(screen.getByLabelText('Time'), { target: { value: '18:05' } });
+  expect(screen.getByText('Monthly on 15, 31 at 18:05 · UTC+08:00')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Save unsaved changes' }));
+  await waitFor(() => expect(api.updateScheduledTask).toHaveBeenCalledWith(task.id, expect.objectContaining({
+    schedule: '5 18 15,31 * *', timezone_offset: '+08:00',
+  })));
+});
+
+test('opening a monthly task restores its dates and switching to weekly clears them', async () => {
+  vi.mocked(api.listScheduledTasks).mockResolvedValue([task, {
+    ...task, id: 'task-b', prompt: 'Monthly report', schedule_expr: '30 7 1,29,31 * *',
+  }]);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  const setFrequency = (value: string) => fireEvent.change(screen.getByLabelText('Frequency'), { target: { value } });
+  setFrequency('custom');
+  fireEvent.click(screen.getByRole('button', { name: /Monthly report/ }));
+  expect(screen.getByLabelText('Frequency')).toHaveValue('monthly');
+  expect(screen.getByLabelText('Time')).toHaveValue('07:30');
+  expect(screen.getAllByRole('button', { pressed: true }).map((button) => button.textContent)).toEqual(['1', '29', '31']);
+  setFrequency('custom');
+  expect(screen.getByLabelText('Run time')).toHaveValue('30 7 1,29,31 * *');
+  setFrequency('monthly');
+  expect(screen.getByText('Monthly on 1, 29, 31 at 07:30 · UTC+08:00')).toBeVisible();
+  setFrequency('weekly');
+  expect(screen.getByLabelText('Day of week')).toHaveValue('1');
+  setFrequency('custom');
+  expect(screen.getByLabelText('Run time')).toHaveValue('30 7 * * 1');
+});
+
+test.each(['0 9 1,15 * 1', '0 9 1-5 * *', '0 9 1,32 * *'])('keeps %s in the advanced editor', async (schedule_expr) => {
+  vi.mocked(api.listScheduledTasks).mockResolvedValue([{ ...task, schedule_expr }]);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  expect(screen.getByLabelText('Frequency')).toHaveValue('custom');
+  expect(screen.getByLabelText('Run time')).toHaveValue(schedule_expr);
 });
 
 test('dirty task edits are saved before running and double clicks cannot run twice', async () => {

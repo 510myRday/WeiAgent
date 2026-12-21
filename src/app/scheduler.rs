@@ -510,14 +510,12 @@ async fn execute_cron_task(
         "[Cron] {}",
         task.prompt.chars().take(42).collect::<String>()
     );
-    let conversation = match state
-        .store
-        .create_conversation(
-            task.agent_id,
-            CreateConversationRequest { title: Some(title) },
-        )
-        .await
-    {
+    let request = CreateConversationRequest { title: Some(title) };
+    let created = match task.group_id {
+        Some(id) => state.store.create_group_conversation(id, request).await,
+        None => state.store.create_conversation(task.agent_id, request).await,
+    };
+    let conversation = match created {
         Ok(conversation) => conversation,
         Err(error) => {
             state
@@ -530,6 +528,8 @@ async fn execute_cron_task(
     let execution = ScheduledTaskExecution {
         id: execution_id,
         task_id: task.id,
+        agent_id: conversation.agent_id,
+        group_id: task.group_id,
         conversation_id: conversation.id,
         scheduled_at,
         started_at: Some(now),
@@ -578,7 +578,9 @@ async fn execute_cron_task(
             return Err(error);
         }
     };
-    let terminal = state.run_manager.wait_for_terminal(run.id).await?;
+    let (status, error) = crate::app::handlers::tasks::wait_for_task_run(
+        state, run.id, conversation.id, task.group_id,
+    ).await;
     state
         .store
         .finish_scheduled_task_execution(
@@ -586,8 +588,8 @@ async fn execute_cron_task(
             task.id,
             conversation.id,
             next_run_at,
-            &status_name(terminal.status),
-            terminal.error,
+            &status,
+            error,
         )
         .await?;
     Ok(())

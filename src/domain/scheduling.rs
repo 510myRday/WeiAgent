@@ -5,7 +5,9 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduledTask {
     pub id: Uuid,
+    /// For group schedules this is the coordinator, not a standalone target.
     pub agent_id: Uuid,
+    pub group_id: Option<Uuid>,
     pub source_conversation_id: Option<Uuid>,
     pub schedule_expr: String,
     pub timezone_offset: String,
@@ -25,6 +27,8 @@ pub struct ScheduledTask {
 pub struct ScheduledTaskExecution {
     pub id: Uuid,
     pub task_id: Uuid,
+    pub agent_id: Uuid,
+    pub group_id: Option<Uuid>,
     pub conversation_id: Uuid,
     pub scheduled_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
@@ -84,7 +88,8 @@ pub struct ConversationHeartbeatExecution {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateScheduledTaskRequest {
-    pub agent_id: Uuid,
+    pub agent_id: Option<Uuid>,
+    pub group_id: Option<Uuid>,
     pub source_conversation_id: Option<Uuid>,
     pub schedule: String,
     pub prompt: String,
@@ -94,6 +99,7 @@ pub struct CreateScheduledTaskRequest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateScheduledTaskRequest {
     pub agent_id: Option<Uuid>,
+    pub group_id: Option<Uuid>,
     pub schedule: Option<String>,
     pub prompt: Option<String>,
     pub timezone_offset: Option<String>,

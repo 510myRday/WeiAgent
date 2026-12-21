@@ -596,8 +596,7 @@ async fn channel_agent_supports_images(state: &AppState, agent_id: Uuid) -> AppR
 
 fn task_status_label(status: AssistantTaskStatus) -> &'static str {
     match status {
-        AssistantTaskStatus::Open => "待办",
-        AssistantTaskStatus::Doing => "进行中",
+        AssistantTaskStatus::Open => "未完成",
         AssistantTaskStatus::Done => "已完成",
     }
 }
@@ -1025,7 +1024,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     )
                     .await?;
                     format!(
-                        "🤖 已交给 AI 执行任务\n\n执行编号：{}\n完成后会在这里通知你，确认完成请发送「/done」任务编号。",
+                        "🤖 已交给 AI 执行任务\n\n执行编号：{}\n执行结束后会在这里通知你，待办状态不会自动改变。",
                         run.id
                     )
                 }

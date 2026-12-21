@@ -38,7 +38,6 @@
     },
     "status": {
       "open": "未完成",
-      "doing": "进行中",
       "done": "已完成"
     },
     "runStatus": {
@@ -69,16 +68,19 @@
       "reopen": "重新打开",
       "reopenToRun": "重开后才能执行",
       "runTitle": "交给 AI 执行",
-      "runHint": "执行完成后待办事项会保持进行中，等你确认完成。",
+      "runHint": "AI 执行不会改变待办状态。完成后请手动标记。",
       "runningWith": "正在由 {name} 执行",
       "run": "交给 AI 执行",
       "cancelRun": "取消执行",
       "runs": "执行记录",
       "noRuns": "还没有执行记录。",
+      "viewResult": "查看执行结果",
+      "resultTitle": "执行结果",
+      "noResult": "暂无执行结果",
+      "previewOnly": "未能获取完整结果，以下为已保存的预览。",
       "openRun": "打开执行会话",
       "sourceConversation": "打开来源会话",
-      "editTitle": "待办事项内容",
-      "reviewResult": "执行已结束。请检查执行记录，确认结果后标记完成。"
+      "editTitle": "待办事项内容"
     },
     "settings": {
       "title": "待办事项设置",
@@ -123,8 +125,7 @@
     "titleRequired": "请输入不超过 200 字的待办事项标题。",
     "backToTasks": "返回待办事项清单",
     "refresh": "刷新待办事项",
-    "sourceUnavailable": "来源会话暂不可用，请确认智能体和会话仍然存在。",
-    "reviewTask": "查看待办事项执行情况：{title}"
+    "sourceUnavailable": "来源会话暂不可用，请确认智能体和会话仍然存在。"
   },
   "sidebar": {
     "loading": "加载中...",
@@ -151,12 +152,12 @@
     "heartbeat": "已有对话",
     "cronTitle": "按时新建对话",
     "heartbeatTitle": "继续已有对话",
-    "cronDetails": "智能体会按照你设置的时间自动开始执行。每次到时间都会创建一个全新的对话，不会接着上一次的聊天内容；适合每天汇报、定期整理资料，或重复处理固定任务。",
+    "cronDetails": "每次到达设定时间，都会为选中的智能体或群聊新建对话并执行任务。适合每天汇报、定期整理资料或重复处理固定任务。",
     "heartbeatDetails": "智能体会按照你设置的间隔回到选定的已有对话中继续执行。它会保留这个对话里的历史消息和上下文，不会新建对话；适合持续跟进、定期检查，或逐步推进同一件事。",
     "configuration": "执行设置",
-    "configurationHint": "设置智能体、时间和每次执行时要完成的内容。",
+    "configurationHint": "选择智能体或群聊，设置执行时间和每次要完成的内容。",
     "heartbeatConfigurationHint": "选择要继续的对话，并设置自动跟进的间隔和内容。",
-    "promptHint": "智能体每次运行时都会收到这段内容。",
+    "promptHint": "每次执行时都会将这段内容发送到对话中。",
     "newCron": "新建定时任务",
     "newHeartbeat": "设置自动跟进",
     "noCron": "暂无定时任务",
@@ -1994,6 +1995,9 @@
     "frequency": "执行频率",
     "executionTime": "执行时间",
     "weekday": "星期",
+    "monthDays": "执行日期（可多选）",
+    "monthDaysHint": "至少选择一天。当月没有的日期会自动跳过。",
+    "monthlySummary": "每月 {days} 日 {time}",
     "timezoneHint": "使用固定 UTC 偏移，不会随夏令时自动切换。",
     "advancedSchedule": "高级表达式，以保存后的下一次执行时间为准",
     "intervalUnit": "间隔单位",
@@ -2027,6 +2031,7 @@
       "daily": "每天",
       "weekdays": "工作日",
       "weekly": "每周",
+      "monthly": "每月",
       "custom": "高级 Cron"
     },
     "units": {

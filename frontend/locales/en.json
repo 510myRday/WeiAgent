@@ -38,7 +38,6 @@
     },
     "status": {
       "open": "Unfinished",
-      "doing": "In progress",
       "done": "Done"
     },
     "runStatus": {
@@ -69,16 +68,19 @@
       "reopen": "Reopen",
       "reopenToRun": "Reopen to run",
       "runTitle": "Ask AI to execute",
-      "runHint": "After the run finishes the to-do stays in progress until you confirm completion.",
+      "runHint": "AI runs leave the to-do status unchanged. Mark it done when you’re ready.",
       "runningWith": "Running with {name}",
       "run": "Run with AI",
       "cancelRun": "Cancel run",
       "runs": "Runs",
       "noRuns": "No runs yet.",
+      "viewResult": "View result",
+      "resultTitle": "Run result",
+      "noResult": "No result available yet",
+      "previewOnly": "The full result is unavailable. Showing the saved preview.",
       "openRun": "Open run conversation",
       "sourceConversation": "Source chat",
-      "editTitle": "To-do details",
-      "reviewResult": "Execution has finished. Review the result, then mark the to-do done."
+      "editTitle": "To-do details"
     },
     "settings": {
       "title": "To-do settings",
@@ -123,8 +125,7 @@
     "titleRequired": "Enter a title of up to 200 characters.",
     "backToTasks": "Back to to-dos",
     "refresh": "Refresh to-dos",
-    "sourceUnavailable": "The source conversation is unavailable. Check that its agent and conversation still exist.",
-    "reviewTask": "Review to-do execution: {title}"
+    "sourceUnavailable": "The source conversation is unavailable. Check that its agent and conversation still exist."
   },
   "sidebar": {
     "loading": "Loading...",
@@ -151,12 +152,12 @@
     "heartbeat": "Existing chat",
     "cronTitle": "Start a new chat on schedule",
     "heartbeatTitle": "Continue an existing chat",
-    "cronDetails": "The agent starts automatically at the time you set. Each run creates a completely new chat instead of continuing the previous one. This works well for daily reports, recurring research, and repeatable tasks.",
+    "cronDetails": "Each run starts a new conversation with the selected agent or group at the scheduled time. This works well for daily reports, recurring research, and repeatable tasks.",
     "heartbeatDetails": "The agent returns to the selected existing chat at the interval you set. It keeps that chat's history and context instead of creating a new one. This works well for ongoing follow-up, regular checks, and work that progresses over time.",
     "configuration": "Run settings",
-    "configurationHint": "Choose the agent, timing, and work to perform each time.",
+    "configurationHint": "Choose an agent or group, set the schedule, and describe the work to perform each time.",
     "heartbeatConfigurationHint": "Choose the chat to continue and set the follow-up interval and instructions.",
-    "promptHint": "The agent receives this instruction every time it runs.",
+    "promptHint": "Each run sends these instructions to the chat.",
     "newCron": "New scheduled task",
     "newHeartbeat": "Set up automatic follow-up",
     "noCron": "No scheduled tasks",
@@ -1994,6 +1995,9 @@
     "frequency": "Frequency",
     "executionTime": "Time",
     "weekday": "Day of week",
+    "monthDays": "Days of the month",
+    "monthDaysHint": "Select one or more days. Dates that don’t exist in a given month are skipped.",
+    "monthlySummary": "Monthly on {days} at {time}",
     "timezoneHint": "Fixed UTC offset; does not automatically follow daylight saving time.",
     "advancedSchedule": "Advanced expression; check the next run time after saving",
     "intervalUnit": "Interval unit",
@@ -2027,6 +2031,7 @@
       "daily": "Daily",
       "weekdays": "Weekdays",
       "weekly": "Weekly",
+      "monthly": "Monthly",
       "custom": "Advanced Cron"
     },
     "units": {

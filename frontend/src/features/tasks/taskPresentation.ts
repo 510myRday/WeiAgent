@@ -1,3 +1,4 @@
+import { executorValue, parseTaskExecutor } from '../../utils/executor';
 import type { AssistantTask, RunTaskPayload, UpdateTaskPayload } from '../../types';
 
 export const TASK_PAGE_SIZE = 100;
@@ -29,23 +30,8 @@ export function isTaskOverdue(task: AssistantTask, now: number): boolean {
   return task.status !== 'done' && Boolean(task.due_at) && new Date(task.due_at!).getTime() < now;
 }
 
-export const GROUP_EXECUTOR_PREFIX = 'group:';
-
-export type TaskExecutor = { kind: 'agent' | 'group'; id: string };
-
 export function taskExecutorValue(task: AssistantTask): string {
-  if (task.executor_group_id) return `${GROUP_EXECUTOR_PREFIX}${task.executor_group_id}`;
-  return task.executor_agent_id ?? '';
-}
-
-/** Legacy drafts stored bare agent ids; prefixed values carry the executor kind. */
-export function parseTaskExecutor(value: string): TaskExecutor | null {
-  if (!value) return null;
-  if (value.startsWith(GROUP_EXECUTOR_PREFIX)) {
-    const id = value.slice(GROUP_EXECUTOR_PREFIX.length);
-    return id ? { kind: 'group', id } : null;
-  }
-  return { kind: 'agent', id: value };
+  return executorValue(task.executor_agent_id, task.executor_group_id);
 }
 
 export function taskRunPayload(executorValue: string): RunTaskPayload {

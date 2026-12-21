@@ -2472,12 +2472,13 @@ pub enum TaskCommand {
         #[command(flatten)]
         fields: TaskFields,
     },
-    /// Update only supplied fields; use clear flags to remove times or the executor. Status: open or doing.
+    /// Update supplied fields only. Use clear flags to remove times or the executor.
+    /// Use --status open to reopen a task.
     Update {
         #[arg(value_parser = parse_task_seq)] id: String,
         #[arg(long)]
         title: Option<String>,
-        #[arg(long, value_parser = ["open", "doing", "done"], hide_possible_values = true)]
+        #[arg(long, value_parser = ["open", "done"], hide_possible_values = true)]
         status: Option<String>,
         #[command(flatten)]
         fields: TaskFields,
@@ -2606,7 +2607,7 @@ fn parse_task_seq(value: &str) -> Result<String, String> {
 
 fn validate_task_status(status: Option<&str>) -> AppResult<()> {
     match status {
-        None | Some("open" | "doing") => Ok(()),
+        None | Some("open") => Ok(()),
         _ => Err(AppError::BadRequest(
             "task completion must be confirmed by the user in the task page or with /done; the CLI cannot mark a task as done"
                 .into(),
@@ -3427,7 +3428,7 @@ mod tests {
                 "--title",
                 "New",
                 "--status",
-                "doing",
+                "open",
                 "--clear-due-at",
                 "--clear-remind-at",
                 "--clear-executor-agent",
@@ -3509,6 +3510,9 @@ mod tests {
             assert!(Cli::try_parse_from(args).is_err());
         }
         assert!(Cli::try_parse_from(["weiagent", "task", "list", "--limit", "501"]).is_err());
+        assert!(
+            Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "doing"]).is_err()
+        );
         let cli = Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "done"])
             .unwrap();
         let Some(Command::Task {
@@ -3658,8 +3662,8 @@ mod tests {
         let fields = TaskFields::default();
         assert!(build_task_body(None, &fields, None, false, false, false).is_err());
         assert_eq!(
-            build_task_body(None, &fields, Some("doing"), true, false, true).unwrap(),
-            json!({"status":"doing", "due_at":null, "executor_agent_id":null})
+            build_task_body(None, &fields, Some("open"), true, false, true).unwrap(),
+            json!({"status":"open", "due_at":null, "executor_agent_id":null})
         );
     }
 

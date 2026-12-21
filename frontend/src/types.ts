@@ -204,6 +204,7 @@ export type ConversationUsage = TokenUsage & {
 export type ScheduledTask = {
   id: string;
   agent_id: string;
+  group_id?: string | null;
   source_conversation_id: string | null;
   schedule_expr: string;
   timezone_offset: string;
@@ -222,6 +223,8 @@ export type ScheduledTask = {
 export type ScheduledTaskExecution = {
   id: string;
   task_id: string;
+  agent_id?: string;
+  group_id?: string | null;
   conversation_id: string;
   scheduled_at: string;
   started_at: string | null;
@@ -704,7 +707,7 @@ export type ChannelConnectOptions = {
   verify_pin?: boolean;
 };
 
-export type AssistantTaskStatus = 'open' | 'doing' | 'done';
+export type AssistantTaskStatus = 'open' | 'done';
 export type AssistantTaskSource = 'web' | 'wechat' | 'agent' | 'api';
 export type AssistantTaskView = 'today' | 'inbox' | 'done' | 'all';
 
@@ -744,7 +747,6 @@ export type AssistantTaskRun = {
 
 export type AssistantTaskSummary = {
   open: number;
-  doing: number;
   done: number;
   total: number;
   today: number;

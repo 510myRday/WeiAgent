@@ -786,7 +786,7 @@ async fn restarting_from_user_message_replaces_it_and_following_history() {
 }
 
 #[tokio::test]
-async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
+async fn task_api_only_changes_completion_on_explicit_update() {
     let (app, agent_id, _, conversation_id) = test_app().await;
     let (status, created) = json_api_request(
         &app,
@@ -838,10 +838,7 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
     assert_eq!(run_status, "completed");
 
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{seq}"), None).await;
-    assert_eq!(
-        task["status"], "doing",
-        "a finished run must await user confirmation"
-    );
+    assert_eq!(task, created, "a finished run must leave the task unchanged");
 
     let (status, task) = json_api_request(
         &app,
@@ -859,7 +856,7 @@ async fn task_api_lifecycle_and_agent_runs_wait_for_user_confirmation() {
 }
 
 #[tokio::test]
-async fn task_cancel_stops_running_execution_and_reopens_task() {
+async fn task_cancel_preserves_manual_completion_during_execution() {
     let client = Arc::new(GatedChatClient {
         started: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
@@ -891,7 +888,16 @@ async fn task_cancel_stops_running_execution_and_reopens_task() {
     assert_eq!(run["status"], "running");
     let run_id = run["id"].as_str().unwrap().to_string();
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
-    assert_eq!(task["status"], "doing");
+    assert_eq!(task, created);
+    let (status, completed) = json_api_request(
+        &app,
+        "PATCH",
+        &format!("/api/tasks/{task_id}"),
+        Some(json!({"status": "done"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed["status"], "done");
 
     tokio::time::timeout(Duration::from_secs(5), client.started.notified())
         .await
@@ -903,7 +909,7 @@ async fn task_cancel_stops_running_execution_and_reopens_task() {
     assert_eq!(cancelled["status"], "cancelled");
 
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
-    assert_eq!(task["status"], "open");
+    assert_eq!(task, completed);
     let (_, runs) =
         json_api_request(&app, "GET", &format!("/api/tasks/{task_id}/runs"), None).await;
     assert_eq!(runs[0]["status"], "cancelled");
@@ -999,11 +1005,11 @@ async fn task_run_with_group_executor_uses_group_conversation() {
     assert_eq!(conversations[0]["id"], json!(conversation_id));
 
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
-    assert_eq!(task["status"], "doing");
+    assert_eq!(task, created);
 }
 
 #[tokio::test]
-async fn task_cancel_stops_group_execution_and_reopens_task() {
+async fn task_cancel_stops_group_execution_without_changing_task() {
     let client = Arc::new(GatedChatClient {
         started: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
@@ -1061,7 +1067,7 @@ async fn task_cancel_stops_group_execution_and_reopens_task() {
     assert_eq!(cancelled["group_id"], json!(group_id));
 
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
-    assert_eq!(task["status"], "open");
+    assert_eq!(task, created);
 }
 
 #[tokio::test]
@@ -2581,7 +2587,9 @@ impl ChatClient for GroupTestClient {
             tokio::time::sleep(Duration::from_millis(350)).await;
             output.content = format!("coordinator processed {}", last);
             self.coordinator_active.fetch_sub(1, Ordering::SeqCst);
-        } else if system.contains("## Group coordination") && last == "collaborate" {
+        } else if system.contains("## Group coordination")
+            && last.lines().last() == Some("collaborate")
+        {
             output.tool_calls = self
                 .members
                 .iter()
@@ -2773,6 +2781,12 @@ async fn task_run_with_group_executor_waits_for_delegated_members() {
     assert_eq!(runs[0].group_id, Some(group.id));
     assert!(
         runs[0]
+            .instruction
+            .contains("任务：Collaborate on the release")
+    );
+    assert!(runs[0].instruction.contains("附加要求：\ncollaborate"));
+    assert!(
+        runs[0]
             .output_preview
             .as_deref()
             .unwrap_or_default()
@@ -2788,7 +2802,7 @@ async fn task_run_with_group_executor_waits_for_delegated_members() {
         dispatch.status == "done" && dispatch.outcome.as_deref() == Some("completed")
     }));
     let stored = state.store.find_task(&task.seq.to_string()).await.unwrap();
-    assert_eq!(stored.status, crate::domain::AssistantTaskStatus::Doing);
+    assert_eq!(stored, task);
 }
 
 #[tokio::test]
@@ -3813,6 +3827,93 @@ async fn accepted_guidance_is_saved_even_if_the_run_is_cancelled_before_consumin
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn cron_group_execution_waits_for_members_and_preserves_history_after_rebinding() {
+    let (state, group, _) = group_test_state().await;
+    let app = build_router(state.clone());
+    let (status, task) = json_api_request(
+        &app, "POST", "/api/cron",
+        Some(json!({"group_id": group.id, "schedule": "35 8 1,15,31 * *", "prompt": "collaborate"})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(task["agent_id"], json!(group.coordinator_agent_id));
+    assert_eq!(task["group_id"], json!(group.id));
+    let id = Uuid::parse_str(task["id"].as_str().unwrap()).unwrap();
+    let path = format!("/api/cron/{id}");
+    let (status, updated) = json_api_request(
+        &app, "PATCH", &path, Some(json!({"timezone_offset": "+08:00"})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["group_id"], json!(group.id));
+    let worker = crate::app::groups::start(state.clone());
+    state.store.update_scheduled_task(
+        id, None, None, None, None, Some(chrono::Utc::now()),
+    ).await.unwrap();
+    scheduler::tick(&state).await.unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let runs = state.store.list_scheduled_task_executions(id).await.unwrap();
+            if let Some(run) = runs.into_iter().find(|run| run.status != "running") {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    worker.abort();
+    assert_eq!(run.status, "completed");
+    assert_eq!(run.trigger_type, "scheduled");
+    assert_eq!(run.group_id, Some(group.id));
+    assert!(run.output_preview.unwrap().contains("coordinator processed"));
+    let dispatches = state.store.list_group_dispatches(Some(run.conversation_id)).await.unwrap();
+    assert_eq!(dispatches.len(), 2);
+    assert!(dispatches.iter().all(|item| item.status == "done"));
+
+    let (status, saved) = json_api_request(
+        &app, "PATCH", &path, Some(json!({"agent_id": group.member_ids[0]})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(saved["group_id"].is_null());
+    assert_eq!(saved["agent_id"], json!(group.member_ids[0]));
+    let (_, history) = json_api_request(&app, "GET", &format!("{path}/executions"), None).await;
+    assert_eq!(history[0]["group_id"], json!(group.id));
+    assert_eq!(history[0]["agent_id"], json!(group.coordinator_agent_id));
+}
+
+#[tokio::test]
+async fn cron_group_executor_is_exclusive_and_group_deletion_pauses_the_schedule() {
+    let (state, group, _) = group_test_state().await;
+    let app = build_router(state.clone());
+    let agent = group.coordinator_agent_id;
+    for invalid in [
+        json!({"agent_id": agent, "group_id": group.id}),
+        json!({}),
+    ] {
+        let mut body = invalid;
+        body["prompt"] = json!("test");
+        body["schedule"] = json!("0 9 * * *");
+        let (status, _) = json_api_request(&app, "POST", "/api/cron", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (_, task) = json_api_request(
+        &app, "POST", "/api/cron",
+        Some(json!({"agent_id": agent, "schedule": "0 9 * * *", "prompt": "test"})),
+    ).await;
+    let path = format!("/api/cron/{}", task["id"].as_str().unwrap());
+    let (status, saved) = json_api_request(
+        &app, "PATCH", &path, Some(json!({"group_id": group.id})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["group_id"], json!(group.id));
+    state.store.delete_group(group.id).await.unwrap();
+    let (_, saved) = json_api_request(&app, "GET", &path, None).await;
+    assert_eq!(saved["enabled"], false);
+    assert_eq!(saved["group_id"], json!(group.id));
+    for action in ["run", "resume"] {
+        let (status, _) = json_api_request(&app, "POST", &format!("{path}/{action}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
 }
 
 #[tokio::test]

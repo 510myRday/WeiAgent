@@ -11,7 +11,6 @@ pub const MAX_TASK_INSTRUCTION_CHARS: usize = 10_000;
 #[serde(rename_all = "snake_case")]
 pub enum AssistantTaskStatus {
     Open,
-    Doing,
     Done,
 }
 
@@ -19,7 +18,6 @@ impl AssistantTaskStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Open => "open",
-            Self::Doing => "doing",
             Self::Done => "done",
         }
     }
@@ -27,7 +25,6 @@ impl AssistantTaskStatus {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "open" => Some(Self::Open),
-            "doing" => Some(Self::Doing),
             "done" => Some(Self::Done),
             _ => None,
         }
@@ -127,7 +124,6 @@ pub struct AssistantTaskRun {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssistantTaskSummary {
     pub open: usize,
-    pub doing: usize,
     pub done: usize,
     pub total: usize,
     pub today: usize,
@@ -244,6 +240,12 @@ pub struct UpdateTaskSettingsRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_rejects_the_legacy_doing_status() {
+        let request = serde_json::json!({"status": "doing"});
+        assert!(serde_json::from_value::<UpdateTaskRequest>(request).is_err());
+    }
 
     #[test]
     fn update_request_distinguishes_null_from_omitted() {

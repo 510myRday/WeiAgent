@@ -12,7 +12,7 @@ import { formatTaskTime } from './taskPresentation';
 
 vi.mock('../../api', () => ({
   listTasks: vi.fn(), taskSummary: vi.fn(), readTaskSettings: vi.fn(), updateTaskSettings: vi.fn(), listChannels: vi.fn(),
-  readTask: vi.fn(), listTaskRuns: vi.fn(), createTask: vi.fn(), updateTask: vi.fn(),
+  readTask: vi.fn(), listTaskRuns: vi.fn(), readConversationMessages: vi.fn(), createTask: vi.fn(), updateTask: vi.fn(),
   deleteTask: vi.fn(), runTask: vi.fn(), cancelTaskRun: vi.fn(), listConversations: vi.fn(), listGroups: vi.fn(),
 }));
 
@@ -64,7 +64,7 @@ beforeEach(() => {
   sessionStorage.clear();
   localStorage.setItem('weiagent-locale', 'en');
   vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [] : [task]);
-  vi.mocked(api.taskSummary).mockResolvedValue({ open: 1, doing: 0, done: 0, total: 1, today: 1, overdue: 0, due_today: 0, added_today: 1, completed_today: 0, next_due_at: null });
+  vi.mocked(api.taskSummary).mockResolvedValue({ open: 1, done: 0, total: 1, today: 1, overdue: 0, due_today: 0, added_today: 1, completed_today: 0, next_due_at: null });
   vi.mocked(api.readTaskSettings).mockResolvedValue(settings);
   vi.mocked(api.updateTaskSettings).mockImplementation(async (payload) => ({ ...settings, ...payload }));
   vi.mocked(api.listChannels).mockResolvedValue([familyChannel, pausedChannel]);
@@ -79,7 +79,7 @@ beforeEach(() => {
 
 test('task views put All first, default to All, and show a count on every view', async () => {
   vi.mocked(api.taskSummary).mockResolvedValue({
-    open: 3, doing: 2, done: 4, total: 9, today: 5, overdue: 1, due_today: 1,
+    open: 5, done: 4, total: 9, today: 5, overdue: 1, due_today: 1,
     added_today: 2, completed_today: 1, next_due_at: null,
   });
   const { container } = mount();
@@ -134,7 +134,7 @@ test('summary failures hide stale counts and retry without blocking the task lis
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent('summary offline');
   expect(screen.getAllByRole('tab').every((tab) => tab.querySelector('.ui-tab-count') === null)).toBe(true);
-  vi.mocked(api.taskSummary).mockResolvedValue({ open: 1, doing: 0, done: 0, total: 1, today: 1, overdue: 0, due_today: 0, added_today: 1, completed_today: 0, next_due_at: null });
+  vi.mocked(api.taskSummary).mockResolvedValue({ open: 1, done: 0, total: 1, today: 1, overdue: 0, due_today: 0, added_today: 1, completed_today: 0, next_due_at: null });
   fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(screen.getByRole('tab', { name: /All/ }).querySelector('.ui-tab-count')?.textContent).toBe('1'));
 });
@@ -436,6 +436,82 @@ test('group executor appears in task rows and run history, and opens the group c
   expect(onOpenConversation).toHaveBeenCalledWith('group:group-a', 'conversation-group');
 });
 
+test('run output opens as chat Markdown in a dismissible dialog without navigating', async () => {
+  const user = userEvent.setup();
+  const onOpenConversation = vi.fn();
+  const output = '## Review\n\n**Ready**\n\n| Item | Status |\n| --- | --- |\n| Draft | Done |\n\n```js\nconst ok = true;\n```';
+  vi.mocked(api.listTaskRuns).mockResolvedValue([
+    { ...run, status: 'completed', output_preview: output },
+    { ...run, id: 'second', status: 'failed', error: 'Message delivery failed' },
+  ]);
+  mount({ agents: taskAgents, onOpenConversation });
+  await openTask();
+  const [view, viewError] = await screen.findAllByRole('button', { name: 'View result' });
+  expect(screen.queryByText(/Review|Message delivery failed/, { selector: '.task-run-entry *' })).toBeNull();
+  await user.click(view);
+  const dialog = await screen.findByRole('dialog', { name: 'Run result' });
+  expect(await within(dialog).findByRole('heading', { name: 'Review' })).toBeVisible();
+  expect(within(dialog).getByText('Ready', { selector: 'strong' })).toBeVisible();
+  expect(within(dialog).getByRole('table')).toHaveTextContent('Draft');
+  expect(dialog.querySelector('.message-markdown pre code')).toHaveTextContent('const ok = true;');
+  expect(api.readConversationMessages).not.toHaveBeenCalled();
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus());
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(view).toHaveFocus();
+  await user.click(viewError);
+  const errorDialog = await screen.findByRole('dialog');
+  expect(within(errorDialog).getByText('Message delivery failed')).toBeVisible();
+  expect(within(errorDialog).queryByRole('table')).toBeNull();
+  await user.click(within(errorDialog).getByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(onOpenConversation).not.toHaveBeenCalled();
+});
+
+test('long results fetch the original reply on demand and ignore later follow-ups', async () => {
+  const preview = '📌'.repeat(4000);
+  const reply = {
+    id: 'reply', agent_id: run.agent_id, conversation_id: run.conversation_id,
+    created_at: run.started_at, role: 'assistant' as const, content: preview + '\n\n**Original ending**',
+  };
+  vi.mocked(api.listTaskRuns).mockResolvedValue([
+    { ...run, status: 'completed', finished_at: '2026-12-15T01:01:00Z', output_preview: preview },
+  ]);
+  vi.mocked(api.readConversationMessages)
+    .mockResolvedValueOnce({
+      messages: [{ ...reply, id: 'later', created_at: '2026-12-15T02:00:00Z', content: preview + '\n\nLater reply' }],
+      next_cursor: 'later', has_more: true,
+    })
+    .mockResolvedValueOnce({ messages: [reply], has_more: false });
+  mount();
+  await openTask();
+  const view = await screen.findByRole('button', { name: 'View result' });
+  expect(api.readConversationMessages).not.toHaveBeenCalled();
+  fireEvent.click(view);
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText('Original ending', { selector: 'strong' })).toBeVisible();
+  expect(api.readConversationMessages).toHaveBeenCalledWith(run.conversation_id, 'later');
+  expect(dialog).not.toHaveTextContent('Later reply');
+});
+
+test('unavailable long results retain the saved preview and empty runs still link to chat', async () => {
+  const preview = '## Saved\n\n'.padEnd(4000, 'a');
+  vi.mocked(api.listTaskRuns).mockResolvedValue([
+    { ...run, status: 'completed', output_preview: preview },
+    { ...run, id: 'empty' },
+  ]);
+  vi.mocked(api.readConversationMessages).mockRejectedValue(new Error('offline'));
+  mount();
+  await openTask();
+  const [view, empty] = await screen.findAllByRole('button', { name: 'View result' });
+  expect(empty).toBeDisabled();
+  expect(screen.getAllByRole('button', { name: 'Open run conversation' })[1]).toBeEnabled();
+  fireEvent.click(view);
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText(/Showing the saved preview/)).toBeVisible();
+  expect(await within(dialog).findByRole('heading', { name: 'Saved' })).toBeVisible();
+});
+
 test('detail requires an execution agent before running', async () => {
   const unassigned = { ...task, executor_agent_id: null };
   vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [] : [unassigned]);
@@ -507,6 +583,7 @@ test('run-history errors expose retry and do not claim an empty history', async 
   mount();
   await openTask();
   expect(await screen.findByText('history offline')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Mark done' })).toBeEnabled();
   expect(screen.queryByText('No runs yet.')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Run with AI' })).toBeDisabled();
   vi.mocked(api.listTaskRuns).mockResolvedValue([]);
@@ -540,17 +617,39 @@ test('delete requires confirmation and cancellation leaves the task intact', asy
 });
 
 
-test('running tasks expose cancellation while completion and deletion are unavailable', async () => {
-  vi.mocked(api.readTask).mockResolvedValue({ ...task, status: 'doing' });
-  vi.mocked(api.listTaskRuns).mockResolvedValue([run]);
+test('manual completion while history is loading keeps the result and the new status', async () => {
+  const history = deferred<AssistantTaskRun[]>();
+  vi.mocked(api.listTaskRuns).mockReturnValueOnce(history.promise);
+  mount();
+  await openTask();
+  fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));
+  expect(await screen.findByRole('button', { name: 'Reopen' })).toBeVisible();
+  await act(async () => history.resolve([{ ...run, status: 'failed' }]));
+  expect(screen.getByText('Failed', { selector: '.task-status' })).toBeVisible();
+  expect(screen.getByText('Done', { selector: '.task-status' })).toBeVisible();
+});
+
+test('a running execution allows manual completion and cancellation but blocks deletion', async () => {
+  vi.mocked(api.listTaskRuns).mockResolvedValueOnce([]).mockResolvedValue([run]);
   vi.mocked(api.cancelTaskRun).mockResolvedValue({ ...run, status: 'cancelled' });
   mount();
   await openTask();
+  const execute = screen.getByRole('button', { name: 'Run with AI' });
+  await waitFor(() => expect(execute).toBeEnabled());
+  fireEvent.click(execute);
   const cancel = await screen.findByRole('button', { name: 'Cancel run' });
-  expect(screen.getByRole('button', { name: 'Mark done' })).toBeDisabled();
+  expect(api.updateTask).not.toHaveBeenCalled();
+  expect(screen.getByText('Unfinished', { selector: '.task-status' })).toBeVisible();
   expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));
+  await waitFor(() => expect(cancel).toBeEnabled());
+  expect(screen.getByText('Done', { selector: '.task-status' })).toBeVisible();
+  vi.mocked(api.listTaskRuns).mockResolvedValue([{ ...run, status: 'cancelled' }]);
   fireEvent.click(cancel);
   await waitFor(() => expect(api.cancelTaskRun).toHaveBeenCalledWith(String(task.seq), run.id));
+  expect(await screen.findByText('Cancelled')).toBeVisible();
+  expect(screen.getByText('Done', { selector: '.task-status' })).toBeVisible();
+  expect(api.updateTask).toHaveBeenCalledTimes(1);
 });
 
 test('a blank title cannot be saved automatically', async () => {
@@ -567,14 +666,14 @@ test('a blank title cannot be saved automatically', async () => {
 });
 
 
-test('a completed execution still in doing can be confirmed done', async () => {
-  vi.mocked(api.readTask).mockResolvedValue({ ...task, status: 'doing' });
+test('a completed execution leaves the task unfinished until the user marks it done', async () => {
   vi.mocked(api.listTaskRuns).mockResolvedValue([{ ...run, status: 'completed' }]);
   mount();
   await openTask();
   const complete = screen.getByRole('button', { name: 'Mark done' });
   await waitFor(() => expect(complete).toBeEnabled());
-  expect(screen.getByText('Execution has finished. Review the result, then mark the to-do done.')).toBeVisible();
+  expect(await screen.findByText('Completed')).toBeVisible();
+  expect(screen.getByText('Unfinished', { selector: '.task-status' })).toBeVisible();
   fireEvent.click(complete);
   await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), { status: 'done' }));
 });

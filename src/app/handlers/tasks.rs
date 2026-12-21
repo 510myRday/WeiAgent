@@ -240,9 +240,6 @@ async fn cancel_task_run_record(
             .find(|item| item.id == run.id)
             .ok_or(AppError::NotFound)?;
         if updated.status != "running" {
-            if updated.status != "completed" {
-                state.store.reopen_task_after_failed_run(task_id).await?;
-            }
             return Ok(Json(updated));
         }
         if tokio::time::Instant::now() >= deadline {
@@ -259,7 +256,6 @@ async fn cancel_task_run_record(
             None,
         )
         .await?;
-    state.store.reopen_task_after_failed_run(task_id).await?;
     let updated = state
         .store
         .list_task_runs(task_id)
@@ -271,10 +267,7 @@ async fn cancel_task_run_record(
 }
 
 /// Shared execution entry used by the HTTP API and channel commands.
-///
-/// A completed agent run leaves the task in `doing`: the user confirms the
-/// result. A failed or cancelled run returns the task to `open` so it does not
-/// get stuck.
+/// Execution only updates the run record. The user controls task completion.
 pub async fn run_task_record(
     state: AppState,
     task: AssistantTask,
@@ -341,17 +334,7 @@ pub async fn run_task_record(
             .await?;
         (agent.id, None, conversation)
     };
-    let instruction = request
-        .instruction
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            let value = task.default_instruction.trim();
-            (!value.is_empty()).then(|| value.to_string())
-        })
-        .unwrap_or_else(|| default_run_instruction(&task));
+    let instruction = task_run_instruction(&task, request.instruction.as_deref());
     let run = AssistantTaskRun {
         id: Uuid::new_v4(),
         task_id: task.id,
@@ -370,13 +353,8 @@ pub async fn run_task_record(
         let _ = state.store.delete_conversation(conversation.id).await;
         return Err(error);
     }
-    state
-        .store
-        .set_task_status(task.id, AssistantTaskStatus::Doing)
-        .await?;
 
     let background_state = state.clone();
-    let task_id = task.id;
     let task_title = task.title.clone();
     let run_id = run.id;
     let conversation_id = conversation.id;
@@ -402,10 +380,6 @@ pub async fn run_task_record(
                 .store
                 .finish_task_run(run_id, "failed", Some(message.clone()), None)
                 .await;
-            let _ = background_state
-                .store
-                .reopen_task_after_failed_run(task_id)
-                .await;
             notify_run_result(
                 &background_state,
                 notify_channel_id,
@@ -419,32 +393,14 @@ pub async fn run_task_record(
         }
     };
     tokio::spawn(async move {
-        let terminal = background_state.run_manager.wait_for_terminal(agent_run.id).await;
-        let (mut status, mut error) = match terminal {
-            Ok(agent_run) => (status_name(agent_run.status), agent_run.error),
-            Err(error) => ("failed".to_string(), Some(error.to_string())),
-        };
-        if status == "completed" {
-            if group_id.is_some() {
-                let (group_status, group_error) =
-                    wait_for_group_task_completion(&background_state, conversation_id).await;
-                status = group_status;
-                error = group_error;
-            }
-        } else if group_id.is_some() {
-            let _ = crate::app::groups::stop(&background_state, conversation_id).await;
-        }
+        let (status, error) = wait_for_task_run(
+            &background_state, agent_run.id, conversation_id, group_id,
+        ).await;
         let preview = task_output_preview(&background_state, conversation_id).await;
         let _ = background_state
             .store
             .finish_task_run(run_id, &status, error.clone(), preview.clone())
             .await;
-        if status != "completed" {
-            let _ = background_state
-                .store
-                .reopen_task_after_failed_run(task_id)
-                .await;
-        }
         let detail = preview
             .clone()
             .or_else(|| error.clone())
@@ -460,6 +416,25 @@ pub async fn run_task_record(
         .await;
     });
     Ok(run)
+}
+
+pub(crate) async fn wait_for_task_run(
+    state: &AppState,
+    run_id: Uuid,
+    conversation_id: Uuid,
+    group_id: Option<Uuid>,
+) -> (String, Option<String>) {
+    let (status, error) = match state.run_manager.wait_for_terminal(run_id).await {
+        Ok(run) => (status_name(run.status), run.error),
+        Err(error) => ("failed".to_string(), Some(error.to_string())),
+    };
+    if group_id.is_some() {
+        if status == "completed" {
+            return wait_for_group_task_completion(state, conversation_id).await;
+        }
+        let _ = crate::app::groups::stop(state, conversation_id).await;
+    }
+    (status, error)
 }
 
 /// A group task is complete only once delegated member work and any follow-up
@@ -511,7 +486,7 @@ fn status_name(status: AgentRunStatus) -> String {
     .to_string()
 }
 
-fn default_run_instruction(task: &AssistantTask) -> String {
+fn task_run_instruction(task: &AssistantTask, request_instruction: Option<&str>) -> String {
     let mut prompt = String::from(
         "你正在处理 WeiAgent 任务中心的一条待办任务。请完成它，并用简洁的结果说明是否完成、做了什么、以及需要用户确认或补充的事项。\n\n",
     );
@@ -521,6 +496,16 @@ fn default_run_instruction(task: &AssistantTask) -> String {
     }
     if let Some(due_at) = task.due_at {
         prompt.push_str(&format!("\n截止时间：{}\n", due_at.to_rfc3339()));
+    }
+    let extra_guidance = request_instruction
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            let value = task.default_instruction.trim();
+            (!value.is_empty()).then_some(value)
+        });
+    if let Some(guidance) = extra_guidance {
+        prompt.push_str(&format!("\n附加要求：\n{guidance}\n"));
     }
     prompt
 }
@@ -560,11 +545,9 @@ async fn notify_run_result(
         detail.to_string()
     };
     let text = if success {
-        format!(
-            "🤖 任务执行完成 · 待你确认\n\n{task_title}\n\n{detail}\n\n确认完成可发送「/done」任务编号；需要修改可直接回复。"
-        )
+        format!("🤖 AI 执行完成\n\n{task_title}\n\n{detail}")
     } else {
-        format!("⚠️ 任务执行未完成\n\n{task_title}\n\n{detail}")
+        format!("⚠️ AI 执行未完成\n\n{task_title}\n\n{detail}")
     };
     let _ = state
         .store
@@ -575,4 +558,70 @@ async fn notify_run_result(
             channel.context_token.clone(),
         )
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn task(title: &str, notes: &str, default_instruction: &str) -> AssistantTask {
+        let now = Utc::now();
+        AssistantTask {
+            id: Uuid::new_v4(),
+            seq: 1,
+            title: title.to_string(),
+            notes: notes.to_string(),
+            status: AssistantTaskStatus::Open,
+            source: AssistantTaskSource::Web,
+            source_conversation_id: None,
+            source_channel_id: None,
+            due_at: Some(Utc.with_ymd_and_hms(2026, 12, 22, 8, 0, 0).unwrap()),
+            remind_at: None,
+            reminder_queued_at: None,
+            executor_agent_id: None,
+            executor_group_id: None,
+            default_instruction: default_instruction.to_string(),
+            completed_at: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn task_instruction_keeps_title_and_notes_with_default_guidance() {
+        let task = task("切换账号", "先检查登录状态，再切换并验证。", "只看当前状态");
+        let instruction = task_run_instruction(&task, None);
+
+        assert!(instruction.contains("任务：切换账号"));
+        assert!(instruction.contains("备注：\n先检查登录状态，再切换并验证。"));
+        assert!(instruction.contains("截止时间：2026-12-22T08:00:00+00:00"));
+        assert!(instruction.contains("附加要求：\n只看当前状态"));
+        assert!(
+            instruction.find("任务：切换账号").unwrap() < instruction.find("附加要求：").unwrap()
+        );
+    }
+
+    #[test]
+    fn request_guidance_replaces_default_guidance_without_dropping_task_content() {
+        let task = task("整理周报", "汇总本周完成事项。", "默认要求");
+        let instruction = task_run_instruction(&task, Some(" 保持简短  "));
+
+        assert!(instruction.contains("任务：整理周报"));
+        assert!(instruction.contains("备注：\n汇总本周完成事项。"));
+        assert!(instruction.contains("附加要求：\n保持简短"));
+        assert!(!instruction.contains("默认要求"));
+    }
+
+    #[test]
+    fn task_instruction_omits_blank_notes_and_guidance() {
+        let task = task("检查备份", "   ", "  ");
+        let instruction = task_run_instruction(&task, Some("   "));
+
+        assert!(instruction.contains("任务：检查备份"));
+        assert!(!instruction.contains("备注："));
+        assert!(!instruction.contains("附加要求："));
+    }
 }

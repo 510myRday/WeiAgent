@@ -787,8 +787,9 @@ export function listScheduledTasks(): Promise<ScheduledTask[]> {
   return request<ScheduledTask[]>('/api/cron');
 }
 
-export function createScheduledTask(payload: {
-  agent_id: string;
+type ScheduleExecutor = { agent_id: string; group_id?: never } | { group_id: string; agent_id?: never };
+
+export function createScheduledTask(payload: ScheduleExecutor & {
   source_conversation_id?: string | null;
   schedule: string;
   prompt: string;
@@ -797,8 +798,7 @@ export function createScheduledTask(payload: {
   return request<ScheduledTask>('/api/cron', { method: 'POST', body: JSON.stringify(payload) });
 }
 
-export function updateScheduledTask(taskId: string, payload: {
-  agent_id?: string;
+export function updateScheduledTask(taskId: string, payload: Partial<ScheduleExecutor> & {
   schedule?: string;
   prompt?: string;
   timezone_offset?: string;

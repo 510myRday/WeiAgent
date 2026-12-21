@@ -57,7 +57,7 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
   const tabItems = [
     { key: 'all' as const, label: t('tasks.viewAll'), icon: <ListChecks size={16} />, count: countsReady ? summary.total : undefined, panelId: 'tasks-list-content' },
     { key: 'today' as const, label: t('tasks.viewToday'), icon: <Clock3 size={16} />, count: countsReady ? summary.today : undefined, panelId: 'tasks-list-content' },
-    { key: 'inbox' as const, label: t('tasks.viewInbox'), icon: <CircleDashed size={16} />, count: countsReady ? summary.open + summary.doing : undefined, panelId: 'tasks-list-content' },
+    { key: 'inbox' as const, label: t('tasks.viewInbox'), icon: <CircleDashed size={16} />, count: countsReady ? summary.open : undefined, panelId: 'tasks-list-content' },
     { key: 'done' as const, label: t('tasks.viewDone'), icon: <Check size={16} />, count: countsReady ? summary.done : undefined, panelId: 'tasks-list-content' },
   ];
 
@@ -76,7 +76,7 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
   }
 
   async function toggleTask(task: AssistantTask) {
-    if (pendingRef.current.has(String(task.seq)) || task.status === 'doing') return;
+    if (pendingRef.current.has(String(task.seq))) return;
     pendingRef.current.add(String(task.seq));
     setPending(new Set(pendingRef.current));
     try {

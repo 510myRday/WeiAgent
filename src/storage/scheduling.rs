@@ -150,6 +150,36 @@ pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
     Ok(())
 }
 
+pub(super) fn migrate_group_executor(conn: &mut Connection) -> AppResult<()> {
+    const VERSION: i64 = 47;
+    if conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_schema_migrations WHERE version = ?1)",
+        [VERSION],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    // Keep the missing group ID so deleting a group can never turn a schedule
+    // into a private chat with its coordinator. The user can reassign it.
+    if !super::sql_util::column_exists(&tx, "scheduled_tasks", "group_id")? {
+        tx.execute("ALTER TABLE scheduled_tasks ADD COLUMN group_id TEXT", [])?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_group ON scheduled_tasks(group_id);
+         CREATE TRIGGER IF NOT EXISTS pause_schedules_on_group_delete
+         AFTER DELETE ON chat_groups BEGIN
+             UPDATE scheduled_tasks SET enabled = 0 WHERE group_id = OLD.id;
+         END;",
+    )?;
+    tx.execute(
+        "INSERT INTO app_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+        params![VERSION, "cron_group_executor_v47", super::sql_util::now_rfc3339()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 // Rebuild the cached next occurrence once when switching from the cron crate's
 // weekday/intersection semantics to the public crontab semantics.
 pub(super) fn migrate_cron_semantics(conn: &mut Connection) -> AppResult<()> {
@@ -205,6 +235,12 @@ pub(crate) fn validate_heartbeat_interval(seconds: u64) -> AppResult<()> {
     Ok(())
 }
 
+fn group_id_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Uuid>> {
+    row.get::<_, Option<String>>("group_id")?
+        .map(|id| Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery))
+        .transpose()
+}
+
 fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask> {
     let id: String = row.get("id")?;
     let agent_id: String = row.get("agent_id")?;
@@ -231,6 +267,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask> {
                 Box::new(error),
             )
         })?,
+        group_id: group_id_from_row(row)?,
         source_conversation_id: source_conversation_id
             .and_then(|value| Uuid::parse_str(&value).ok()),
         schedule_expr: row.get("schedule_expr")?,
@@ -263,6 +300,9 @@ fn execution_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask
     Ok(ScheduledTaskExecution {
         id: Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
         task_id: Uuid::parse_str(&task_id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        agent_id: Uuid::parse_str(&row.get::<_, String>("agent_id")?)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        group_id: group_id_from_row(row)?,
         conversation_id: Uuid::parse_str(&conversation_id)
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
         scheduled_at: crate::storage::sql_util::parse_datetime(&scheduled_at, "scheduled_at")
@@ -331,8 +371,8 @@ fn heartbeat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationH
     })
 }
 
-const TASK_COLUMNS: &str = "id, agent_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, last_run_at, last_status, last_error, active_execution_id, latest_execution_conversation_id, created_at, updated_at";
-const EXECUTION_COLUMNS: &str = "e.id, e.task_id, e.conversation_id, e.scheduled_at, e.started_at, e.finished_at, e.status, e.error, e.trigger_type, e.agent_name, e.provider_name, e.model_id,
+const TASK_COLUMNS: &str = "id, agent_id, group_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, last_run_at, last_status, last_error, active_execution_id, latest_execution_conversation_id, created_at, updated_at";
+const EXECUTION_COLUMNS: &str = "e.id, e.task_id, c.agent_id, gc.group_id, e.conversation_id, e.scheduled_at, e.started_at, e.finished_at, e.status, e.error, e.trigger_type, e.agent_name, e.provider_name, e.model_id,
     (SELECT CASE WHEN length(cm.content) > 360
         THEN substr(cm.content, 1, 180) || '...' || substr(cm.content, -180)
         ELSE cm.content END
@@ -365,14 +405,25 @@ pub(crate) fn get_task_conn(conn: &Connection, task_id: Uuid) -> AppResult<Sched
     .ok_or(AppError::NotFound)
 }
 
+fn ensure_group_available(conn: &Connection, group_id: Option<Uuid>) -> AppResult<()> {
+    if let Some(id) = group_id {
+        conn.query_row("SELECT 1 FROM chat_groups WHERE id = ?1", [id.to_string()], |_| Ok(()))
+            .optional()?
+            .ok_or_else(|| AppError::BadRequest("scheduled group is unavailable".into()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn insert_task_conn(conn: &Connection, task: &ScheduledTask) -> AppResult<()> {
+    ensure_group_available(conn, task.group_id)?;
     conn.execute(
-        "INSERT INTO scheduled_tasks (id, agent_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO scheduled_tasks (id, agent_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, created_at, updated_at, group_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             task.id.to_string(), task.agent_id.to_string(), task.source_conversation_id.map(|id| id.to_string()),
             task.schedule_expr, task.timezone_offset, task.prompt, i64::from(task.enabled),
-            task.next_run_at.to_rfc3339(), task.created_at.to_rfc3339(), task.updated_at.to_rfc3339()
+            task.next_run_at.to_rfc3339(), task.created_at.to_rfc3339(), task.updated_at.to_rfc3339(),
+            task.group_id.map(|id| id.to_string())
         ],
     )?;
     Ok(())
@@ -381,21 +432,24 @@ pub(crate) fn insert_task_conn(conn: &Connection, task: &ScheduledTask) -> AppRe
 pub(crate) fn update_task_conn(
     conn: &Connection,
     task_id: Uuid,
-    agent_id: Option<Uuid>,
+    executor: Option<(Uuid, Option<Uuid>)>,
     schedule_expr: Option<String>,
     timezone_offset: Option<String>,
     prompt: Option<String>,
     next_run_at: Option<DateTime<Utc>>,
 ) -> AppResult<ScheduledTask> {
     let existing = get_task_conn(conn, task_id)?;
+    let (agent_id, group_id) = executor.unwrap_or((existing.agent_id, existing.group_id));
+    ensure_group_available(conn, group_id)?;
     let next = next_run_at.unwrap_or(existing.next_run_at);
     let updated_at = Utc::now();
     conn.execute(
-        "UPDATE scheduled_tasks SET agent_id = ?2, schedule_expr = ?3, timezone_offset = ?4, prompt = ?5, next_run_at = ?6, updated_at = ?7 WHERE id = ?1",
+        "UPDATE scheduled_tasks SET agent_id = ?2, schedule_expr = ?3, timezone_offset = ?4, prompt = ?5, next_run_at = ?6, updated_at = ?7, group_id = ?8 WHERE id = ?1",
         params![
-            task_id.to_string(), agent_id.unwrap_or(existing.agent_id).to_string(),
+            task_id.to_string(), agent_id.to_string(),
             schedule_expr.unwrap_or(existing.schedule_expr), timezone_offset.unwrap_or(existing.timezone_offset),
-            prompt.unwrap_or(existing.prompt), next.to_rfc3339(), updated_at.to_rfc3339()
+            prompt.unwrap_or(existing.prompt), next.to_rfc3339(), updated_at.to_rfc3339(),
+            group_id.map(|id| id.to_string())
         ],
     )?;
     get_task_conn(conn, task_id)
@@ -406,6 +460,9 @@ pub(crate) fn set_task_enabled_conn(
     task_id: Uuid,
     enabled: bool,
 ) -> AppResult<ScheduledTask> {
+    if enabled {
+        ensure_group_available(conn, get_task_conn(conn, task_id)?.group_id)?;
+    }
     let changed = conn.execute(
         "UPDATE scheduled_tasks SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
         params![
@@ -435,7 +492,13 @@ pub(crate) fn list_executions_conn(
     conn: &Connection,
     task_id: Uuid,
 ) -> AppResult<Vec<ScheduledTaskExecution>> {
-    let mut statement = conn.prepare(&format!("SELECT {EXECUTION_COLUMNS} FROM scheduled_task_executions e WHERE e.task_id = ?1 ORDER BY e.scheduled_at DESC LIMIT 200"))?;
+    // Route historical runs by their conversation even after the executor changes.
+    let mut statement = conn.prepare(&format!(
+        "SELECT {EXECUTION_COLUMNS} FROM scheduled_task_executions e
+         JOIN conversations c ON c.id = e.conversation_id
+         LEFT JOIN group_conversations gc ON gc.conversation_id = e.conversation_id
+         WHERE e.task_id = ?1 ORDER BY e.scheduled_at DESC LIMIT 200"
+    ))?;
     let rows = statement.query_map([task_id.to_string()], execution_from_row)?;
     rows.map(|row| row.map_err(AppError::from)).collect()
 }
@@ -515,6 +578,7 @@ pub(crate) fn claim_task_now_conn(
     execution_id: Uuid,
 ) -> AppResult<Option<ScheduledTask>> {
     let tx = conn.transaction()?;
+    ensure_group_available(&tx, get_task_conn(&tx, task_id)?.group_id)?;
     let task_id = task_id.to_string();
     let exists: Option<String> = tx
         .query_row(
@@ -769,13 +833,13 @@ impl Store {
     pub async fn update_scheduled_task(
         &self,
         task_id: Uuid,
-        agent_id: Option<Uuid>,
+        executor: Option<(Uuid, Option<Uuid>)>,
         schedule_expr: Option<String>,
         timezone_offset: Option<String>,
         prompt: Option<String>,
         next_run_at: Option<DateTime<Utc>>,
     ) -> AppResult<ScheduledTask> {
-        if let Some(agent_id) = agent_id {
+        if let Some((agent_id, _)) = executor {
             self.get_agent(agent_id).await?;
         }
         self.database
@@ -783,7 +847,7 @@ impl Store {
                 update_task_conn(
                     conn,
                     task_id,
-                    agent_id,
+                    executor,
                     schedule_expr,
                     timezone_offset,
                     prompt,

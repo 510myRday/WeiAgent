@@ -18,6 +18,29 @@ pub async fn list_cron_tasks(State(state): State<AppState>) -> AppResult<Json<Ve
     Ok(Json(state.store.list_scheduled_tasks().await?))
 }
 
+async fn resolve_executor(
+    state: &AppState,
+    agent_id: Option<Uuid>,
+    group_id: Option<Uuid>,
+    source_conversation_id: Option<Uuid>,
+) -> AppResult<(Uuid, Option<Uuid>)> {
+    let agent_id = match (agent_id, group_id) {
+        (Some(id), None) => id,
+        (None, Some(id)) => state.store.get_group(id).await?.coordinator_agent_id,
+        _ => return Err(AppError::BadRequest("provide exactly one of agent_id or group_id".into())),
+    };
+    if let Some(id) = source_conversation_id {
+        let conversation = state.store.get_conversation(id).await?;
+        let source_group = state.store.group_for_conversation(id).await?;
+        if conversation.agent_id != agent_id || source_group.map(|group| group.id) != group_id {
+            return Err(AppError::BadRequest(
+                "source conversation belongs to a different agent or group".into(),
+            ));
+        }
+    }
+    Ok((agent_id, group_id))
+}
+
 pub async fn create_cron_task(
     State(state): State<AppState>,
     Json(request): Json<CreateScheduledTaskRequest>,
@@ -33,18 +56,14 @@ pub async fn create_cron_task(
             "cron prompt cannot be empty".to_string(),
         ));
     }
-    if let Some(conversation_id) = request.source_conversation_id {
-        let conversation = state.store.get_conversation(conversation_id).await?;
-        if conversation.agent_id != request.agent_id {
-            return Err(AppError::BadRequest(
-                "source conversation belongs to a different agent".to_string(),
-            ));
-        }
-    }
+    let (agent_id, group_id) = resolve_executor(
+        &state, request.agent_id, request.group_id, request.source_conversation_id,
+    ).await?;
     let now = Utc::now();
     let task = ScheduledTask {
         id: Uuid::new_v4(),
-        agent_id: request.agent_id,
+        agent_id,
+        group_id,
         source_conversation_id: request.source_conversation_id,
         schedule_expr: schedule,
         timezone_offset,
@@ -79,17 +98,13 @@ pub async fn update_cron_task(
     Json(request): Json<UpdateScheduledTaskRequest>,
 ) -> AppResult<Json<ScheduledTask>> {
     let current = state.store.get_scheduled_task(task_id).await?;
-    if let Some(agent_id) = request.agent_id {
-        state.store.get_agent(agent_id).await?;
-        if let Some(conversation_id) = current.source_conversation_id {
-            let conversation = state.store.get_conversation(conversation_id).await?;
-            if conversation.agent_id != agent_id {
-                return Err(AppError::BadRequest(
-                    "source conversation belongs to a different agent".to_string(),
-                ));
-            }
-        }
-    }
+    let executor = if request.agent_id.is_some() || request.group_id.is_some() {
+        Some(resolve_executor(
+            &state, request.agent_id, request.group_id, current.source_conversation_id,
+        ).await?)
+    } else {
+        None
+    };
     let schedule = request
         .schedule
         .as_deref()
@@ -125,7 +140,7 @@ pub async fn update_cron_task(
     Ok(Json(
         state
             .store
-            .update_scheduled_task(task_id, request.agent_id, schedule, timezone, prompt, next)
+            .update_scheduled_task(task_id, executor, schedule, timezone, prompt, next)
             .await?,
     ))
 }
