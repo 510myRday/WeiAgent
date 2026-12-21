@@ -62,3 +62,26 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Image decoding/resizing is CPU-heavy; optimize the codec crates in dev builds
+# so local thumbnails stay responsive without changing release settings.
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.zune-core]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.image-webp]
+opt-level = 2
+
+[profile.dev.package.gif]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2

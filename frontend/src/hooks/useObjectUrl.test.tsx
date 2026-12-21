@@ -29,3 +29,26 @@ test('changing a source revokes its URL and never shows the previous image', asy
   unmount();
   expect(revoke).toHaveBeenCalledWith('blob:second');
 });
+
+test('shares one fetch and Blob URL across owners until the last one unmounts', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+    ok: true,
+    blob: async () => new Blob(['shared-image']),
+  } as Response);
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:shared');
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+  const first = renderHook(() => useObjectUrl('/shared', true));
+  const second = renderHook(() => useObjectUrl('/shared', true));
+  await waitFor(() => {
+    expect(first.result.current.url).toBe('blob:shared');
+    expect(second.result.current.url).toBe('blob:shared');
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(create).toHaveBeenCalledTimes(1);
+
+  first.unmount();
+  expect(revoke).not.toHaveBeenCalled();
+  second.unmount();
+  expect(revoke).toHaveBeenCalledWith('blob:shared');
+});

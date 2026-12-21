@@ -413,7 +413,7 @@ export function GroupTaskResult({ task, resultImages, loading = false }: {
           onClick={() => setPreview(image)}
           aria-label={`${t('chat.imagePreview')}: ${image.name}`}
         >
-          <span className="group-task-result-image-frame"><AttachmentImage attachment={image} alt={image.name} /></span>
+          <span className="group-task-result-image-frame"><AttachmentImage attachment={image} alt={image.name} loading="lazy" /></span>
           <span className="group-task-result-image-meta">
             <ImageIcon size={13} aria-hidden="true" />
             <span title={image.name}>{image.name}</span>
@@ -430,6 +430,7 @@ export function GroupTaskResult({ task, resultImages, loading = false }: {
       closeLabel={t('common.close')}
       size="lg"
       className="group-task-image-preview-dialog"
+      backdrop="plain"
     >
       {preview ? <div className="group-task-image-preview"><AttachmentImage attachment={preview} alt={preview.name} /></div> : null}
     </Dialog>
@@ -461,7 +462,7 @@ export function GroupTaskAttachments({ attachments, embedded = false }: { attach
   const grid = <div className="group-task-attachment-grid">
     {attachments.map((attachment) => (
       <figure className="group-task-attachment" key={attachment.id}>
-        <AttachmentImage attachment={attachment} alt={attachment.name} />
+        <AttachmentImage attachment={attachment} alt={attachment.name} loading="lazy" />
         <figcaption title={attachment.name}>{attachment.name}</figcaption>
       </figure>
     ))}

@@ -4,6 +4,13 @@
   backdrop-filter: blur(5px);
 }
 
+/* Full-viewport media previews skip live background blur: it forces a costly
+   whole-screen compositing pass, especially over large images. */
+.dialog-backdrop.dialog-backdrop--plain {
+  background: rgb(15 23 42 / 78%);
+  backdrop-filter: none;
+}
+
 .dialog {
   border-color: rgba(216, 224, 220, 0.9);
   border-radius: var(--radius-lg);

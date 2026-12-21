@@ -105,6 +105,7 @@ export function CodingAgentToolSettings({
   const [runtimeLogs, setRuntimeLogs] = useState<CodingAgentLogTail | null>(null);
   const [logsVisible, setLogsVisible] = useState(false);
   const [providerAction, setProviderAction] = useState('');
+  const [showAllProviders, setShowAllProviders] = useState(false);
   const [connectionAction, setConnectionAction] = useState('');
   const [threads, setThreads] = useState<CodingAgentThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
@@ -145,6 +146,10 @@ export function CodingAgentToolSettings({
     (provider) => provider.provider_instance_id === (effective?.provider_instance_id ?? capabilities?.inherited_provider_instance_id),
   );
   const availableModels = selectedProvider?.models ?? [];
+  const visibleProviders = runtime?.providers.filter((provider) => (
+    showAllProviders || provider.installed || provider.login_state === 'signed_in'
+  )) ?? [];
+  const hiddenProviderCount = (runtime?.providers.length ?? 0) - visibleProviders.length;
   const timeoutValid = Number.isInteger(Number(timeoutInput))
     && Number(timeoutInput) >= MIN_TIMEOUT_SECONDS
     && Number(timeoutInput) <= MAX_TIMEOUT_SECONDS;
@@ -265,6 +270,22 @@ export function CodingAgentToolSettings({
         })
         .catch(() => { /* keep the last known status while the operation runs */ });
     }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [runtimeBusy]);
+
+  useEffect(() => {
+    if (runtimeBusy) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      readCodingAgentRuntime()
+        .then((value) => {
+          if (!cancelled) setRuntime(value);
+        })
+        .catch(() => { /* keep the last known status while T3 starts */ });
+    }, 5000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -793,7 +814,7 @@ export function CodingAgentToolSettings({
         </div>
       ) : null}
 
-      <div className="tool-settings-form terminal-settings-form">
+      <div className="tool-settings-form terminal-settings-form coding-agent-settings-form">
         {scope === 'defaults' ? (
           <>
             <section className="settings-card basic-settings-card coding-agent-runtime-card">
@@ -813,6 +834,7 @@ export function CodingAgentToolSettings({
                 ) : null}
                 {runtime && !runtime.supported ? <p className="mcp-error-line"><AlertCircle size={15} />{t('tools.codingAgent.runtimeUnsupported')}</p> : null}
                 {t3 ? (
+                  <>
                   <div className="mcp-summary-grid coding-agent-runtime-summary">
                     <div className="mcp-summary-item">
                       <span>{t('tools.codingAgent.runtimeStatus')}</span>
@@ -822,21 +844,28 @@ export function CodingAgentToolSettings({
                       </strong>
                     </div>
                     <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimeVersion')}</span><strong>{t3.version || '—'}</strong></div>
-                    <div className="mcp-summary-item coding-agent-runtime-summary__path">
-                      <span>{t('tools.codingAgent.runtimePath')}</span>
-                      <strong className="coding-agent-path" title={t3.executable || undefined}>{t3.executable || '—'}</strong>
-                    </div>
-                    <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimePid')}</span><strong>{t3.pid ?? '—'}</strong></div>
+                    <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimeAvailableVersion')}</span><strong>{t3.latest_version || '—'}</strong></div>
                   </div>
+                  <details className="coding-agent-technical-details">
+                    <summary>{t('tools.codingAgent.runtimeTechnicalDetails')}</summary>
+                    <div className="coding-agent-technical-grid">
+                      <div className="mcp-summary-item coding-agent-runtime-summary__path">
+                        <span>{t('tools.codingAgent.runtimePath')}</span>
+                        <strong className="coding-agent-path" title={t3.executable || undefined}>{t3.executable || '—'}</strong>
+                      </div>
+                      <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimePid')}</span><strong>{t3.pid ?? '—'}</strong></div>
+                      <div className="mcp-summary-item"><span>{t('tools.codingAgent.mcpUrl')}</span><strong className="coding-agent-path">{t3.mcp_url}</strong></div>
+                    </div>
+                  </details>
+                  </>
                 ) : null}
-                {t3 ? <p className="coding-agent-provider-note">{t('tools.codingAgent.runtimeLoginNote')}</p> : null}
                 {t3?.pairing_token || t3?.pairing_url ? (
-                  <div className="coding-agent-pairing">
-                    <div className="coding-agent-pairing__header">
+                  <details className="coding-agent-pairing" open>
+                    <summary className="coding-agent-pairing__summary">
                       <KeyRound size={15} />
                       <strong>{t('tools.codingAgent.pairingTitle')}</strong>
                       <span>{t('tools.codingAgent.pairingDesc')}</span>
-                    </div>
+                    </summary>
                     <div className="coding-agent-pairing__body">
                       <code className="coding-agent-pairing__token" title={t3.pairing_token ?? undefined}>
                         {t3.pairing_token || '—'}
@@ -880,7 +909,7 @@ export function CodingAgentToolSettings({
                       </div>
                     </div>
                     <p className="coding-agent-pairing__note">{t('tools.codingAgent.pairingNote')}</p>
-                  </div>
+                  </details>
                 ) : null}
                 <div className="coding-agent-action-row coding-agent-runtime-actions">
                   <div className="coding-agent-action-group">
@@ -905,7 +934,7 @@ export function CodingAgentToolSettings({
                       </>
                     ) : (
                       <>
-                        {t3.running ? (
+                        {t3.running && t3.managed ? (
                           <Button
                             type="button"
                             variant="danger"
@@ -916,7 +945,7 @@ export function CodingAgentToolSettings({
                           >
                             {runtimeAction === 'stop' ? t('tools.codingAgent.runtimeStopping') : t('tools.codingAgent.runtimeStop')}
                           </Button>
-                        ) : (
+                        ) : !t3.running ? (
                           <Button
                             type="button"
                             onClick={() => void handleRuntimeAction('start')}
@@ -925,7 +954,7 @@ export function CodingAgentToolSettings({
                           >
                             {runtimeAction === 'start' ? t('tools.codingAgent.runtimeStarting') : t('tools.codingAgent.runtimeStart')}
                           </Button>
-                        )}
+                        ) : null}
                         <Button
                           type="button"
                           variant="secondary"
@@ -948,7 +977,7 @@ export function CodingAgentToolSettings({
                         </Button>
                         <Button
                           type="button"
-                          variant="secondary"
+                          variant={t3.running ? 'primary' : 'secondary'}
                           onClick={() => openT3(t3.web_url)}
                           disabled={!t3.running}
                           title={t('tools.codingAgent.runtimeOpenHint')}
@@ -956,20 +985,13 @@ export function CodingAgentToolSettings({
                         >
                           {t('tools.codingAgent.runtimeOpen')}
                         </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={() => openT3(t3.access_url)}
-                          disabled={!t3.running}
-                          title={t('tools.codingAgent.runtimeAccessHint')}
-                          icon={<ShieldCheck size={15} />}
-                        >
-                          {t('tools.codingAgent.runtimeAccess')}
-                        </Button>
                       </>
                     )}
                   </div>
-                  <div className="coding-agent-action-group coding-agent-action-group--secondary">
+                </div>
+                <details className="coding-agent-runtime-secondary">
+                  <summary>{t('tools.codingAgent.runtimeMoreActions')}</summary>
+                  <div className="coding-agent-action-group">
                     <Button
                       type="button"
                       variant="ghost"
@@ -982,13 +1004,23 @@ export function CodingAgentToolSettings({
                     <Button
                       type="button"
                       variant="ghost"
+                      onClick={() => openT3(t3?.access_url ?? '')}
+                      disabled={!t3?.running}
+                      title={t('tools.codingAgent.runtimeAccessHint')}
+                      icon={<ShieldCheck size={15} />}
+                    >
+                      {t('tools.codingAgent.runtimeAccess')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
                       onClick={() => void toggleRuntimeLogs()}
                       icon={<Terminal size={15} />}
                     >
                       {logsVisible ? t('tools.codingAgent.runtimeHideLogs') : t('tools.codingAgent.runtimeShowLogs')}
                     </Button>
                   </div>
-                </div>
+                </details>
                 {!t3?.installed ? (
                   <p className="coding-agent-install-hint">
                     {t('tools.codingAgent.runtimeInstallHint', { command: runtime?.t3_code.install_hint || 'curl -fsSL https://t3.codes/install.sh | sh' })}
@@ -1013,12 +1045,12 @@ export function CodingAgentToolSettings({
                     <pre>{runtimeLogs?.lines.length ? runtimeLogs.lines.join('\n') : t('tools.codingAgent.runtimeNoLogs')}</pre>
                   </div>
                 ) : null}
-                <div className="coding-agent-checklist">
-                  <div className="coding-agent-checklist-title">
+                <details className="coding-agent-checklist">
+                  <summary className="coding-agent-checklist-title">
                     <ListChecks size={15} />
                     <span>{t('tools.codingAgent.runtimeFirstRun')}</span>
                     <span className="coding-agent-checklist-progress">{completedStepCount}/{onboardingSteps.length}</span>
-                  </div>
+                  </summary>
                   <div className="coding-agent-checklist-grid">
                     {onboardingSteps.map((step) => (
                       <div key={step.label} className={`coding-agent-checklist-item${step.done ? ' is-done' : ''}`}>
@@ -1028,7 +1060,7 @@ export function CodingAgentToolSettings({
                       </div>
                     ))}
                   </div>
-                </div>
+                </details>
               </div>
             </section>
 
@@ -1043,7 +1075,7 @@ export function CodingAgentToolSettings({
                 {runtimeLoading && !runtime ? (
                   <p className="muted"><RefreshCw size={14} className="is-spinning" /> {t('tools.codingAgent.runtimeRefreshing')}</p>
                 ) : null}
-                {runtime?.providers.length ? runtime.providers.map((provider) => {
+                {runtime?.providers.length ? visibleProviders.map((provider) => {
                   const installingProvider = providerAction === `install:${provider.driver_kind}`
                     || (operation?.in_progress === true
                       && operation.kind === 'install_provider'
@@ -1186,17 +1218,32 @@ export function CodingAgentToolSettings({
                 }) : (
                   <p className="muted">{t('tools.codingAgent.providersEmpty')}</p>
                 )}
+                {runtime?.providers.length && (hiddenProviderCount > 0 || showAllProviders) ? (
+                  <div className="coding-agent-provider-filter">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowAllProviders((value) => !value)}
+                    >
+                      {showAllProviders
+                        ? t('tools.codingAgent.providersShowConfigured')
+                        : t('tools.codingAgent.providersShowAll', { count: hiddenProviderCount })}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             </section>
 
-            <section className="settings-card basic-settings-card coding-agent-projects-card">
-              <div className="card-header">
-                <div className="settings-section-title">
-                  <h3><span className="mcp-auth-heading"><FolderPlus size={17} />{t('tools.codingAgent.projectsTitle')}</span></h3>
-                  <p>{t('tools.codingAgent.projectsDesc')}</p>
-                </div>
-              </div>
+            <details className="settings-card basic-settings-card coding-agent-projects-card coding-agent-collapsible-card">
+              <summary className="coding-agent-card-summary">
+                <span className="settings-section-title">
+                  <strong>{t('tools.codingAgent.projectsTitle')}</strong>
+                  <span>{t('tools.codingAgent.projectsSummary', { count: capabilities?.projects.length ?? 0 })}</span>
+                </span>
+              </summary>
               <div className="card-body">
+                <p className="coding-agent-provider-note">{t('tools.codingAgent.projectsDesc')}</p>
                 <div className="coding-agent-project-form">
                   <label className="coding-agent-field">
                     <span>{t('tools.codingAgent.projectTitleLabel')}</span>
@@ -1299,11 +1346,11 @@ export function CodingAgentToolSettings({
                   </div>
                 ) : null}
               </div>
-            </section>
+            </details>
           </>
         ) : null}
 
-        <section className="settings-card basic-settings-card">
+        <section className="settings-card basic-settings-card coding-agent-connection-card">
           <div className="card-header">
             <div className="settings-section-title">
               <h3><span className="mcp-auth-heading"><Link2 size={17} />{t('tools.codingAgent.connection')}</span></h3>
@@ -1431,7 +1478,7 @@ export function CodingAgentToolSettings({
           </div>
         </section>
 
-        <section className="settings-card basic-settings-card">
+        <section className="settings-card basic-settings-card coding-agent-execution-card">
           <div className="card-header">
             <h3>{t('tools.codingAgent.execution')}</h3>
             <AutoSaveIndicator status={saving ? 'saving' : error ? 'error' : timeoutValid ? 'idle' : 'invalid'} t={t} />
@@ -1585,6 +1632,29 @@ export function CodingAgentToolSettings({
                 {!timeoutValid ? <span role="alert">{t('ux.codingAgentTimeoutRange')}</span> : null}
               </div>
             </div>
+            <details className="coding-agent-function-details">
+              <summary>{t('tools.codingAgent.functionDetailsTitle')}</summary>
+              <div className="coding-agent-function-list">
+                <div className="coding-agent-function-item">
+                  <code>t3_code_delegate</code>
+                  <p>{t('tools.codingAgent.delegateFunctionDesc')}</p>
+                  <div className="coding-agent-function-params">
+                    {['task', 'action', 'thread', 'project', 'provider', 'model', 'runtime_mode', 'timeout_seconds'].map((parameter) => (
+                      <span key={parameter} className="coding-agent-chip is-muted">{parameter}</span>
+                    ))}
+                  </div>
+                </div>
+                <div className="coding-agent-function-item">
+                  <code>t3_code_config</code>
+                  <p>{t('tools.codingAgent.configFunctionDesc')}</p>
+                  <div className="coding-agent-function-params">
+                    {['action', 'project', 'provider', 'model', 'runtime_mode', 'timeout_seconds'].map((parameter) => (
+                      <span key={parameter} className="coding-agent-chip is-muted">{parameter}</span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </details>
             {error ? <p className="error-text" role="alert">{error}</p> : null}
           </div>
         </section>

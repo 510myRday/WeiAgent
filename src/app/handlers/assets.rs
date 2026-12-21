@@ -1,4 +1,8 @@
-use std::{io::Cursor, path::PathBuf, time::Duration};
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
     app::AppState,
@@ -7,19 +11,28 @@ use crate::{
 use axum::{
     body::Body,
     extract::{Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
 };
+use image::{
+    ImageDecoder, ImageFormat, ImageReader, codecs::jpeg::JpegEncoder, metadata::Orientation,
+};
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 
 const MAX_INLINE_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_LOCAL_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 50_000_000;
 const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+const MIN_THUMBNAIL_EDGE: u32 = 64;
+const MAX_THUMBNAIL_EDGE: u32 = 2048;
+static THUMBNAIL_SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Debug, Deserialize)]
 pub struct LocalAssetQuery {
     path: String,
+    #[serde(default)]
+    max_edge: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,6 +43,7 @@ pub struct RemoteAssetQuery {
 
 pub async fn read_local_asset(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<LocalAssetQuery>,
 ) -> AppResult<Response> {
     let skill_roots = state
@@ -57,6 +71,26 @@ pub async fn read_local_asset(
         )));
     }
 
+    let max_edge = normalize_max_edge(query.max_edge);
+    let etag = asset_etag(metadata.len(), metadata.modified().ok(), max_edge);
+    if if_none_match(&headers, &etag) {
+        return not_modified_response(&etag);
+    }
+
+    // Thumbnail generation decodes the whole source image into memory. Limit
+    // concurrent decodes so scrolling a gallery cannot stack hundreds of MB of
+    // transient decoded buffers at once.
+    let thumbnail_permit = if max_edge.is_some() {
+        Some(
+            THUMBNAIL_SLOTS
+                .acquire()
+                .await
+                .map_err(|error| AppError::Process(error.to_string()))?,
+        )
+    } else {
+        None
+    };
+
     // Bound the actual read too: the file can grow after metadata was read.
     use tokio::io::AsyncReadExt;
     let file = tokio::fs::File::open(&path).await?;
@@ -70,8 +104,8 @@ pub async fn read_local_asset(
         ));
     }
     let (bytes, content_type) = tokio::task::spawn_blocking(move || {
-        let content_type = validate_image_bytes(&path, &bytes)?;
-        Ok::<_, AppError>((bytes, content_type))
+        let _permit = thumbnail_permit;
+        prepare_local_image(&path, bytes, max_edge)
     })
     .await
     .map_err(|error| AppError::Process(error.to_string()))??;
@@ -80,6 +114,8 @@ pub async fn read_local_asset(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, bytes.len())
         .header(header::CONTENT_DISPOSITION, "inline")
+        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::ETAG, etag)
         .header("x-content-type-options", "nosniff")
         .header("referrer-policy", "no-referrer");
     if content_type == "image/svg+xml" {
@@ -241,7 +277,116 @@ pub async fn read_remote_asset(
         .map_err(|error| AppError::Process(error.to_string()))
 }
 
-fn validate_image_bytes(path: &std::path::Path, bytes: &[u8]) -> AppResult<&'static str> {
+fn normalize_max_edge(max_edge: Option<u32>) -> Option<u32> {
+    max_edge
+        .filter(|edge| *edge > 0)
+        .map(|edge| edge.clamp(MIN_THUMBNAIL_EDGE, MAX_THUMBNAIL_EDGE))
+}
+
+fn asset_etag(len: u64, modified: Option<SystemTime>, max_edge: Option<u32>) -> String {
+    let modified_nanos = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "\"{:x}-{:x}-{:x}\"",
+        len,
+        modified_nanos,
+        max_edge.unwrap_or(0)
+    )
+}
+
+fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*" || candidate == etag || candidate.strip_prefix("W/") == Some(etag)
+            })
+        })
+}
+
+fn not_modified_response(etag: &str) -> AppResult<Response> {
+    Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::ETAG, etag)
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .body(Body::empty())
+        .map_err(|error| AppError::Process(error.to_string()))
+}
+
+fn prepare_local_image(
+    path: &Path,
+    bytes: Vec<u8>,
+    max_edge: Option<u32>,
+) -> AppResult<(Vec<u8>, &'static str)> {
+    let content_type = validate_image_bytes(path, &bytes)?;
+    let Some(max_edge) = max_edge else {
+        return Ok((bytes, content_type));
+    };
+    if content_type == "image/svg+xml" || content_type == "image/gif" {
+        return Ok((bytes, content_type));
+    }
+
+    let format = image::guess_format(&bytes)
+        .map_err(|_| AppError::BadRequest("local asset is not a valid image".to_string()))?;
+    if format == ImageFormat::WebP && is_animated_webp(&bytes) {
+        return Ok((bytes, content_type));
+    }
+    let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
+        .into_dimensions()
+        .map_err(|_| {
+            AppError::BadRequest("local asset image dimensions are invalid".to_string())
+        })?;
+    if width.max(height) <= max_edge {
+        return Ok((bytes, content_type));
+    }
+
+    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|_| AppError::BadRequest("local asset image decoding failed".to_string()))?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = image::DynamicImage::from_decoder(decoder)
+        .map_err(|_| AppError::BadRequest("local asset image decoding failed".to_string()))?;
+    image.apply_orientation(orientation);
+    let thumbnail = image.thumbnail(max_edge, max_edge);
+
+    if format == ImageFormat::Jpeg {
+        let mut encoded = Vec::new();
+        JpegEncoder::new_with_quality(&mut encoded, 82)
+            .encode_image(&thumbnail)
+            .map_err(|_| {
+                AppError::BadRequest("local asset thumbnail encoding failed".to_string())
+            })?;
+        Ok((encoded, "image/jpeg"))
+    } else {
+        let mut cursor = Cursor::new(Vec::new());
+        thumbnail
+            .write_to(&mut cursor, ImageFormat::Png)
+            .map_err(|_| {
+                AppError::BadRequest("local asset thumbnail encoding failed".to_string())
+            })?;
+        Ok((cursor.into_inner(), "image/png"))
+    }
+}
+
+fn is_animated_webp(bytes: &[u8]) -> bool {
+    bytes
+        .windows(4)
+        .any(|chunk| chunk == b"ANIM" || chunk == b"ANMF")
+}
+
+fn validate_image_bytes(path: &Path, bytes: &[u8]) -> AppResult<&'static str> {
     if path
         .extension()
         .and_then(|value| value.to_str())
@@ -265,25 +410,24 @@ fn validate_image_bytes(path: &std::path::Path, bytes: &[u8]) -> AppResult<&'sta
             "local asset content does not match its file extension".to_string(),
         ));
     }
-    let (width, height) = image::ImageReader::with_format(Cursor::new(bytes), expected_format)
+    // Parsing dimensions from the header is enough to reject format spoofing
+    // and decompression bombs. Avoid decoding every pixel just to display or
+    // download the original bytes; the browser performs its own decode and the
+    // frontend hides the element on error. Skipping the server-side full decode
+    // removes a second 130+ MB allocation for large posters on every request.
+    let (width, height) = ImageReader::with_format(Cursor::new(bytes), expected_format)
         .into_dimensions()
         .map_err(|_| {
             AppError::BadRequest("local asset image dimensions are invalid".to_string())
         })?;
-    if u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS {
+    if width == 0
+        || height == 0
+        || u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS
+    {
         return Err(AppError::BadRequest(
             "local asset dimensions are too large".to_string(),
         ));
     }
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), expected_format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(width);
-    limits.max_image_height = Some(height);
-    limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES);
-    reader.limits(limits);
-    reader
-        .decode()
-        .map_err(|_| AppError::BadRequest("local asset image decoding failed".to_string()))?;
     Ok(image_content_type(expected_format))
 }
 
@@ -445,6 +589,7 @@ fn file_uri_path(value: &str) -> String {
 mod tests {
     use super::*;
     use base64::Engine as _;
+    use image::GenericImageView;
 
     #[tokio::test]
     async fn resolves_an_absolute_local_image_path() {
@@ -509,6 +654,76 @@ mod tests {
         base64::engine::general_purpose::STANDARD
             .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
             .unwrap()
+    }
+
+    #[test]
+    fn normalizes_thumbnail_edges_to_a_safe_range() {
+        assert_eq!(normalize_max_edge(None), None);
+        assert_eq!(normalize_max_edge(Some(0)), None);
+        assert_eq!(normalize_max_edge(Some(1)), Some(MIN_THUMBNAIL_EDGE));
+        assert_eq!(normalize_max_edge(Some(720)), Some(720));
+        assert_eq!(normalize_max_edge(Some(100_000)), Some(MAX_THUMBNAIL_EDGE));
+    }
+
+    #[test]
+    fn serves_a_downscaled_png_without_upscaling_small_images() {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            120,
+            80,
+            image::Rgb([24, 96, 160]),
+        ));
+        let mut cursor = Cursor::new(Vec::new());
+        image.write_to(&mut cursor, ImageFormat::Png).unwrap();
+        let original = cursor.into_inner();
+
+        let (thumbnail, content_type) =
+            prepare_local_image(Path::new("poster.png"), original.clone(), Some(60)).unwrap();
+        assert_eq!(content_type, "image/png");
+        let decoded = image::load_from_memory(&thumbnail).unwrap();
+        assert_eq!(decoded.dimensions(), (60, 40));
+
+        let (unchanged, content_type) =
+            prepare_local_image(Path::new("poster.png"), original.clone(), Some(200)).unwrap();
+        assert_eq!(content_type, "image/png");
+        assert_eq!(unchanged, original);
+    }
+
+    #[test]
+    fn encodes_jpeg_thumbnails_with_the_expected_aspect_ratio() {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            160,
+            90,
+            image::Rgb([200, 80, 40]),
+        ));
+        let mut original = Vec::new();
+        JpegEncoder::new_with_quality(&mut original, 90)
+            .encode_image(&image)
+            .unwrap();
+
+        let (thumbnail, content_type) =
+            prepare_local_image(Path::new("photo.jpg"), original, Some(80)).unwrap();
+        assert_eq!(content_type, "image/jpeg");
+        let decoded = image::load_from_memory(&thumbnail).unwrap();
+        assert_eq!(decoded.dimensions(), (80, 45));
+    }
+
+    #[test]
+    fn etags_vary_by_file_metadata_and_requested_thumbnail_edge() {
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let base = asset_etag(1024, Some(modified), Some(720));
+        let mut headers = HeaderMap::new();
+        assert!(!if_none_match(&headers, &base));
+        headers.insert(
+            header::IF_NONE_MATCH,
+            format!("\"other\", W/{base}").parse().unwrap(),
+        );
+        assert!(if_none_match(&headers, &base));
+        assert_ne!(base, asset_etag(2048, Some(modified), Some(720)));
+        assert_ne!(base, asset_etag(1024, Some(modified), Some(1600)));
+        assert_ne!(
+            base,
+            asset_etag(1024, Some(modified + Duration::from_nanos(1)), Some(720))
+        );
     }
 
     #[tokio::test]

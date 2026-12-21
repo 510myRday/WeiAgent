@@ -39,6 +39,7 @@ test('loads a local Windows image emitted in Markdown', async () => {
   expect(parsedUrl.searchParams.get('path')).toBe(
     'C:\\Users\\Administrator\\.WeiAgent\\skills\\dashi-ppt\\assets\\skill\\theme-style-grid.png',
   );
+  expect(parsedUrl.searchParams.get('max_edge')).toBe('1600');
   expect(parsedUrl.searchParams.get('token')).toBeNull();
   expect(requestInit).toMatchObject({
     credentials: 'same-origin',

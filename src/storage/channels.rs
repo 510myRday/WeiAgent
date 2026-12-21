@@ -211,14 +211,30 @@ impl Store {
         self.database.call(move |conn| {
             let tx=conn.transaction()?; let mut channel=read(&tx,id)?;
             if channel.token!=token || !channel.enabled {return Ok(())}
+            let was_stale = channel.status == "session_stale";
+            let mut refreshed_context = false;
             for input in inputs {
-                if !input.context_token.is_empty() {channel.context_token=input.context_token.clone();}
+                if !input.context_token.is_empty() {
+                    let context_changed = channel.context_token != input.context_token;
+                    channel.context_token=input.context_token.clone();
+                    refreshed_context = true;
+                    if was_stale && context_changed {
+                        tx.execute(
+                            "UPDATE channel_outbox SET context_token=?2
+                             WHERE channel_id=?1 AND status='pending'",
+                            params![id.to_string(), input.context_token],
+                        )?;
+                    }
+                }
                 tx.execute("INSERT OR IGNORE INTO channel_inbox(channel_id,message_key,payload) VALUES(?1,?2,?3)",params![id.to_string(),input.key,serde_json::to_string(&input)?])?;
                 remember_message(&tx, id, &input.key, &input.text, &input.attachments, "inbound")?;
                 channel.last_received_at=Some(Utc::now());
             }
             if !cursor.is_empty() {channel.sync_cursor=cursor;}
-            channel.status="connected".into(); channel.last_error=None;
+            if !was_stale || refreshed_context {
+                channel.status="connected".into();
+                channel.last_error=None;
+            }
             write(&tx,&channel)?;tx.commit()?;Ok(())
         }).await
     }

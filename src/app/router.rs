@@ -39,7 +39,9 @@ pub fn build_router_dev(state: AppState) -> Router {
 }
 
 fn no_store() -> SetResponseHeaderLayer<HeaderValue> {
-    SetResponseHeaderLayer::overriding(
+    // Keep APIs non-cacheable by default, but let explicitly cacheable media
+    // handlers opt in with their own Cache-Control / ETag headers.
+    SetResponseHeaderLayer::if_not_present(
         HeaderName::from_static("cache-control"),
         HeaderValue::from_static("no-store"),
     )

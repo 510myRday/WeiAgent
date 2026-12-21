@@ -105,6 +105,16 @@ async fn main() -> AppResult<()> {
     let coding_agent_runtime = Arc::new(
         tools::coding_agent_runtime::CodingAgentRuntimeManager::new(&config.data_dir)?,
     );
+    // T3 Code is a local companion service. Keep it available whenever its
+    // executable is installed, while leaving installation itself user-driven.
+    // The task is detached so a slow T3 startup never prevents WeiAgent from
+    // serving its own API.
+    let coding_agent_runtime_startup = coding_agent_runtime.clone();
+    tokio::spawn(async move {
+        if let Err(error) = coding_agent_runtime_startup.start().await {
+            tracing::warn!(error = %error, "failed to start T3 Code automatically");
+        }
+    });
     let terminal_manager = tools::terminal::TerminalManager::new(environment_runtime.clone());
     let terminal_cleanup = tokio::spawn(terminal_manager.clone().cleanup_loop());
     let tool_registry = Arc::new(tools::registry::ToolRegistry::with_builtin_tools());

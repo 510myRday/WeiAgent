@@ -286,6 +286,7 @@ async fn poll_loop(state: AppState, id: Uuid, client: reqwest::Client) {
             Err(error) => {
                 failures = failures.saturating_add(1);
                 let paused = matches!(&error, AppError::ChannelPaused(_));
+                let stale = weixin::is_session_stale_error(&error);
                 let message = match &error {
                     AppError::ChannelPaused(message) => message.clone(),
                     _ => error.to_string(),
@@ -297,7 +298,14 @@ async fn poll_loop(state: AppState, id: Uuid, client: reqwest::Client) {
                     .update_channel(id, move |c| {
                         if c.token == token && c.login.as_ref().map(|l| l.id) == login_id {
                             c.last_error = Some(message);
-                            c.status = if paused { "session_paused" } else { "error" }.into();
+                            c.status = if paused {
+                                "session_paused"
+                            } else if stale {
+                                "session_stale"
+                            } else {
+                                "error"
+                            }
+                            .into();
                             c.session_paused_until = paused.then(next_session_pause);
                         }
                         Ok(())
@@ -1238,6 +1246,7 @@ async fn outbox_loop(state: AppState, id: Uuid, client: reqwest::Client) {
             && !channel.token.is_empty()
             && channel.status != "expired"
             && channel.status != "session_paused"
+            && channel.status != "session_stale"
             && let Err(error) = deliver(&state, id, &client).await
         {
             tracing::warn!(channel_id=%id,%error,"channel delivery deferred");
@@ -1297,6 +1306,10 @@ async fn deliver(state: &AppState, id: Uuid, client: &reqwest::Client) -> AppRes
         }
         let result = weixin::send(client, &channel, &delivery).await;
         let paused = matches!(&result, Err(AppError::ChannelPaused(_)));
+        let stale = result
+            .as_ref()
+            .err()
+            .is_some_and(weixin::is_session_stale_error);
         if let Ok(sent) = &result
             && let Some(message_id) = sent.message_id.clone()
         {
@@ -1309,9 +1322,9 @@ async fn deliver(state: &AppState, id: Uuid, client: &reqwest::Client) -> AppRes
                 tracing::warn!(channel_id=%id,%error,"could not cache outbound WeChat message");
             }
         }
-        let failed = if paused {
-            // A temporary session pause is not a failed delivery attempt. Keep
-            // the row pending without consuming its normal retry budget.
+        let failed = if paused || stale {
+            // A temporary pause or stale session is not a failed delivery
+            // attempt. Keep the row pending without consuming its retry budget.
             state
                 .store
                 .defer_channel_delivery(id, delivery.id.clone())
@@ -1336,11 +1349,13 @@ async fn deliver(state: &AppState, id: Uuid, client: &reqwest::Client) -> AppRes
                     if paused {
                         c.status = "session_paused".into();
                         c.session_paused_until = Some(next_session_pause());
+                    } else if stale {
+                        c.status = "session_stale".into();
                     }
                     Ok(())
                 })
                 .await?;
-            if paused {
+            if paused || stale {
                 return Err(error);
             }
             if failed && let Some(media) = &delivery.media {

@@ -730,6 +730,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
         size="xl"
         className="image-preview-dialog"
         bodyClassName="image-preview-dialog__body"
+        backdrop="plain"
       >
         {previewAttachment ? (
           <AttachmentImage

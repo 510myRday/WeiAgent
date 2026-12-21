@@ -34,6 +34,15 @@ test('Dialog isolates the background and restores it after closing', async () =>
   expect(container).not.toHaveAttribute('inert');
 });
 
+test('plain dialog backdrops opt out of full-screen blur', () => {
+  render(
+    <Dialog open backdrop="plain" title="Preview" closeLabel="Close" onClose={() => undefined}>
+      <img alt="Preview" />
+    </Dialog>,
+  );
+  expect(document.querySelector('.dialog-backdrop')).toHaveClass('dialog-backdrop--plain');
+});
+
 test('closing an editor through a nested confirmation always releases the background', async () => {
   localStorage.setItem('weiagent-locale', 'en');
   function Editor() {

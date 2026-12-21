@@ -15,6 +15,7 @@ describe('markdown image sources', () => {
       'D:\\Code_Save\\rust\\WeiAgent\\data\\model_radar.png',
     );
     expect(url.searchParams.has('agent_id')).toBe(false);
+    expect(url.searchParams.get('max_edge')).toBe('1600');
   });
 
   test('collapses repeated Windows separators emitted by AI text', () => {

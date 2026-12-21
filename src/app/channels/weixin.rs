@@ -144,6 +144,15 @@ fn check_api_error(value: &Value) -> AppResult<()> {
                     "微信会话暂时暂停，服务端恢复后会自动继续".into(),
                 ));
             }
+            if code == -2
+                && value["errmsg"]
+                    .as_str()
+                    .is_some_and(|message| message.trim().eq_ignore_ascii_case("prepare failed"))
+            {
+                return Err(AppError::Process(
+                    "微信发送会话不可用，请在微信中向机器人发送一条消息后重试".into(),
+                ));
+            }
             return Err(AppError::Process(match value["errmsg"].as_str() {
                 Some(message) if !message.trim().is_empty() => {
                     format!("微信服务暂不可用（错误码 {code}：{}）", message.trim())
@@ -153,6 +162,14 @@ fn check_api_error(value: &Value) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn is_session_stale_error(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::Process(message)
+            if message == "微信发送会话不可用，请在微信中向机器人发送一条消息后重试"
+    )
 }
 
 fn request_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -916,6 +933,10 @@ mod tests {
         assert!(matches!(
             parse_response_body(StatusCode::OK, r#"{"ret":-14,"errmsg":"paused"}"#),
             Err(AppError::ChannelPaused(_))
+        ));
+        assert!(is_session_stale_error(
+            &parse_response_body(StatusCode::OK, r#"{"ret":-2,"errmsg":"prepare failed"}"#)
+                .unwrap_err()
         ));
         assert!(parse_response_body(StatusCode::OK, r#"{"ret":0}"#).is_ok());
     }

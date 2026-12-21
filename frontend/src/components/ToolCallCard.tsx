@@ -302,6 +302,7 @@ function TerminalOutputs({
                   className="tool-card__image-thumbnail"
                   attachment={attachment}
                   alt={attachment.name}
+                  loading="lazy"
                 />
               </button>
             ))}
@@ -320,6 +321,7 @@ function TerminalOutputs({
         size="xl"
         className="image-preview-dialog"
         bodyClassName="image-preview-dialog__body"
+        backdrop="plain"
       >
         {previewAttachment ? (
           <AttachmentImage

@@ -29,6 +29,7 @@ interface DialogProps {
   closeOnEscape?: boolean;
   className?: string;
   bodyClassName?: string;
+  backdrop?: 'blur' | 'plain';
   busy?: boolean;
 }
 
@@ -57,6 +58,7 @@ export function Dialog({
   closeOnEscape = true,
   className = '',
   bodyClassName = '',
+  backdrop = 'blur',
   busy = false,
 }: DialogProps) {
   const titleId = useId();
@@ -117,7 +119,7 @@ export function Dialog({
   return createPortal(
     <div
       ref={backdropRef}
-      className="dialog-backdrop"
+      className={['dialog-backdrop', backdrop === 'plain' ? 'dialog-backdrop--plain' : ''].filter(Boolean).join(' ')}
       role="presentation"
       onMouseDown={(event) => {
         if (!busy && event.target === event.currentTarget && closeOnBackdrop) onClose?.();

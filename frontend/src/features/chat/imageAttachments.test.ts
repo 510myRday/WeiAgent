@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ImageAttachment } from '../../types';
 import {
   attachmentByteLength,
+  attachmentImageUrl,
   attachmentTotalBytes,
   materializeImageAttachment,
   removeAttachment,
@@ -49,6 +50,18 @@ describe('image attachment helpers', () => {
     );
     expect(remaining).toHaveLength(1);
     expect(remaining[0].is_mask).toBe(false);
+  });
+
+  it('requests bounded local thumbnails while leaving downloads at full size', () => {
+    const local: ImageAttachment = {
+      id: 'generated',
+      name: 'generated.png',
+      media_type: 'image/png',
+      source_type: 'local',
+      path: 'C:\\data\\attachments\\generated.png',
+    };
+    expect(attachmentImageUrl(local, { max_edge: 720 })).toContain('&max_edge=720');
+    expect(attachmentImageUrl(local)).not.toContain('max_edge');
   });
 
   it('converts a local generated image into a Base64 reference', async () => {

@@ -4,6 +4,10 @@ import { apiAuthorizationHeaders } from '../../apiAuth';
 export const MAX_IMAGE_COUNT = 8;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGE_TOTAL_BYTES = 32 * 1024 * 1024;
+// One bounded representation is shared by list thumbnails and the preview
+// dialog so opening an image never triggers a second download/decode.
+export const ATTACHMENT_DISPLAY_EDGE = 1600;
+export type AttachmentImageVariant = 'display' | 'original';
 
 const IMAGE_TYPES = new Set<ImageAttachment['media_type']>([
   'image/png',
@@ -40,12 +44,17 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export function attachmentImageUrl(attachment: ImageAttachment): string {
+export function attachmentImageUrl(
+  attachment: ImageAttachment,
+  options?: { max_edge?: number },
+): string {
   if (attachment.source_type === 'base64') {
     return `data:${attachment.media_type};base64,${attachment.data}`;
   }
   if (attachment.source_type === 'local') {
-    return `/api/assets/image?path=${encodeURIComponent(attachment.path)}`;
+    const source = `/api/assets/image?path=${encodeURIComponent(attachment.path)}`;
+    const maxEdge = options?.max_edge;
+    return maxEdge ? `${source}&max_edge=${Math.max(1, Math.round(maxEdge))}` : source;
   }
   try {
     const parsed = new URL(attachment.url, window.location.origin);

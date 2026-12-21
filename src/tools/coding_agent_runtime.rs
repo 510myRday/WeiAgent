@@ -1335,31 +1335,47 @@ async fn probe_t3_http(base_url: &str) -> bool {
     else {
         return false;
     };
-    let Ok(response) = client.get(base_url).send().await else {
+    let root_response = client.get(base_url).send().await;
+    if let Ok(response) = root_response
+        && response.status().is_success()
+    {
+        use futures_util::StreamExt;
+        let mut chunks = response.bytes_stream();
+        let mut body = Vec::new();
+        while let Some(Ok(chunk)) = chunks.next().await {
+            let remaining = (64 * 1024usize).saturating_sub(body.len());
+            body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            let html = String::from_utf8_lossy(&body);
+            if let Some(title) = html
+                .split("<title>")
+                .nth(1)
+                .and_then(|tail| tail.split("</title>").next())
+            {
+                if title == "T3 Code" || title.starts_with("T3 Code (") {
+                    return true;
+                }
+                break;
+            }
+            if body.len() >= 64 * 1024 {
+                break;
+            }
+        }
+    }
+
+    // The web shell can be unavailable briefly while T3 is starting, while
+    // the MCP endpoint already provides a stable identity through its OAuth
+    // challenge. This also handles T3 releases that change the page title.
+    let mcp_url = format!("{}/mcp", base_url.trim_end_matches('/'));
+    let Ok(response) = client.get(mcp_url).send().await else {
         return false;
     };
-    if !response.status().is_success() {
-        return false;
-    }
-    use futures_util::StreamExt;
-    let mut chunks = response.bytes_stream();
-    let mut body = Vec::new();
-    while let Some(Ok(chunk)) = chunks.next().await {
-        let remaining = (64 * 1024usize).saturating_sub(body.len());
-        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-        let html = String::from_utf8_lossy(&body);
-        if let Some(title) = html
-            .split("<title>")
-            .nth(1)
-            .and_then(|tail| tail.split("</title>").next())
-        {
-            return title == "T3 Code" || title.starts_with("T3 Code (");
-        }
-        if body.len() >= 64 * 1024 {
-            break;
-        }
-    }
-    false
+    let challenge = response
+        .headers()
+        .get(reqwest::header::WWW_AUTHENTICATE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    challenge.contains("oauth-protected-resource")
+        && challenge.contains("/mcp")
 }
 
 fn managed_command_matches(command: &str, executable: &str) -> bool {

@@ -2072,11 +2072,10 @@
   border: 1px solid rgba(209, 220, 214, 0.55);
   border-right: 0;
   border-radius: 28px 0 0 28px;
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.76), rgba(255, 255, 255, 0.5));
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.84));
   box-shadow: -8px 12px 34px rgba(22, 34, 28, 0.08);
   opacity: 0.28;
   transform: translate(68px, -50%);
-  backdrop-filter: blur(18px) saturate(1.1);
   transition: opacity var(--duration-normal) var(--ease-standard), transform var(--duration-normal) var(--ease-standard), box-shadow var(--duration-normal) var(--ease-standard);
 }
 

@@ -4,6 +4,7 @@ import { defaultUrlTransform, type UrlTransform } from 'react-markdown';
 
 import { useI18n } from '../../i18n';
 import { useObjectUrl } from '../../hooks/useObjectUrl';
+import { ATTACHMENT_DISPLAY_EDGE } from './imageAttachments';
 
 type MarkdownImageProps = ImgHTMLAttributes<HTMLImageElement>;
 
@@ -74,6 +75,7 @@ export function resolveMarkdownImageSource(
   const path = localPathFromSource(source);
   if (!path) return null;
   const query = new URLSearchParams({ path });
+  query.set('max_edge', String(ATTACHMENT_DISPLAY_EDGE));
   return { url: `/api/assets/local?${query.toString()}`, isLocal: true };
 }
 

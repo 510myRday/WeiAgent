@@ -1068,6 +1068,7 @@ function MessageContent({
         size="xl"
         className="image-preview-dialog"
         bodyClassName="image-preview-dialog__body"
+        backdrop="plain"
       >
         {previewAttachment ? (
           <AttachmentImage
