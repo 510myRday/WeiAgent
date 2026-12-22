@@ -1,3 +1,4 @@
+import { isRecord } from '../utils/isRecord';
 import type { Conversation } from '../types';
 
 export const TOOL_START_STORAGE_PREFIX = 'weiagent:tool-start:';
@@ -14,7 +15,8 @@ export type ConversationRunSnapshotMap = Record<string, string>;
 export function readJsonStorage<T>(key: string, fallback: T): T {
   try {
     const raw = window.localStorage.getItem(key);
-    return raw ? JSON.parse(raw) as T : fallback;
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    return isRecord(parsed) ? parsed as T : fallback;
   } catch {
     return fallback;
   }
@@ -31,20 +33,21 @@ export function writeJsonStorage<T>(key: string, value: T): void {
 
 export function normalizeUnreadConversationMap(value: UnreadConversationMap): UnreadConversationMap {
   return Object.fromEntries(Object.entries(value).flatMap(([agentId, ids]) => {
-    const normalized = Array.isArray(ids) ? [...new Set(ids)].filter(Boolean) : [];
+    const normalized = Array.isArray(ids) ? [...new Set(ids)].filter((id) => typeof id === 'string' && id) : [];
     return normalized.length > 0 ? [[agentId, normalized]] : [];
   }));
 }
 
-export function unreadMapsEqual(left: UnreadConversationMap, right: UnreadConversationMap): boolean {
-  const leftKeys = Object.keys(left);
-  const rightKeys = Object.keys(right);
-  if (leftKeys.length !== rightKeys.length) return false;
-  return leftKeys.every((agentId) => {
-    const leftIds = left[agentId] ?? [];
-    const rightIds = right[agentId] ?? [];
-    return leftIds.length === rightIds.length && leftIds.every((id, index) => id === rightIds[index]);
-  });
+export function readUnreadConversations() {
+  return normalizeUnreadConversationMap(readJsonStorage(UNREAD_CONVERSATIONS_STORAGE_KEY, {}));
+}
+
+export function countUnreadConversations(unread: UnreadConversationMap) {
+  const counts = { chat: 0, groups: 0 };
+  for (const [id, conversations] of Object.entries(unread)) {
+    counts[id.startsWith('group:') ? 'groups' : 'chat'] += conversations.length;
+  }
+  return counts;
 }
 
 function toolStartStorageKey(callId: string): string {

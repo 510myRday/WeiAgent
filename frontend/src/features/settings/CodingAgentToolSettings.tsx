@@ -1,20 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  AlertCircle, ArrowLeft, Bot, Check, CircleCheck, CircleOff, Copy, Cpu, Download,
-  ExternalLink, FolderOpen, FolderPlus, KeyRound, Link2, ListChecks, LogOut, Package,
-  Play, RefreshCw, ShieldCheck, Square, Terminal, Unplug,
-} from 'lucide-react';
-
+import { AlertCircle, ArrowLeft, Bot, CircleCheck, CircleOff, ExternalLink, FolderOpen, FolderPlus, Link2, RefreshCw, ShieldCheck, Square, Unplug } from 'lucide-react';
 import type {
   AgentToolsConfig,
   AgentToolsOverrides,
   AgentToolsSettings,
   CodingAgentCapabilities,
-  CodingAgentLogTail,
-  CodingAgentRuntimeStatus,
   CodingAgentThread,
   CodingAgentToolOverrides,
-  CodingAgentVendorStatus,
   McpAuthState,
   McpServer,
 } from '../../toolTypes';
@@ -22,32 +14,23 @@ import {
   connectCodingAgent,
   createCodingAgentProject,
   getMcpAuthState,
-  installCodingAgentProvider,
-  installCodingAgentRuntime,
   interruptCodingAgentThread,
   listCodingAgentThreads,
-  loginCodingAgentProvider,
-  logoutCodingAgentProvider,
   pickDirectory,
   readAgentToolsConfig,
   readCodingAgentCapabilities,
   readCodingAgentConnection,
-  readCodingAgentLogs,
-  readCodingAgentRuntime,
   readToolDefaults,
   reauthorizeMcpServer,
-  refreshCodingAgentRuntime,
   refreshMcpServer,
-  startCodingAgentRuntime,
-  stopCodingAgentRuntime,
   updateAgentToolsConfig,
-  updateCodingAgentRuntime,
   updateMcpServerEnabled,
   updateToolDefaults,
 } from '../../api';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/format';
-import { useClipboard } from '../../hooks/useClipboard';
+import { CodingAgentRuntime, openT3 } from './CodingAgentRuntime';
+import { usePageVisibility } from '../../hooks/usePageVisibility';
 import { AutoSaveIndicator, Button, IconButton, InheritToggle } from '../../components/ui';
 import { mergeToolsConfig } from './web-search/utils';
 
@@ -79,8 +62,6 @@ export function CodingAgentToolSettings({
   onBack,
 }: CodingAgentToolSettingsProps) {
   const { t, locale } = useI18n();
-  const pairingTokenClipboard = useClipboard();
-  const pairingUrlClipboard = useClipboard();
   const [config, setConfig] = useState<AgentToolsConfig | null>(null);
   const [settings, setSettings] = useState<AgentToolsSettings | null>(null);
   const [servers, setServers] = useState<McpServer[]>([]);
@@ -98,15 +79,8 @@ export function CodingAgentToolSettings({
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [capabilitiesAttempt, setCapabilitiesAttempt] = useState(0);
   const [timeoutInput, setTimeoutInput] = useState('900');
-  const [runtime, setRuntime] = useState<CodingAgentRuntimeStatus | null>(null);
-  const [runtimeLoading, setRuntimeLoading] = useState(true);
-  const [runtimeAction, setRuntimeAction] = useState('');
-  const [runtimeError, setRuntimeError] = useState('');
-  const [runtimeLogs, setRuntimeLogs] = useState<CodingAgentLogTail | null>(null);
-  const [logsVisible, setLogsVisible] = useState(false);
-  const [providerAction, setProviderAction] = useState('');
-  const [showAllProviders, setShowAllProviders] = useState(false);
   const [connectionAction, setConnectionAction] = useState('');
+  const pageVisible = usePageVisibility();
   const [threads, setThreads] = useState<CodingAgentThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [threadsError, setThreadsError] = useState('');
@@ -146,10 +120,6 @@ export function CodingAgentToolSettings({
     (provider) => provider.provider_instance_id === (effective?.provider_instance_id ?? capabilities?.inherited_provider_instance_id),
   );
   const availableModels = selectedProvider?.models ?? [];
-  const visibleProviders = runtime?.providers.filter((provider) => (
-    showAllProviders || provider.installed || provider.login_state === 'signed_in'
-  )) ?? [];
-  const hiddenProviderCount = (runtime?.providers.length ?? 0) - visibleProviders.length;
   const timeoutValid = Number.isInteger(Number(timeoutInput))
     && Number(timeoutInput) >= MIN_TIMEOUT_SECONDS
     && Number(timeoutInput) <= MAX_TIMEOUT_SECONDS;
@@ -237,62 +207,6 @@ export function CodingAgentToolSettings({
   }, [effective?.timeout_seconds]);
 
   useEffect(() => {
-    let cancelled = false;
-    setRuntimeLoading(true);
-    readCodingAgentRuntime()
-      .then((value) => {
-        if (!cancelled) {
-          setRuntime(value);
-          setRuntimeError('');
-        }
-      })
-      .catch((requestError: unknown) => {
-        if (!cancelled) {
-          setRuntimeError(requestError instanceof Error
-            ? requestError.message
-            : t('tools.codingAgent.runtimeLoadFailed'));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setRuntimeLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [loadAttempt, t]);
-
-  const runtimeBusy = runtimeAction !== '' || runtime?.operation?.in_progress === true;
-  useEffect(() => {
-    if (!runtimeBusy) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      readCodingAgentRuntime()
-        .then((value) => {
-          if (!cancelled) setRuntime(value);
-        })
-        .catch(() => { /* keep the last known status while the operation runs */ });
-    }, 2500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [runtimeBusy]);
-
-  useEffect(() => {
-    if (runtimeBusy) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      readCodingAgentRuntime()
-        .then((value) => {
-          if (!cancelled) setRuntime(value);
-        })
-        .catch(() => { /* keep the last known status while T3 starts */ });
-    }, 5000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [runtimeBusy]);
-
-  useEffect(() => {
     if (scope !== 'defaults' || !serverId || activeServer?.status !== 'ready') {
       setThreads([]);
       setThreadsError('');
@@ -321,35 +235,10 @@ export function CodingAgentToolSettings({
   }, [activeServer?.status, effective?.project_id, scope, serverId, t, threadsAttempt]);
 
   useEffect(() => {
-    if (scope !== 'defaults' || threadsLoading || !threads.some((thread) => ACTIVE_THREAD_STATUSES.has(thread.status))) return;
+    if (!pageVisible || scope !== 'defaults' || threadsLoading || !threads.some((thread) => ACTIVE_THREAD_STATUSES.has(thread.status))) return;
     const timer = window.setTimeout(() => setThreadsAttempt((value) => value + 1), 5000);
     return () => window.clearTimeout(timer);
-  }, [scope, threads, threadsLoading]);
-
-  useEffect(() => {
-    if (!logsVisible) return;
-    let cancelled = false;
-    const load = () => {
-      readCodingAgentLogs(200)
-        .then((value) => {
-          if (!cancelled) setRuntimeLogs(value);
-        })
-        .catch((requestError: unknown) => {
-          if (!cancelled) {
-            setRuntimeLogs({
-              path: runtime?.t3_code.log_path ?? '',
-              lines: [requestError instanceof Error ? requestError.message : t('tools.codingAgent.runtimeActionFailed')],
-            });
-          }
-        });
-    };
-    load();
-    const timer = window.setInterval(load, runtime?.operation?.in_progress ? 2500 : 10000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [logsVisible, runtime?.operation?.in_progress, runtime?.t3_code.log_path, t]);
+  }, [pageVisible, scope, threads, threadsLoading]);
 
   async function persist(nextConfig: AgentToolsConfig | null, nextSettings: AgentToolsSettings | null) {
     if (savingRef.current || activeIdentity.current !== identity) return;
@@ -404,64 +293,17 @@ export function CodingAgentToolSettings({
     void persist(null, nextSettings);
   }
 
-  function setFieldInherited(field: CodingAgentOverrideField, inherited: boolean) {
+  function setInherited(fields: CodingAgentOverrideField[], inherited: boolean) {
     if (!settings || !effective || scope !== 'agent' || savingRef.current) return;
-    const nextCoding = { ...settings.overrides.coding_agent };
-    if (inherited) {
-      delete nextCoding[field];
-    } else {
-      nextCoding[field] = effective[field] as never;
+    const coding = { ...settings.overrides.coding_agent };
+    for (const field of fields) {
+      if (inherited) delete coding[field];
+      else Object.assign(coding, { [field]: effective[field] });
     }
-    const nextOverrides = { ...settings.overrides, coding_agent: nextCoding };
-    const nextSettings = {
-      ...settings,
-      overrides: nextOverrides,
-      effective: mergeToolsConfig(settings.defaults, nextOverrides),
-    };
-    setSettings(nextSettings);
-    void persist(null, nextSettings);
-  }
-
-  function setSelectionInherited(inherited: boolean) {
-    if (!settings || !effective || scope !== 'agent' || savingRef.current) return;
-    const nextCoding = { ...settings.overrides.coding_agent };
-    if (inherited) {
-      delete nextCoding.project_id;
-      delete nextCoding.provider_instance_id;
-      delete nextCoding.model;
-    } else {
-      nextCoding.project_id = effective.project_id;
-      nextCoding.provider_instance_id = effective.provider_instance_id;
-      nextCoding.model = effective.model;
-    }
-    const nextOverrides = { ...settings.overrides, coding_agent: nextCoding };
-    const nextSettings = {
-      ...settings,
-      overrides: nextOverrides,
-      effective: mergeToolsConfig(settings.defaults, nextOverrides),
-    };
-    setSettings(nextSettings);
-    void persist(null, nextSettings);
-  }
-
-  function setRuntimeInherited(inherited: boolean) {
-    if (!settings || !effective || scope !== 'agent' || savingRef.current) return;
-    const nextCoding = { ...settings.overrides.coding_agent };
-    if (inherited) {
-      delete nextCoding.runtime_mode;
-      delete nextCoding.allow_full_access;
-    } else {
-      nextCoding.runtime_mode = effective.runtime_mode;
-      nextCoding.allow_full_access = effective.allow_full_access;
-    }
-    const nextOverrides = { ...settings.overrides, coding_agent: nextCoding };
-    const nextSettings = {
-      ...settings,
-      overrides: nextOverrides,
-      effective: mergeToolsConfig(settings.defaults, nextOverrides),
-    };
-    setSettings(nextSettings);
-    void persist(null, nextSettings);
+    const overrides = { ...settings.overrides, coding_agent: coding };
+    const next = { ...settings, overrides, effective: mergeToolsConfig(settings.defaults, overrides) };
+    setSettings(next);
+    void persist(null, next);
   }
 
   async function handleConnect() {
@@ -551,98 +393,6 @@ export function CodingAgentToolSettings({
     }
   }
 
-  async function handleProviderLogin(provider: CodingAgentVendorStatus) {
-    if (providerAction) return;
-    if (!provider.installed) return;
-    if (!provider.login_supported) {
-      openT3(t3?.providers_url ?? '');
-      return;
-    }
-    if (!window.confirm(t('tools.codingAgent.providerLoginConfirm', { name: provider.display_name }))) {
-      return;
-    }
-    setProviderAction(`login:${provider.driver_kind}`);
-    setRuntimeError('');
-    try {
-      setRuntime(await loginCodingAgentProvider(provider.driver_kind));
-    } catch (actionError) {
-      setRuntimeError(actionError instanceof Error
-        ? actionError.message
-        : t('tools.codingAgent.runtimeActionFailed'));
-    } finally {
-      setProviderAction('');
-    }
-  }
-
-  async function handleProviderLogout(provider: CodingAgentVendorStatus) {
-    if (providerAction) return;
-    if (!window.confirm(t('tools.codingAgent.providerLogoutConfirm', { name: provider.display_name }))) {
-      return;
-    }
-    setProviderAction(`logout:${provider.driver_kind}`);
-    setRuntimeError('');
-    try {
-      setRuntime(await logoutCodingAgentProvider(provider.driver_kind));
-    } catch (actionError) {
-      setRuntimeError(actionError instanceof Error
-        ? actionError.message
-        : t('tools.codingAgent.runtimeActionFailed'));
-    } finally {
-      setProviderAction('');
-    }
-  }
-
-  async function handleRuntimeAction(action: 'refresh' | 'install' | 'update' | 'start' | 'stop') {
-    if (runtimeAction) return;
-    if (action === 'install' && !window.confirm(t('tools.codingAgent.runtimeInstallConfirm'))) return;
-    if (action === 'update' && !window.confirm(t('tools.codingAgent.runtimeUpdateConfirm'))) return;
-    if (action === 'stop' && !window.confirm(t('tools.codingAgent.runtimeStopConfirm'))) return;
-    setRuntimeAction(action);
-    setRuntimeError('');
-    try {
-      const next = action === 'install'
-        ? await installCodingAgentRuntime()
-        : action === 'update'
-          ? await updateCodingAgentRuntime()
-          : action === 'start'
-            ? await startCodingAgentRuntime()
-            : action === 'stop'
-              ? await stopCodingAgentRuntime()
-              : await refreshCodingAgentRuntime();
-      setRuntime(next);
-    } catch (actionError) {
-      setRuntimeError(actionError instanceof Error
-        ? actionError.message
-        : t('tools.codingAgent.runtimeActionFailed'));
-    } finally {
-      setRuntimeAction('');
-      setLoadAttempt((value) => value + 1);
-    }
-  }
-
-  async function handleProviderInstall(provider: CodingAgentVendorStatus) {
-    if (providerAction) return;
-    if (!window.confirm(t('tools.codingAgent.runtimeProviderInstallConfirm', { name: provider.display_name }))) {
-      return;
-    }
-    setProviderAction(`install:${provider.driver_kind}`);
-    setRuntimeError('');
-    try {
-      setRuntime(await installCodingAgentProvider(provider.driver_kind));
-    } catch (actionError) {
-      setRuntimeError(actionError instanceof Error
-        ? actionError.message
-        : t('tools.codingAgent.runtimeActionFailed'));
-    } finally {
-      setProviderAction('');
-    }
-  }
-
-  function openT3(url: string) {
-    if (!url) return;
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
-
   async function handleBrowseWorkspace() {
     try {
       const selection = await pickDirectory(projectWorkspace.trim() || undefined);
@@ -699,22 +449,6 @@ export function CodingAgentToolSettings({
     }
   }
 
-  async function toggleRuntimeLogs() {
-    if (logsVisible) {
-      setLogsVisible(false);
-      return;
-    }
-    setLogsVisible(true);
-    try {
-      setRuntimeLogs(await readCodingAgentLogs(200));
-    } catch (logError) {
-      setRuntimeLogs({
-        path: runtime?.t3_code.log_path ?? '',
-        lines: [logError instanceof Error ? logError.message : t('tools.codingAgent.runtimeActionFailed')],
-      });
-    }
-  }
-
   if (loading || !effective) {
     return (
       <div className="terminal-loading-state">
@@ -733,75 +467,13 @@ export function CodingAgentToolSettings({
     'auth_timeout',
     'auth_failed',
   ].includes(authState?.status ?? '');
-  const t3 = runtime?.t3_code;
-  const operation = runtime?.operation ?? null;
-  const operationBusy = runtimeAction !== '' || operation?.in_progress === true;
-  const t3UpdateAvailable = t3
-    ? t3.update_available === true || !t3.latest_version
-    : false;
-  const operationProvider = operation?.provider
-    ? runtime?.providers.find((provider) => provider.driver_kind === operation.provider || provider.display_name === operation.provider)
-    : undefined;
-  const operationText = runtimeAction === 'install'
-    ? t('tools.codingAgent.runtimeInstalling')
-    : runtimeAction === 'update'
-      ? t('tools.codingAgent.runtimeUpdating')
-      : runtimeAction === 'start'
-        ? t('tools.codingAgent.runtimeStarting')
-        : runtimeAction === 'stop'
-          ? t('tools.codingAgent.runtimeStopping')
-          : runtimeAction === 'refresh'
-            ? t('tools.codingAgent.runtimeRefreshing')
-            : operation && (operation.in_progress || operation.error)
-              ? operation.kind === 'install_provider'
-                ? t('tools.codingAgent.runtimeProviderInstalling', {
-                  name: operationProvider?.display_name ?? operation.provider ?? '',
-                })
-                : operation.kind === 'login_provider'
-                  ? t('tools.codingAgent.runtimeProviderSigningIn', {
-                    name: operationProvider?.display_name ?? operation.provider ?? '',
-                  })
-                  : operation.kind === 'logout_provider'
-                    ? t('tools.codingAgent.runtimeProviderSigningOut', {
-                      name: operationProvider?.display_name ?? operation.provider ?? '',
-                    })
-                    : operation.kind === 'update_t3'
-                      ? t('tools.codingAgent.runtimeUpdating')
-                      : t('tools.codingAgent.runtimeInstalling')
-              : '';
-  const runtimeState = runtimeLoading && !runtime
-    ? t('tools.codingAgent.runtimeRefreshing')
-    : !t3?.installed
-      ? t('tools.codingAgent.runtimeNotInstalled')
-      : t3.running
-        ? t('tools.codingAgent.runtimeRunning')
-        : t('tools.codingAgent.runtimeStopped');
-  const onboardingSteps = [
-    { label: t('tools.codingAgent.runtimeStepInstalled'), done: t3?.installed === true },
-    { label: t('tools.codingAgent.runtimeStepRunning'), done: t3?.running === true },
-    { label: t('tools.codingAgent.runtimeStepConnected'), done: activeServer?.status === 'ready' },
-    {
-      label: t('tools.codingAgent.runtimeStepAuthorized'),
-      done: authState?.status === 'connected'
-        || (activeServer?.status === 'ready' && ['idle', 'unsupported'].includes(authState?.status ?? '')),
-    },
-    {
-      label: t('tools.codingAgent.runtimeStepProvider'),
-      done: (capabilities?.providers.length ?? 0) > 0
-        || (runtime?.providers ?? []).some((provider) => provider.login_state === 'signed_in'),
-    },
-    { label: t('tools.codingAgent.runtimeStepProject'), done: (capabilities?.projects.length ?? 0) > 0 },
-    { label: t('tools.codingAgent.runtimeStepEnabled'), done: effective.enabled },
-  ];
-  const completedStepCount = onboardingSteps.filter((step) => step.done).length;
-
   return (
     <div className={`terminal-tool-settings-v2 ${scope === 'agent' ? 'is-agent-scope' : 'is-default-scope'}`}>
       {scope === 'agent' ? (
         <div className="tool-config-heading">
           <div className="tool-config-heading__main">
             {onBack ? (
-              <IconButton type="button" variant="ghost" className="tool-config-back" onClick={onBack} label={t('tools.backToList')}>
+              <IconButton type="button" variant="ghost" className="tool-config-back" disabled={saving} onClick={onBack} label={t('tools.backToList')}>
                 <ArrowLeft size={18} />
               </IconButton>
             ) : null}
@@ -817,423 +489,12 @@ export function CodingAgentToolSettings({
       <div className="tool-settings-form terminal-settings-form coding-agent-settings-form">
         {scope === 'defaults' ? (
           <>
-            <section className="settings-card basic-settings-card coding-agent-runtime-card">
-              <div className="card-header">
-                <div className="settings-section-title">
-                  <h3><span className="mcp-auth-heading"><Cpu size={17} />{t('tools.codingAgent.runtimeTitle')}</span></h3>
-                  <p>{t('tools.codingAgent.runtimeDesc')}</p>
-                </div>
-                <strong className={`mcp-status mcp-status-${t3?.running ? 'ready' : t3?.installed ? 'offline' : 'unknown'}`}>
-                  {t3?.running ? <CircleCheck size={15} /> : <CircleOff size={15} />}
-                  {runtimeState}
-                </strong>
-              </div>
-              <div className="card-body">
-                {runtimeLoading && !runtime ? (
-                  <p className="muted"><RefreshCw size={14} className="is-spinning" /> {t('tools.codingAgent.runtimeRefreshing')}</p>
-                ) : null}
-                {runtime && !runtime.supported ? <p className="mcp-error-line"><AlertCircle size={15} />{t('tools.codingAgent.runtimeUnsupported')}</p> : null}
-                {t3 ? (
-                  <>
-                  <div className="mcp-summary-grid coding-agent-runtime-summary">
-                    <div className="mcp-summary-item">
-                      <span>{t('tools.codingAgent.runtimeStatus')}</span>
-                      <strong>
-                        {runtimeState}
-                        {t3.running ? ` · ${t3.managed ? t('tools.codingAgent.runtimeManaged') : t('tools.codingAgent.runtimeExternal')}` : ''}
-                      </strong>
-                    </div>
-                    <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimeVersion')}</span><strong>{t3.version || '—'}</strong></div>
-                    <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimeAvailableVersion')}</span><strong>{t3.latest_version || '—'}</strong></div>
-                  </div>
-                  <details className="coding-agent-technical-details">
-                    <summary>{t('tools.codingAgent.runtimeTechnicalDetails')}</summary>
-                    <div className="coding-agent-technical-grid">
-                      <div className="mcp-summary-item coding-agent-runtime-summary__path">
-                        <span>{t('tools.codingAgent.runtimePath')}</span>
-                        <strong className="coding-agent-path" title={t3.executable || undefined}>{t3.executable || '—'}</strong>
-                      </div>
-                      <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimePid')}</span><strong>{t3.pid ?? '—'}</strong></div>
-                      <div className="mcp-summary-item"><span>{t('tools.codingAgent.mcpUrl')}</span><strong className="coding-agent-path">{t3.mcp_url}</strong></div>
-                    </div>
-                  </details>
-                  </>
-                ) : null}
-                {t3?.pairing_token || t3?.pairing_url ? (
-                  <details className="coding-agent-pairing" open>
-                    <summary className="coding-agent-pairing__summary">
-                      <KeyRound size={15} />
-                      <strong>{t('tools.codingAgent.pairingTitle')}</strong>
-                      <span>{t('tools.codingAgent.pairingDesc')}</span>
-                    </summary>
-                    <div className="coding-agent-pairing__body">
-                      <code className="coding-agent-pairing__token" title={t3.pairing_token ?? undefined}>
-                        {t3.pairing_token || '—'}
-                      </code>
-                      <div className="coding-agent-pairing__actions">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          disabled={!t3.pairing_token}
-                          onClick={() => void pairingTokenClipboard.copy(t3.pairing_token ?? '')}
-                          icon={pairingTokenClipboard.copied ? <Check size={14} /> : <Copy size={14} />}
-                        >
-                          {pairingTokenClipboard.copied
-                            ? t('tools.codingAgent.pairingCopied')
-                            : t('tools.codingAgent.pairingCopyToken')}
-                        </Button>
-                        {t3.pairing_url ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => openT3(t3.pairing_url ?? '')}
-                            icon={<ExternalLink size={14} />}
-                          >
-                            {t('tools.codingAgent.pairingOpen')}
-                          </Button>
-                        ) : null}
-                        {t3.pairing_url ? (
-                          <IconButton
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void pairingUrlClipboard.copy(t3.pairing_url ?? '')}
-                            label={pairingUrlClipboard.copied
-                              ? t('tools.codingAgent.pairingCopied')
-                              : t('tools.codingAgent.pairingCopyUrl')}
-                          >
-                            {pairingUrlClipboard.copied ? <Check size={15} /> : <Copy size={15} />}
-                          </IconButton>
-                        ) : null}
-                      </div>
-                    </div>
-                    <p className="coding-agent-pairing__note">{t('tools.codingAgent.pairingNote')}</p>
-                  </details>
-                ) : null}
-                <div className="coding-agent-action-row coding-agent-runtime-actions">
-                  <div className="coding-agent-action-group">
-                    {!t3?.installed ? (
-                      <>
-                        <Button
-                          type="button"
-                          onClick={() => void handleRuntimeAction('install')}
-                          disabled={operationBusy || !runtime?.supported || runtime?.t3_code.install_supported === false}
-                          icon={operationBusy ? <RefreshCw size={15} className="is-spinning" /> : <Download size={15} />}
-                        >
-                          {runtimeAction === 'install' ? t('tools.codingAgent.runtimeInstalling') : t('tools.codingAgent.runtimeInstall')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={() => openT3('https://t3.codes/download')}
-                          icon={<ExternalLink size={15} />}
-                        >
-                          {t('tools.codingAgent.runtimeDownloadApp')}
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        {t3.running && t3.managed ? (
-                          <Button
-                            type="button"
-                            variant="danger"
-                            onClick={() => void handleRuntimeAction('stop')}
-                            disabled={operationBusy || !t3.managed}
-                            title={!t3.managed ? t('tools.codingAgent.runtimeExternal') : undefined}
-                            icon={runtimeAction === 'stop' ? <RefreshCw size={15} className="is-spinning" /> : <Square size={14} />}
-                          >
-                            {runtimeAction === 'stop' ? t('tools.codingAgent.runtimeStopping') : t('tools.codingAgent.runtimeStop')}
-                          </Button>
-                        ) : !t3.running ? (
-                          <Button
-                            type="button"
-                            onClick={() => void handleRuntimeAction('start')}
-                            disabled={operationBusy}
-                            icon={runtimeAction === 'start' ? <RefreshCw size={15} className="is-spinning" /> : <Play size={15} />}
-                          >
-                            {runtimeAction === 'start' ? t('tools.codingAgent.runtimeStarting') : t('tools.codingAgent.runtimeStart')}
-                          </Button>
-                        ) : null}
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={() => void handleRuntimeAction('update')}
-                          disabled={operationBusy || !t3UpdateAvailable}
-                          title={!t3UpdateAvailable && t3.latest_version
-                            ? t('tools.codingAgent.runtimeLatestVersion', { version: t3.latest_version })
-                            : undefined}
-                          icon={runtimeAction === 'update'
-                            ? <RefreshCw size={15} className="is-spinning" />
-                            : t3UpdateAvailable
-                              ? <Download size={15} />
-                              : <CircleCheck size={15} />}
-                        >
-                          {runtimeAction === 'update'
-                            ? t('tools.codingAgent.runtimeUpdating')
-                            : t3UpdateAvailable
-                              ? t('tools.codingAgent.runtimeUpdate')
-                              : t('tools.codingAgent.runtimeUpToDate')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={t3.running ? 'primary' : 'secondary'}
-                          onClick={() => openT3(t3.web_url)}
-                          disabled={!t3.running}
-                          title={t('tools.codingAgent.runtimeOpenHint')}
-                          icon={<ExternalLink size={15} />}
-                        >
-                          {t('tools.codingAgent.runtimeOpen')}
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <details className="coding-agent-runtime-secondary">
-                  <summary>{t('tools.codingAgent.runtimeMoreActions')}</summary>
-                  <div className="coding-agent-action-group">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => void handleRuntimeAction('refresh')}
-                      disabled={operationBusy}
-                      icon={<RefreshCw size={15} className={runtimeAction === 'refresh' ? 'is-spinning' : undefined} />}
-                    >
-                      {t('tools.codingAgent.runtimeRefresh')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => openT3(t3?.access_url ?? '')}
-                      disabled={!t3?.running}
-                      title={t('tools.codingAgent.runtimeAccessHint')}
-                      icon={<ShieldCheck size={15} />}
-                    >
-                      {t('tools.codingAgent.runtimeAccess')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => void toggleRuntimeLogs()}
-                      icon={<Terminal size={15} />}
-                    >
-                      {logsVisible ? t('tools.codingAgent.runtimeHideLogs') : t('tools.codingAgent.runtimeShowLogs')}
-                    </Button>
-                  </div>
-                </details>
-                {!t3?.installed ? (
-                  <p className="coding-agent-install-hint">
-                    {t('tools.codingAgent.runtimeInstallHint', { command: runtime?.t3_code.install_hint || 'curl -fsSL https://t3.codes/install.sh | sh' })}
-                  </p>
-                ) : null}
-                {operationText ? (
-                  <p className={`coding-agent-operation${operation?.error ? ' is-error' : ''}`} role="status">
-                    {operation?.error
-                      ? t('tools.codingAgent.runtimeOperationFailed', { error: operation.error })
-                      : <><RefreshCw size={14} className="is-spinning" /> {operationText}</>}
-                  </p>
-                ) : null}
-                {runtimeError ? <p className="mcp-error-line" role="alert"><AlertCircle size={15} />{runtimeError}</p> : null}
-                {t3?.last_error && !runtimeError ? <p className="mcp-error-line"><AlertCircle size={15} />{t3.last_error}</p> : null}
-                {logsVisible ? (
-                  <div className="coding-agent-log-panel">
-                    <div className="coding-agent-log-header">
-                      <span>{t('tools.codingAgent.runtimeLogs')}</span>
-                      <code>{runtimeLogs?.path || t3?.log_path || ''}</code>
-                      <Button type="button" variant="ghost" size="sm" onClick={() => setLogsVisible(false)}>{t('tools.codingAgent.runtimeHideLogs')}</Button>
-                    </div>
-                    <pre>{runtimeLogs?.lines.length ? runtimeLogs.lines.join('\n') : t('tools.codingAgent.runtimeNoLogs')}</pre>
-                  </div>
-                ) : null}
-                <details className="coding-agent-checklist">
-                  <summary className="coding-agent-checklist-title">
-                    <ListChecks size={15} />
-                    <span>{t('tools.codingAgent.runtimeFirstRun')}</span>
-                    <span className="coding-agent-checklist-progress">{completedStepCount}/{onboardingSteps.length}</span>
-                  </summary>
-                  <div className="coding-agent-checklist-grid">
-                    {onboardingSteps.map((step) => (
-                      <div key={step.label} className={`coding-agent-checklist-item${step.done ? ' is-done' : ''}`}>
-                        {step.done ? <CircleCheck size={15} /> : <CircleOff size={15} />}
-                        <span>{step.label}</span>
-                        <small>{step.done ? t('tools.codingAgent.runtimeStepDone') : t('tools.codingAgent.runtimeStepTodo')}</small>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              </div>
-            </section>
-
-            <section className="settings-card basic-settings-card coding-agent-providers-card">
-              <div className="card-header">
-                <div className="settings-section-title">
-                  <h3><span className="mcp-auth-heading"><Package size={17} />{t('tools.codingAgent.providersTitle')}</span></h3>
-                  <p>{t('tools.codingAgent.providersDesc')}</p>
-                </div>
-              </div>
-              <div className="card-body">
-                {runtimeLoading && !runtime ? (
-                  <p className="muted"><RefreshCw size={14} className="is-spinning" /> {t('tools.codingAgent.runtimeRefreshing')}</p>
-                ) : null}
-                {runtime?.providers.length ? visibleProviders.map((provider) => {
-                  const installingProvider = providerAction === `install:${provider.driver_kind}`
-                    || (operation?.in_progress === true
-                      && operation.kind === 'install_provider'
-                      && operation.provider === provider.driver_kind);
-                  const signingInProvider = providerAction === `login:${provider.driver_kind}`
-                    || (operation?.in_progress === true
-                      && operation.kind === 'login_provider'
-                      && operation.provider === provider.driver_kind);
-                  const signingOutProvider = providerAction === `logout:${provider.driver_kind}`
-                    || (operation?.in_progress === true
-                      && operation.kind === 'logout_provider'
-                      && operation.provider === provider.driver_kind);
-                  const providerBusy = installingProvider || signingInProvider || signingOutProvider;
-                  const loginLabel = provider.login_state === 'signed_in'
-                    ? t('tools.codingAgent.providerSignedIn')
-                    : provider.login_state === 'signed_out'
-                      ? t('tools.codingAgent.providerSignedOut')
-                      : provider.login_state === 'not_installed'
-                        ? t('tools.codingAgent.providerNotInstalled')
-                        : t('tools.codingAgent.providerLoginUnknown');
-                  const sourceLabel = provider.source === 't3_managed'
-                    ? t('tools.codingAgent.providerSourceT3')
-                    : provider.source === 'vscode'
-                      ? t('tools.codingAgent.providerSourceVscode')
-                      : t('tools.codingAgent.providerSourcePath');
-                  return (
-                    <div className="coding-agent-provider-row" key={provider.driver_kind}>
-                      <div className="coding-agent-provider-main">
-                        <div className="coding-agent-provider-title">
-                          <strong>{provider.display_name}</strong>
-                          <span className={`coding-agent-chip${provider.installed ? ' is-ok' : ' is-muted'}`}>
-                            {provider.installed ? t('tools.codingAgent.providerInstalled') : t('tools.codingAgent.providerNotInstalled')}
-                          </span>
-                          <span className={`coding-agent-chip${provider.login_state === 'signed_in' ? ' is-ok' : provider.login_state === 'signed_out' ? ' is-warn' : ' is-muted'}`}>
-                            {loginLabel}
-                          </span>
-                        </div>
-                        <div className="coding-agent-provider-meta">
-                          {provider.version ? (
-                            <span className="coding-agent-provider-fact">
-                              <span className="coding-agent-provider-fact-label">{t('tools.codingAgent.providerVersion')}</span>
-                              {provider.version}
-                            </span>
-                          ) : null}
-                          {provider.source ? (
-                            <span className="coding-agent-provider-fact">
-                              <span className="coding-agent-provider-fact-label">{t('tools.codingAgent.providerSource')}</span>
-                              {sourceLabel}
-                            </span>
-                          ) : null}
-                        </div>
-                        {provider.executable ? (
-                          <div className="coding-agent-provider-path-row" title={provider.executable}>
-                            <FolderOpen size={13} />
-                            <code className="coding-agent-path">{provider.executable}</code>
-                          </div>
-                        ) : null}
-                        {provider.login_detail ? <p className="coding-agent-provider-note">{provider.login_detail}</p> : null}
-                        {!provider.install_supported ? (
-                          <p className="coding-agent-provider-note">
-                            {t('tools.codingAgent.providerInstallUnsupported')}
-                            {provider.install_hint ? <> <code className="coding-agent-path">{provider.install_hint}</code></> : null}
-                          </p>
-                        ) : null}
-                        {provider.installed && !provider.login_supported && provider.login_command ? (
-                          <p className="coding-agent-provider-note">
-                            {t('tools.codingAgent.providerLoginHint', { command: provider.login_command })}
-                          </p>
-                        ) : null}
-                      </div>
-                      <div className="coding-agent-provider-actions">
-                        <div className="coding-agent-provider-actions-main">
-                          <Button
-                            type="button"
-                            variant={provider.installed ? 'secondary' : 'primary'}
-                            size="sm"
-                            onClick={() => void handleProviderInstall(provider)}
-                            disabled={providerBusy || operationBusy || !provider.install_supported}
-                            icon={installingProvider ? <RefreshCw size={14} className="is-spinning" /> : <Download size={14} />}
-                          >
-                            {installingProvider
-                              ? t('tools.codingAgent.providerInstallRunning')
-                              : provider.installed
-                                ? t('tools.codingAgent.providerUpdate')
-                                : t('tools.codingAgent.providerInstall')}
-                          </Button>
-                          {provider.installed && provider.login_supported ? (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => void handleProviderLogin(provider)}
-                              disabled={providerBusy || operationBusy}
-                              icon={signingInProvider ? <RefreshCw size={14} className="is-spinning" /> : <KeyRound size={14} />}
-                            >
-                              {signingInProvider
-                                ? t('tools.codingAgent.providerSigningIn')
-                                : t('tools.codingAgent.providerLogin')}
-                            </Button>
-                          ) : null}
-                          {provider.installed && provider.logout_supported && provider.login_state === 'signed_in' ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => void handleProviderLogout(provider)}
-                              disabled={providerBusy || operationBusy}
-                              icon={signingOutProvider ? <RefreshCw size={14} className="is-spinning" /> : <LogOut size={14} />}
-                            >
-                              {signingOutProvider
-                                ? t('tools.codingAgent.providerSigningOut')
-                                : t('tools.codingAgent.providerLogout')}
-                            </Button>
-                          ) : null}
-                        </div>
-                        <div className="coding-agent-provider-actions-links">
-                          <IconButton
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => openT3(t3?.providers_url ?? '')}
-                            disabled={!t3?.running}
-                            label={t('tools.codingAgent.providerOpenLogin')}
-                          >
-                            <Link2 size={15} />
-                          </IconButton>
-                          <IconButton
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => openT3(provider.docs_url)}
-                            label={t('tools.codingAgent.providerOpenDocs')}
-                          >
-                            <ExternalLink size={15} />
-                          </IconButton>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }) : (
-                  <p className="muted">{t('tools.codingAgent.providersEmpty')}</p>
-                )}
-                {runtime?.providers.length && (hiddenProviderCount > 0 || showAllProviders) ? (
-                  <div className="coding-agent-provider-filter">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setShowAllProviders((value) => !value)}
-                    >
-                      {showAllProviders
-                        ? t('tools.codingAgent.providersShowConfigured')
-                        : t('tools.codingAgent.providersShowAll', { count: hiddenProviderCount })}
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </section>
+            <CodingAgentRuntime
+              enabled={effective.enabled}
+              activeServer={activeServer}
+              capabilities={capabilities}
+              authState={authState}
+            />
 
             <details className="settings-card basic-settings-card coding-agent-projects-card coding-agent-collapsible-card">
               <summary className="coding-agent-card-summary">
@@ -1368,7 +629,7 @@ export function CodingAgentToolSettings({
                   <label>{t('tools.codingAgent.connection')}</label>
                   <p className="setting-desc">{t('tools.codingAgent.connectionInheritedDesc')}</p>
                 </div>
-                <InheritToggle inherited={connectionInherited} disabled={saving || connecting} onChange={(inherited) => setFieldInherited('mcp_server_id', inherited)} label={t('tools.terminal.inheritDefault')} />
+                <InheritToggle inherited={connectionInherited} disabled={saving || connecting} onChange={(inherited) => setInherited(['mcp_server_id'], inherited)} label={t('tools.terminal.inheritDefault')} />
               </div>
             ) : null}
             <div className="setting-row coding-agent-connect-row">
@@ -1489,7 +750,7 @@ export function CodingAgentToolSettings({
                 <label>{t('tools.codingAgent.enabled')}</label>
                 <p className="setting-desc">{t('tools.codingAgent.enabledDesc')}</p>
               </div>
-              {scope === 'agent' ? <InheritToggle inherited={enabledInherited} disabled={saving} onChange={(inherited) => setFieldInherited('enabled', inherited)} label={t('tools.terminal.inheritDefault')} /> : null}
+              {scope === 'agent' ? <InheritToggle inherited={enabledInherited} disabled={saving} onChange={(inherited) => setInherited(['enabled'], inherited)} label={t('tools.terminal.inheritDefault')} /> : null}
               <label className={`toggle-switch${enabledInherited ? ' is-disabled' : ''}`} title={effective.enabled ? t('tools.enabled') : t('tools.disabled')}>
                 <input
                   type="checkbox"
@@ -1507,7 +768,7 @@ export function CodingAgentToolSettings({
                 <label htmlFor="coding-agent-project">{t('tools.codingAgent.project')}</label>
                 <p className="setting-desc">{t('tools.codingAgent.projectDesc')}</p>
               </div>
-              {scope === 'agent' ? <InheritToggle inherited={selectionInherited} disabled={saving} onChange={setSelectionInherited} label={t('tools.terminal.inheritDefault')} /> : null}
+              {scope === 'agent' ? <InheritToggle inherited={selectionInherited} disabled={saving} onChange={(inherit) => setInherited(['project_id', 'provider_instance_id', 'model'], inherit)} label={t('tools.terminal.inheritDefault')} /> : null}
               <select
                 id="coding-agent-project"
                 value={effective.project_id ?? ''}
@@ -1574,7 +835,7 @@ export function CodingAgentToolSettings({
                 <label htmlFor="coding-agent-runtime-mode">{t('tools.codingAgent.runtimeMode')}</label>
                 <p className="setting-desc">{t('tools.codingAgent.runtimeModeDesc')}</p>
               </div>
-              {scope === 'agent' ? <InheritToggle inherited={runtimeInherited} disabled={saving} onChange={setRuntimeInherited} label={t('tools.terminal.inheritDefault')} /> : null}
+              {scope === 'agent' ? <InheritToggle inherited={runtimeInherited} disabled={saving} onChange={(inherit) => setInherited(['runtime_mode', 'allow_full_access'], inherit)} label={t('tools.terminal.inheritDefault')} /> : null}
               <select
                 id="coding-agent-runtime-mode"
                 value={effective.runtime_mode}
@@ -1611,7 +872,7 @@ export function CodingAgentToolSettings({
                 <label htmlFor="coding-agent-timeout">{t('tools.codingAgent.timeout')}</label>
                 <p className="setting-desc">{t('tools.codingAgent.timeoutDesc')}</p>
               </div>
-              {scope === 'agent' ? <InheritToggle inherited={timeoutInherited} disabled={saving} onChange={(inherited) => setFieldInherited('timeout_seconds', inherited)} label={t('tools.terminal.inheritDefault')} /> : null}
+              {scope === 'agent' ? <InheritToggle inherited={timeoutInherited} disabled={saving} onChange={(inherited) => setInherited(['timeout_seconds'], inherited)} label={t('tools.terminal.inheritDefault')} /> : null}
               <div className="timeout-input">
                 <input
                   id="coding-agent-timeout"

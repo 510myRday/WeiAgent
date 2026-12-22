@@ -7,25 +7,10 @@ import type {
   ModelProviderPayload,
   ProviderType,
 } from '../../../types';
-import {
-  AUTO_SAVE_DELAY_MS,
-  type AutoSaveStatus,
-} from '../../../hooks/useSerializedAutoSave';
 import { DEFAULT_CONTEXT_SIZE } from '../../../modelDefaults';
 import { protocolPresetByType } from './providerTemplates';
 import type { ProviderTemplate } from './providerTemplates';
 
-export type RuntimeAutoSaveStatus = AutoSaveStatus;
-export type PendingRuntimeSave = {
-  serialized: string;
-  payload: AppSettings;
-};
-export type ProviderAutoSaveStatus = AutoSaveStatus;
-export type PendingProviderSave = {
-  providerId: string;
-  serialized: string;
-  payload: ModelProviderPayload;
-};
 export type ExtraBodyStatus = 'empty' | 'invalid' | 'valid';
 
 export type ProviderForm = {
@@ -96,9 +81,6 @@ export function providerTemplateToForm(template: ProviderTemplate, name: string)
 
 export const VALID_HOSTS = new Set(['127.0.0.1', '::1']);
 export const VALID_LOG_LEVELS = new Set(['trace', 'debug', 'info', 'warn', 'error']);
-export const RUNTIME_AUTO_SAVE_DELAY_MS = AUTO_SAVE_DELAY_MS;
-export const PROVIDER_AUTO_SAVE_DELAY_MS = AUTO_SAVE_DELAY_MS;
-
 export function parseModels(value: string): string[] {
   return Array.from(new Set(value.split(/\r?\n|,/).map((model) => model.trim()).filter(Boolean)));
 }

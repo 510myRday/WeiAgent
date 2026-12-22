@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import type { AppSettings } from '../types';
 import { readSettings, updateSettings } from '../api';
 import { defaultAvatarColor } from '../avatarPresets';
@@ -41,6 +41,9 @@ function normalizeSettings(settings: AppSettings): AppSettings {
 export function useSettings() {
   const [settingsForm, setSettingsForm] = useState<AppSettings>(defaultSettings);
 
+  const latest = useRef(settingsForm);
+  latest.current = settingsForm;
+
   const refreshSettings = useCallback(async () => {
     const next = normalizeSettings(await readSettings());
     setSettingsForm(next);
@@ -48,8 +51,14 @@ export function useSettings() {
   }, []);
 
   const saveSettings = useCallback(async (payload: AppSettings) => {
+    const before = latest.current;
     const updated = normalizeSettings(await updateSettings(payload));
-    setSettingsForm(updated);
+    setSettingsForm((current) => {
+      if (current === before) return updated;
+      // Preserve edits made while the server was normalizing the previous draft.
+      const edited = Object.entries(current).filter(([key, value]) => before[key as keyof AppSettings] !== value);
+      return { ...updated, ...Object.fromEntries(edited) };
+    });
     return updated;
   }, []);
 

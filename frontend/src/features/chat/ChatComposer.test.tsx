@@ -229,12 +229,13 @@ test('toggles goal mode from the command menu and sends the goal flag', () => {
   );
 });
 
-test('offers plan mode below a divider and marks plan turns when sending', () => {
+test('places intent recognition immediately after image upload and toggles it', () => {
   const onPlanModeChange = vi.fn();
-  const onSend = vi.fn();
-  renderComposer({ onPlanModeChange, onSend });
+  const { container } = renderComposer({ onPlanModeChange });
+  const toggle = screen.getByRole('button', { name: '意图识别' });
 
-  fireEvent.click(screen.getByRole('button', { name: '意图识别' }));
+  expect(container.querySelector('.composer-controls .composer-add-image')?.nextElementSibling).toBe(toggle);
+  fireEvent.click(toggle);
   expect(onPlanModeChange).toHaveBeenCalledWith(true);
 });
 

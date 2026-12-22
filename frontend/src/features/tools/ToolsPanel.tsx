@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Bot, Cable, CircleCheck, CircleOff, Globe, Image as ImageIcon, ListChecks, LoaderCircle, Plus, Power, ShieldCheck, Terminal } from 'lucide-react';
+import '../../styles/configuration.css';
+import { builtinTools, type BuiltinToolKey } from './builtinTools';
+import { ToolEditor } from './ToolEditor';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ArrowLeft, Cable, CircleCheck, CircleOff, LoaderCircle, Plus, Power, ShieldCheck } from 'lucide-react';
 
 import type { Agent, ModelProvider } from '../../types';
 import type { McpAuthState, McpServer, McpServerDraft, McpTransport } from '../../toolTypes';
@@ -8,41 +11,25 @@ import { usePolling } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
-import { Button, IconButton, ListItem, PaneHeader, useFeedback } from '../../components/ui';
+import { Button, ListItem, PaneHeader, useFeedback } from '../../components/ui';
 import { AgentToolsOverview } from '../settings/TerminalToolSettings';
-import { WebSearchToolSettings } from '../settings/WebSearchToolSettings';
-import { TaskPlanningToolSettings } from '../settings/TaskPlanningToolSettings';
 import { McpServerDialog } from './McpServerDialog';
 import { McpServerIcon } from './McpServerIcon';
 import { McpServerSettings } from './McpServerSettings';
-import { ImageGenerationToolSettings } from '../settings/ImageGenerationToolSettings';
-import { CodingAgentToolSettings } from '../settings/CodingAgentToolSettings';
 
 interface ToolsPanelProps {
   agents: Agent[];
   providers: ModelProvider[];
   onOpenMain: () => void;
   onBackToList: () => void;
+  onOpenProviderSettings: () => void;
   onOpenIpProxies: () => void;
 }
-type BuiltinToolKey = 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'coding_agent';
 type ActiveTool = { kind: 'builtin'; key: BuiltinToolKey } | { kind: 'mcp'; id: string };
 
-const toolDefs: {
-  key: BuiltinToolKey;
-  icon: typeof Terminal;
-  getLabel: (t: (p: string) => string) => string;
-  getDesc: (t: (p: string) => string) => string;
-}[] = [
-  { key: 'terminal', icon: Terminal, getLabel: (t) => t('tools.terminal.name'), getDesc: (t) => t('tools.terminal.description') },
-  { key: 'web_search', icon: Globe, getLabel: (t) => t('tools.webSearch.name'), getDesc: (t) => t('tools.webSearch.description') },
-  { key: 'task_planning', icon: ListChecks, getLabel: (t) => t('tools.taskPlanning.name'), getDesc: (t) => t('tools.taskPlanning.description') },
-  { key: 'image_generation', icon: ImageIcon, getLabel: (t) => t('tools.imageGeneration.name'), getDesc: (t) => t('tools.imageGeneration.description') },
-  { key: 'coding_agent', icon: Bot, getLabel: (t) => t('tools.codingAgent.name'), getDesc: (t) => t('tools.codingAgent.description') },
-];
-
-export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpenIpProxies }: ToolsPanelProps) {
+export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpenProviderSettings, onOpenIpProxies }: ToolsPanelProps) {
   const { t } = useI18n();
+  const toolDefs = useMemo(() => builtinTools(t), [t]);
   const { toast } = useFeedback();
   const [activeTool, setActiveTool] = useSessionState<ActiveTool>('active-tool', { kind: 'builtin', key: 'terminal' });
   const [servers, setServers] = useState<McpServer[]>([]);
@@ -74,7 +61,7 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
     if (activeTool.kind === 'builtin' && !toolDefs.some((tool) => tool.key === activeTool.key)) {
       setActiveTool({ kind: 'builtin', key: 'terminal' });
     }
-  }, [activeTool, setActiveTool]);
+  }, [activeTool, setActiveTool, toolDefs]);
 
   const builtin = activeTool.kind === 'builtin' ? toolDefs.find((item) => item.key === activeTool.key) : undefined;
   const activeServer = activeTool.kind === 'mcp' ? servers.find((server) => server.id === activeTool.id) : undefined;
@@ -230,28 +217,30 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
             <PaneHeader
               className="mobile-pane-header"
               title={t('tools.areaTitle')}
-              actions={<IconButton variant="ghost" type="button" label={t('tools.mcp.add')} onClick={openCreateDialog}><Plus size={18} /></IconButton>}
+              actions={<Button size="sm" icon={<Plus size={15} />} onClick={openCreateDialog}>{t('tools.mcp.add')}</Button>}
             />
             <div className="list-stack">
               {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setReload((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
+              <h3 className="tools-group"><ShieldCheck size={15} />{t('workspace.builtins')}</h3>
               {toolDefs.map((def) => (
                 <ListItem
                   key={def.key}
                   type="button"
                   active={activeTool.kind === 'builtin' && activeTool.key === def.key}
-                  title={<span className="tool-list-title"><span>{def.getLabel(t)}</span><span className="mini-status-badge"><ShieldCheck size={12} />{t('tools.builtinBadge')}</span></span>}
-                  subtitle={def.getDesc(t)}
+                  title={def.name}
+                  subtitle={def.description}
                   leading={<def.icon size={18} />}
                   onClick={() => selectBuiltin(def.key)}
                 />
               ))}
               {loading ? <div className="mcp-list-loading">{t('tools.mcp.loading')}</div> : null}
+              {servers.length > 0 && <h3 className="tools-group"><Cable size={15} />MCP</h3>}
               {servers.map((server) => (
                 <ListItem
                   key={server.id}
                   type="button"
                   active={activeTool.kind === 'mcp' && activeTool.id === server.id}
-                  title={<span className="tool-list-title"><span>{server.name}</span><span className="mini-status-badge mcp-badge"><Cable size={12} />MCP</span></span>}
+                  title={server.name}
                   subtitle={(
                     <span className="mcp-list-subtitle">
                       <span className="mcp-list-tools-count">{server.tools.filter((tool) => tool.enabled).length}/{server.tools.length} {t('tools.mcp.toolsLabel')}</span>
@@ -291,15 +280,15 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
                 <PaneHeader
                   variant="page"
                   leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
-                  eyebrow={t('tools.areaTitle')}
-                  title={builtin?.getLabel(t) ?? t('tools.title')}
-                  description={builtin?.getDesc(t) ?? t('tools.description')}
+
+                  title={builtin?.name ?? t('tools.title')}
+                  description={builtin?.description ?? t('tools.description')}
                 />
-                {activeTool.kind === 'builtin' && activeTool.key === 'terminal' ? <AgentToolsOverview scope="defaults" agents={agents} providers={providers} onOpenIpProxies={onOpenIpProxies} /> : null}
-                {activeTool.kind === 'builtin' && activeTool.key === 'web_search' ? <WebSearchToolSettings scope="defaults" agents={agents} onOpenIpProxies={onOpenIpProxies} /> : null}
-                {activeTool.kind === 'builtin' && activeTool.key === 'task_planning' ? <TaskPlanningToolSettings scope="defaults" agents={agents} /> : null}
-                {activeTool.kind === 'builtin' && activeTool.key === 'image_generation' ? <ImageGenerationToolSettings scope="defaults" providers={providers} /> : null}
-                {activeTool.kind === 'builtin' && activeTool.key === 'coding_agent' ? <CodingAgentToolSettings scope="defaults" /> : null}
+                {builtin && (builtin.key === 'terminal' ? (
+                  <AgentToolsOverview scope="defaults" agents={agents} providers={providers} onOpenIpProxies={onOpenIpProxies} />
+                ) : (
+                  <ToolEditor tool={builtin.key} onOpenProviderSettings={onOpenProviderSettings} scope="defaults" agents={agents} providers={providers} onOpenIpProxies={onOpenIpProxies} />
+                ))}
               </>
             )}
           </div>

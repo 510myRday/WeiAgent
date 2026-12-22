@@ -34,7 +34,7 @@
 
 .list-item-body strong {
   color: var(--color-text);
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-body);
   font-weight: var(--font-weight-emphasis);
 }
 
@@ -45,7 +45,22 @@
   line-height: var(--line-height-snug);
 }
 
-.settings-nav .list-item-leading,
+.tools-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) var(--space-3) var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--font-size-label);
+}
+
+.tools-nav .list-item-body small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
 .tools-nav .list-item-leading {
   width: 36px;
   height: 36px;
@@ -59,14 +74,11 @@
     color var(--duration-fast) var(--ease-standard);
 }
 
-.settings-nav .list-item:hover .list-item-leading,
-.settings-nav .list-item:focus-visible .list-item-leading,
 .tools-nav .list-item:hover .list-item-leading,
 .tools-nav .list-item:focus-visible .list-item-leading {
   border-color: var(--color-primary-border);
 }
 
-.settings-nav .list-item.is-active .list-item-leading,
 .tools-nav .list-item.is-active .list-item-leading {
   border-color: var(--color-primary-border);
   background: var(--color-primary-soft);
@@ -74,7 +86,7 @@
 }
 
 .context-pane .list-stack {
-  gap: 0;
+  gap: 4px;
   padding-inline: 10px;
 }
 
@@ -85,56 +97,15 @@
   border-radius: var(--radius-xs);
 }
 
-.context-pane .list-stack > .list-item:hover,
-.context-pane .list-stack > .list-item:focus-visible,
-.context-pane .list-stack > .list-item.is-active,
-.context-pane .list-stack > .conversation-row:hover,
-.context-pane .list-stack > .conversation-row:focus-within,
-.context-pane .list-stack > .conversation-row.is-active {
-  border-color: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .conversation-row:not(:hover, :focus-within) .conversation-action:not(.is-active) {
+    opacity: 0;
+  }
 }
 
-.context-pane .list-stack > .list-item:not(:last-child)::after,
-.context-pane .list-stack > .conversation-row:not(:last-child)::after {
-  position: absolute;
-  right: 10px;
-  bottom: 0;
-  left: 62px;
-  height: 1px;
-  background: color-mix(in srgb, var(--border-strong) 64%, transparent);
-  content: '';
-  pointer-events: none;
-}
-
-.context-pane .list-stack > .conversation-row:not(:last-child)::after {
-  right: 8px;
-  left: 11px;
-}
-
-.conversation-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 1fr 1fr;
-  gap: 0 3px;
-  padding-right: 5px;
-  border-radius: var(--radius-sm);
-}
-
-.conversation-row:hover,
-.conversation-row:focus-within {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
-}
-
-.conversation-row.is-active {
-  border-color: var(--color-primary-border);
-  background: var(--surface-active);
-}
-
-.conversation-row-main {
-  grid-template-columns: minmax(0, 1fr);
-  grid-column: 1;
-  grid-row: 1 / span 2;
-  padding: 9px 8px 9px 11px;
+.conversation-row.is-active .conversation-row-title,
+.context-pane .list-item.is-active strong {
+  color: var(--color-primary-strong);
 }
 
 .conversation-row-main small {

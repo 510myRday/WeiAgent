@@ -1,5 +1,5 @@
 import {
-  useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -66,20 +66,19 @@ export function Dialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
 
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const unregister = backdropRef.current ? registerModal(backdropRef.current) : () => {};
 
-    const focusDialog = window.requestAnimationFrame(() => {
-      if (dialogRef.current?.contains(document.activeElement)) return;
-      const firstFocusable = dialogRef.current?.querySelector<HTMLElement>(focusableSelector);
-      (firstFocusable ?? dialogRef.current)?.focus();
-    });
+    // Focus before paint so the first Escape or Tab reaches the dialog.
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.contains(document.activeElement)) {
+      (dialog.querySelector<HTMLElement>(focusableSelector) ?? dialog).focus();
+    }
 
     return () => {
-      window.cancelAnimationFrame(focusDialog);
       unregister();
       previousFocus?.focus();
     };

@@ -1,6 +1,9 @@
+import type { BuiltinToolKey } from '../tools/builtinTools';
+import { BuiltinToolRows } from '../tools/BuiltinToolRows';
+import { ToolEditor } from '../tools/ToolEditor';
 import { pollWhileVisible } from '../../hooks/usePolling';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Folder, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Send, ShieldCheck, Square, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Folder, FolderOpen, LoaderCircle, Plus, RefreshCw, Send, Square, Trash2, X } from 'lucide-react';
 
 import type { AgentToolsConfig, AgentToolsOverrides, AgentToolsSettings, EnvironmentRuntimeStatus, RuntimeComponentKind, RuntimeComponentStatus, ToolProcessInfo } from '../../toolTypes';
 import {
@@ -26,10 +29,6 @@ import { formatDateTime } from '../../utils/format';
 import { updateToolProcessCache, usePageVisibility, useSerializedAutoSave } from '../../hooks';
 import { AutoSaveIndicator, Button, IconButton, InheritToggle, useFeedback } from '../../components/ui';
 import { PermissionModeControl, type PermissionMode } from './PermissionModeControl';
-import { WebSearchToolSettings } from './WebSearchToolSettings';
-import { TaskPlanningToolSettings } from './TaskPlanningToolSettings';
-import { ImageGenerationToolSettings } from './ImageGenerationToolSettings';
-import { CodingAgentToolSettings } from './CodingAgentToolSettings';
 import { McpAgentToolSettings, type McpServerSelection } from '../tools/McpAgentToolSettings';
 import { mergeToolsConfig } from './web-search/utils';
 import {
@@ -46,11 +45,12 @@ interface TerminalToolSettingsProps {
   agentId?: string;
   agents?: Agent[];
   providers?: ModelProvider[];
+  onOpenProviderSettings?: () => void;
   onOpenIpProxies?: () => void;
 }
 
 type OverrideField = 'permission_mode' | 'default_timeout_ms' | 'allowed_cwd_roots';
-type AgentToolView = 'list' | 'terminal' | 'web_search' | 'task_planning' | 'image_generation' | 'coding_agent' | 'mcp';
+type AgentToolView = 'list' | BuiltinToolKey | 'mcp';
 type PendingSave =
   | {
     contextKey: string;
@@ -75,6 +75,7 @@ export function TerminalToolSettings({
   agentId,
   agents = [],
   providers = [],
+  onOpenProviderSettings,
   onOpenIpProxies,
 }: TerminalToolSettingsProps) {
   const { t, locale } = useI18n();
@@ -128,6 +129,7 @@ export function TerminalToolSettings({
   const {
     status: autoSaveStatus,
     retryNow: retryAutoSaveNow,
+    flushNow: flushAutoSave,
     markPersisted,
     resetContext,
   } = useSerializedAutoSave<PendingSave>({
@@ -500,58 +502,6 @@ export function TerminalToolSettings({
     updateOverrides({ ...overrides, terminal: nextTerminal });
   }
 
-  function updateTaskPlanning(enabled: boolean) {
-    if (!config) return;
-    if (scope === 'defaults') {
-      updateGlobalConfig({ ...config, task_planning: { ...config.task_planning, enabled } });
-    } else if (overrides) {
-      updateOverrides({
-        ...overrides,
-        task_planning: { ...overrides.task_planning, enabled },
-      });
-    }
-  }
-
-  function setTerminalEnabledInherited(inherited: boolean) {
-    if (!overrides || !config) return;
-    const terminalOverrides = { ...overrides.terminal };
-    if (inherited) delete terminalOverrides.enabled;
-    else terminalOverrides.enabled = config.terminal.enabled;
-    updateOverrides({ ...overrides, terminal: terminalOverrides });
-  }
-
-  function setTaskPlanningEnabledInherited(inherited: boolean) {
-    if (!overrides || !config) return;
-    const taskPlanningOverrides = { ...overrides.task_planning };
-    if (inherited) delete taskPlanningOverrides.enabled;
-    else taskPlanningOverrides.enabled = config.task_planning.enabled;
-    updateOverrides({ ...overrides, task_planning: taskPlanningOverrides });
-  }
-
-  function setWebSearchEnabledInherited(inherited: boolean) {
-    if (!overrides || !config) return;
-    const webSearchOverrides = { ...overrides.web_search };
-    if (inherited) delete webSearchOverrides.enabled;
-    else webSearchOverrides.enabled = config.web_search.enabled;
-    updateOverrides({ ...overrides, web_search: webSearchOverrides });
-  }
-
-  function setImageEnabledInherited(inherited: boolean) {
-    if (!overrides || !config) return;
-    const imageGeneration = { ...overrides.image_generation };
-    if (inherited) delete imageGeneration.enabled;
-    else imageGeneration.enabled = config.image_generation.enabled;
-    updateOverrides({ ...overrides, image_generation: imageGeneration });
-  }
-
-  function setCodingAgentEnabledInherited(inherited: boolean) {
-    if (!overrides || !config) return;
-    const codingAgent = { ...overrides.coding_agent };
-    if (inherited) delete codingAgent.enabled;
-    else codingAgent.enabled = config.coding_agent.enabled;
-    updateOverrides({ ...overrides, coding_agent: codingAgent });
-  }
-
   function setTerminalInherited(field: OverrideField, inherited: boolean) {
     if (!overrides || !config) return;
     const terminal = { ...overrides.terminal };
@@ -629,21 +579,6 @@ export function TerminalToolSettings({
 
   const terminal = config.terminal;
   const isAgentScope = scope === 'agent';
-  const terminalEnabledInherited = isAgentScope && overrides?.terminal.enabled === undefined;
-  const terminalPermissionInherited = isAgentScope && overrides?.terminal.permission_mode === undefined;
-  const webSearchEnabledInherited = isAgentScope && overrides?.web_search?.enabled === undefined;
-  const taskPlanningEnabledInherited = isAgentScope && overrides?.task_planning.enabled === undefined;
-  const imageEnabledInherited = isAgentScope && overrides?.image_generation?.enabled === undefined;
-  const codingAgentEnabledInherited = isAgentScope && overrides?.coding_agent?.enabled === undefined;
-  const imageProviderId = config?.image_generation.provider_id;
-  const imageModelId = config?.image_generation.model_id;
-  const selectedImageProvider = providers.find((provider) => provider.id === imageProviderId);
-  const imageBindingValid = Boolean(
-    imageProviderId
-    && imageModelId
-    && selectedImageProvider?.provider_type === 'openai_images'
-    && selectedImageProvider.models.includes(imageModelId),
-  );
   const fieldInherited = (field: OverrideField) => isAgentScope && overrides?.terminal[field] === undefined;
   const environmentDetected = runtime?.available === true;
   const runtimeComponents = normalizeRuntimeComponents(runtime);
@@ -661,216 +596,15 @@ export function TerminalToolSettings({
           <AutoSaveIndicator status={autoSaveStatus} t={t} onRetry={retryAutoSaveNow} />
         </div>
         <div className="agent-tool-list">
-          <div className="agent-tool-row">
-            <div className="agent-tool-row__body">
-              <div className="agent-tool-row__title">
-                <strong>{t('tools.terminal.name')}</strong>
-                <span className="mini-status-badge">
-                  <ShieldCheck size={12} />
-                  {t('tools.builtinBadge')}
-                </span>
-              </div>
-              <small>{t('tools.terminal.description')}</small>
-              <span className="agent-tool-row__source">
-                {t('tools.terminal.agentOverviewInheritance', {
-                  enabled: t(terminalEnabledInherited ? 'tools.inheritsDefault' : 'tools.agentOverride'),
-                  permission: t(terminalPermissionInherited ? 'tools.inheritsDefault' : 'tools.agentOverride'),
-                })}
-              </span>
-            </div>
-            <div className="agent-tool-row__actions">
-              <InheritToggle inherited={Boolean(terminalEnabledInherited)} onChange={setTerminalEnabledInherited} label={t('tools.terminal.inheritDefault')} />
-              <label className={`toggle-switch${terminalEnabledInherited ? ' is-disabled' : ''}`} title={terminal.enabled ? t('tools.enabled') : t('tools.disabled')}>
-                <input
-                  type="checkbox"
-                  aria-label={t('tools.terminal.enabled')}
-                  checked={terminal.enabled}
-                  disabled={Boolean(terminalEnabledInherited)}
-                  onChange={(event) => updateTerminal({ enabled: event.target.checked })}
-                />
-                <span className="toggle-slider" />
-              </label>
-              <IconButton
-                type="button"
-                variant="ghost"
-                className="agent-tool-edit"
-                onClick={() => setAgentToolView('terminal')}
-                disabled={Boolean(terminalEnabledInherited)}
-                label={t('tools.editTool')}
-              >
-                <Pencil size={17} />
-              </IconButton>
-            </div>
-          </div>
-          <div className="agent-tool-row">
-            <div className="agent-tool-row__body">
-              <div className="agent-tool-row__title">
-                <strong>{t('tools.webSearch.name')}</strong>
-                <span className="mini-status-badge">
-                  <ShieldCheck size={12} />
-                  {t('tools.builtinBadge')}
-                </span>
-              </div>
-              <small>{t('tools.webSearch.description')}</small>
-              <span className="agent-tool-row__source">{webSearchEnabledInherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
-            </div>
-            <div className="agent-tool-row__actions">
-              <InheritToggle inherited={Boolean(webSearchEnabledInherited)} onChange={setWebSearchEnabledInherited} label={t('tools.terminal.inheritDefault')} />
-              <label className={`toggle-switch${webSearchEnabledInherited ? ' is-disabled' : ''}`} title={config.web_search?.enabled ? t('tools.enabled') : t('tools.disabled')}>
-                <input
-                  type="checkbox"
-                  aria-label={t('tools.webSearch.enabled')}
-                  checked={Boolean(config.web_search?.enabled)}
-                  disabled={Boolean(webSearchEnabledInherited)}
-                  onChange={(event) => {
-                    if (!overrides) return;
-                    updateOverrides({
-                      ...overrides,
-                      web_search: {
-                        ...overrides.web_search,
-                        enabled: event.target.checked,
-                      },
-                    });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </label>
-              <IconButton
-                type="button"
-                variant="ghost"
-                className="agent-tool-edit"
-                onClick={() => setAgentToolView('web_search')}
-                disabled={Boolean(webSearchEnabledInherited)}
-                label={t('tools.editTool')}
-              >
-                <Pencil size={17} />
-              </IconButton>
-            </div>
-          </div>
-          <div className="agent-tool-row">
-            <div className="agent-tool-row__body">
-              <div className="agent-tool-row__title">
-                <strong>{t('tools.taskPlanning.name')}</strong>
-                <span className="mini-status-badge">
-                  <ShieldCheck size={12} />
-                  {t('tools.builtinBadge')}
-                </span>
-              </div>
-              <small>{t('tools.taskPlanning.description')}</small>
-              <span className="agent-tool-row__source">{taskPlanningEnabledInherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
-            </div>
-            <div className="agent-tool-row__actions">
-              <InheritToggle inherited={Boolean(taskPlanningEnabledInherited)} onChange={setTaskPlanningEnabledInherited} label={t('tools.terminal.inheritDefault')} />
-              <label className={`toggle-switch${taskPlanningEnabledInherited ? ' is-disabled' : ''}`} title={config.task_planning.enabled ? t('tools.enabled') : t('tools.disabled')}>
-                <input
-                  type="checkbox"
-                  aria-label={t('tools.taskPlanning.enabled')}
-                  checked={config.task_planning.enabled}
-                  disabled={Boolean(taskPlanningEnabledInherited)}
-                  onChange={(event) => updateTaskPlanning(event.target.checked)}
-                />
-                <span className="toggle-slider" />
-              </label>
-              <IconButton
-                type="button"
-                variant="ghost"
-                className="agent-tool-edit"
-                onClick={() => setAgentToolView('task_planning')}
-                disabled={Boolean(taskPlanningEnabledInherited)}
-                label={t('tools.editTool')}
-              >
-                <Pencil size={17} />
-              </IconButton>
-            </div>
-          </div>
-          <div className="agent-tool-row">
-            <div className="agent-tool-row__body">
-              <div className="agent-tool-row__title">
-                <strong>{t('tools.imageGeneration.name')}</strong>
-                <span className="mini-status-badge">
-                  <ShieldCheck size={12} />
-                  {t('tools.builtinBadge')}
-                </span>
-              </div>
-              <small>{t('tools.imageGeneration.description')}</small>
-              <span className="agent-tool-row__source">{imageEnabledInherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
-            </div>
-            <div className="agent-tool-row__actions">
-              <InheritToggle inherited={Boolean(imageEnabledInherited)} onChange={setImageEnabledInherited} label={t('tools.terminal.inheritDefault')} />
-              <label className={`toggle-switch${imageEnabledInherited ? ' is-disabled' : ''}`} title={config.image_generation.enabled ? t('tools.enabled') : t('tools.disabled')}>
-                <input
-                  type="checkbox"
-                  aria-label={t('tools.imageGeneration.enabled')}
-                  checked={config.image_generation.enabled}
-                  disabled={Boolean(imageEnabledInherited) || (!imageBindingValid && !config.image_generation.enabled)}
-                  onChange={(event) => {
-                    if (!overrides) return;
-                    updateOverrides({
-                      ...overrides,
-                      image_generation: {
-                        ...overrides.image_generation,
-                        enabled: event.target.checked,
-                      },
-                    });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </label>
-              <IconButton
-                type="button"
-                variant="ghost"
-                className="agent-tool-edit"
-                onClick={() => setAgentToolView('image_generation')}
-                label={t('tools.editTool')}
-              >
-                <Pencil size={17} />
-              </IconButton>
-            </div>
-          </div>
-          <div className="agent-tool-row">
-            <div className="agent-tool-row__body">
-              <div className="agent-tool-row__title">
-                <strong>{t('tools.codingAgent.name')}</strong>
-                <span className="mini-status-badge">
-                  <ShieldCheck size={12} />
-                  {t('tools.builtinBadge')}
-                </span>
-              </div>
-              <small>{t('tools.codingAgent.description')}</small>
-              <span className="agent-tool-row__source">{codingAgentEnabledInherited ? t('tools.inheritsDefault') : t('tools.agentOverride')}</span>
-            </div>
-            <div className="agent-tool-row__actions">
-              <InheritToggle inherited={Boolean(codingAgentEnabledInherited)} onChange={setCodingAgentEnabledInherited} label={t('tools.terminal.inheritDefault')} />
-              <label className={`toggle-switch${codingAgentEnabledInherited ? ' is-disabled' : ''}`} title={config.coding_agent.enabled ? t('tools.enabled') : t('tools.disabled')}>
-                <input
-                  type="checkbox"
-                  aria-label={t('tools.codingAgent.enabled')}
-                  checked={config.coding_agent.enabled}
-                  disabled={Boolean(codingAgentEnabledInherited) || !config.coding_agent.mcp_server_id}
-                  onChange={(event) => {
-                    if (!overrides) return;
-                    updateOverrides({
-                      ...overrides,
-                      coding_agent: {
-                        ...overrides.coding_agent,
-                        enabled: event.target.checked,
-                      },
-                    });
-                  }}
-                />
-                <span className="toggle-slider" />
-              </label>
-              <IconButton
-                type="button"
-                variant="ghost"
-                className="agent-tool-edit"
-                onClick={() => setAgentToolView('coding_agent')}
-                label={t('tools.editTool')}
-              >
-                <Pencil size={17} />
-              </IconButton>
-            </div>
-          </div>
+          {overrides && (
+            <BuiltinToolRows
+              config={config}
+              overrides={overrides}
+              providers={providers}
+              onChange={updateOverrides}
+              onEdit={async (key) => { if (await flushAutoSave()) setAgentToolView(key); }}
+            />
+          )}
           <McpAgentToolSettings
             agentId={agentId!}
             view="summary"
@@ -884,44 +618,16 @@ export function TerminalToolSettings({
     );
   }
 
-  if (isAgentScope && agentToolView === 'web_search') {
+  if (isAgentScope && agentId && agentToolView !== 'terminal' && agentToolView !== 'list' && agentToolView !== 'mcp') {
     return (
-      <WebSearchToolSettings
-        scope="agent"
-        agentId={agentId}
-        onBack={() => setAgentToolView('list')}
-        onOpenIpProxies={onOpenIpProxies}
-      />
-    );
-  }
-
-  if (isAgentScope && agentToolView === 'task_planning') {
-    return (
-      <TaskPlanningToolSettings
-        scope="agent"
-        agentId={agentId}
-        onBack={() => setAgentToolView('list')}
-      />
-    );
-  }
-
-  if (isAgentScope && agentToolView === 'image_generation') {
-    return (
-      <ImageGenerationToolSettings
+      <ToolEditor
+        tool={agentToolView}
         scope="agent"
         agentId={agentId}
         providers={providers}
-        onBack={() => setAgentToolView('list')}
-      />
-    );
-  }
-
-  if (isAgentScope && agentToolView === 'coding_agent') {
-    return (
-      <CodingAgentToolSettings
-        scope="agent"
-        agentId={agentId}
-        onBack={() => setAgentToolView('list')}
+        onBack={() => setLoadRequestKey((key) => key + 1)}
+        onOpenProviderSettings={onOpenProviderSettings}
+        onOpenIpProxies={onOpenIpProxies}
       />
     );
   }

@@ -84,9 +84,18 @@ export function ProviderEditorForm({
   onFetchModels,
   onOpenProxyPicker,
 }: ProviderEditorFormProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const modelCount = parseModels(providerForm.modelsText).length;
   const extraBodyStatus = parseExtraBodyText(providerForm.extraBodyText).status;
+  const [touched, setTouched] = useState<Set<string>>(new Set());
+  const missing = [
+    !providerForm.name.trim() && t('provider.name'),
+    !providerForm.base_url.trim() && t('provider.baseUrl'),
+    !modelCount && t('provider.modelIds'),
+  ].filter(Boolean);
+  function markTouched(id: string) {
+    if (id && !touched.has(id)) setTouched((current) => new Set(current).add(id));
+  }
   const proxyValue = providerForm.proxy_url;
   const currentProxy = ipProxies.find((proxy) => proxy.url === proxyValue) ?? null;
   const apiKeys = providerForm.apiKeys;
@@ -124,12 +133,18 @@ export function ProviderEditorForm({
   }
 
   return (
-    <form className="form-card entity-form provider-editor" onSubmit={onSubmit}>
+    <form
+      className="form-card entity-form provider-editor"
+      onSubmit={onSubmit}
+      onInvalid={(event) => markTouched((event.target as HTMLElement).id)}
+      onBlur={(event) => markTouched(event.target.id)}
+    >
+      <h3 className="provider-details-title">{t('workspace.details')}</h3>
       <div className="form-grid two-column provider-connection-grid">
-        <FormField label={t('provider.name')} htmlFor="provider-name" required error={!providerForm.name.trim() ? t('ux.requiredField') : undefined}>
+        <FormField label={t('provider.name')} htmlFor="provider-name" required error={touched.has('provider-name') && !providerForm.name.trim() ? t('ux.requiredField') : undefined}>
           <input id="provider-name" value={providerForm.name} onChange={(e) => onNameChange(e.target.value)} disabled={isSubmittingProvider} required />
         </FormField>
-        <FormField label={t('provider.apiMode')} htmlFor="provider-api-mode" required>
+        <FormField label={t('provider.apiMode')} htmlFor="provider-api-mode" hint={protocolPresetByType[providerForm.provider_type]?.endpoint} required>
           <select
             className={providerConnectionLocked ? 'provider-template-fixed-control' : undefined}
             id="provider-api-mode"
@@ -145,8 +160,6 @@ export function ProviderEditorForm({
                   return (
                     <option key={type} value={type}>
                       {t(preset.labelKey)}
-                      {' '}
-                      ({preset.endpoint})
                     </option>
                   );
                 })}
@@ -154,7 +167,7 @@ export function ProviderEditorForm({
             ))}
           </select>
         </FormField>
-        <FormField label={t('provider.baseUrl')} htmlFor="provider-base-url" required error={!providerForm.base_url.trim() ? t('ux.requiredField') : undefined}>
+        <FormField label={t('provider.baseUrl')} htmlFor="provider-base-url" required error={touched.has('provider-base-url') && !providerForm.base_url.trim() ? t('ux.requiredField') : undefined}>
           <input className={providerConnectionLocked ? 'provider-template-fixed-control' : undefined} id="provider-base-url" value={providerForm.base_url} onChange={(e) => onBaseUrlChange(e.target.value)} disabled={isSubmittingProvider || providerConnectionLocked} required />
         </FormField>
         <FormField label={t('provider.proxyUrl')} htmlFor="provider-proxy">
@@ -185,7 +198,7 @@ export function ProviderEditorForm({
           </button>
         </FormField>
         <div className="provider-api-keys-field">
-          <FormField label={t('provider.apiKey')} htmlFor="provider-api-key-input">
+          <FormField label={t('provider.apiKey')} htmlFor="provider-api-key-input" hint={t('workspace.keySeparators')}>
             <div className="provider-key-add">
               <div className="provider-secret-input">
                 <input
@@ -307,11 +320,7 @@ export function ProviderEditorForm({
               : 'provider.modelsDescription')}</p>
           </div>
           <div className="provider-field-actions">
-            <span className={`mini-status-badge${modelCount === 0 ? ' is-required' : ''}`}>
-              {modelCount === 0
-                ? t('provider.modelsRequired')
-                : t('provider.modelCount', { count: modelCount })}
-            </span>
+            {modelCount > 0 && <span className="mini-status-badge">{t('provider.modelCount', { count: modelCount })}</span>}
             <Button
               className="inline-action"
               variant="ghost"
@@ -325,10 +334,11 @@ export function ProviderEditorForm({
           </div>
         </div>
 
-        <div className="provider-model-workspace">
+        <div className={`provider-model-workspace${modelCount ? '' : ' is-empty'}`}>
           <FormField
             label={t('provider.modelIds')}
             htmlFor="provider-models"
+            error={touched.has('provider-models') && !modelCount ? t('provider.modelsRequired') : undefined}
             required
           >
             <textarea
@@ -338,15 +348,15 @@ export function ProviderEditorForm({
               rows={Math.max(8, Math.min(14, modelCount + 3))}
               required
               aria-required="true"
-              placeholder={t('provider.modelsPlaceholder')}
+              placeholder={t(modelCount ? 'provider.modelsPlaceholder' : 'workspace.emptyModels')}
               disabled={isSubmittingProvider || fetchingModels}
             />
           </FormField>
 
-          <div className={`provider-model-config${providerForm.provider_type === 'openai_images' ? ' is-image-model-config' : ''}`}>
+          <div className="provider-model-config">
             {providerForm.provider_type === 'openai_images' ? (
               <>
-                <div className="provider-model-config__label image-model-config__label">
+                <div className="provider-model-config__label">
                   {t('provider.imageModelConfiguration')}
                   <span>{t('provider.imageModelConfigurationHint')}</span>
                 </div>
@@ -354,270 +364,252 @@ export function ProviderEditorForm({
                   {providerForm.modelConfigs.length === 0 ? (
                     <div className="model-config-empty">{t('provider.modelConfigurationEmpty')}</div>
                   ) : (
+                    providerForm.modelConfigs.map((config) => {
+                      const image = config.image_options ?? {};
+                      const patchImage = (patch: Partial<ImageModelConfig>) => onPatchModelConfig(config.model_id, {
+                        image_options: { ...image, ...patch },
+                      });
+                      return (
+                        <div className="image-model-config-row" key={config.model_id}>
+                          <strong className="model-config-name" title={config.model_id}>
+                            {config.model_id}
+                          </strong>
+                          <label className="image-model-field">
+                            <span className="model-price-field__mobile-label">{t('provider.imageSize')}</span>
+                            <ImageSizeControl
+                              value={image.size}
+                              resetKey={config.model_id}
+                              selectAriaLabel={`${config.model_id} ${t('provider.imageSize')}`}
+                              onChange={(size) => patchImage({ size })}
+                              disabled={isSubmittingProvider}
+                            />
+                          </label>
+                          <label className="image-model-field">
+                            <span className="model-price-field__mobile-label">{t('provider.imageQuality')}</span>
+                            <select
+                              value={image.quality ?? ''}
+                              onChange={(event) => patchImage({ quality: event.target.value })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageQuality')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              {['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'standard', 'hd'].map((quality) => (
+                                <option key={quality} value={quality}>{t(`provider.imageOption.${quality}`)}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="image-model-field image-model-number-field">
+                            <span className="model-price-field__mobile-label">{t('provider.imageCount')}</span>
+                            <select
+                              value={image.n ?? ''}
+                              onChange={(event) => patchImage({ n: event.target.value ? Number(event.target.value) : undefined })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageCount')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              {IMAGE_COUNT_OPTIONS.map((count) => (
+                                <option key={count} value={count}>{count}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="image-model-field">
+                            <span className="model-price-field__mobile-label">{t('provider.imageOutputFormat')}</span>
+                            <select
+                              value={image.output_format ?? ''}
+                              onChange={(event) => patchImage({ output_format: event.target.value })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageOutputFormat')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              {['png', 'jpeg', 'webp', 'gif', 'svg'].map((format) => (
+                                <option key={format} value={format}>{t(`provider.imageOption.${format}`)}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="image-model-field">
+                            <span className="model-price-field__mobile-label">{t('provider.imageBackground')}</span>
+                            <select
+                              value={image.background ?? ''}
+                              onChange={(event) => patchImage({ background: event.target.value })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageBackground')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              {['auto', 'opaque', 'transparent'].map((background) => (
+                                <option key={background} value={background}>{t(`provider.imageOption.${background}`)}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="image-model-field">
+                            <span>{t('provider.imageCompression')}</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="1"
+                              value={image.output_compression ?? ''}
+                              placeholder="100"
+                              onChange={(event) => patchImage({ output_compression: event.target.value ? Number(event.target.value) : undefined })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageCompression')}`}
+                            />
+                          </label>
+                          <label className="image-model-field">
+                            <span>{t('provider.imageModeration')}</span>
+                            <select
+                              value={image.moderation ?? ''}
+                              onChange={(event) => patchImage({ moderation: event.target.value })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageModeration')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              <option value="auto">{t('provider.imageOption.auto')}</option>
+                              <option value="low">{t('provider.imageOption.low')}</option>
+                            </select>
+                          </label>
+                          <label className="image-model-field">
+                            <span>{t('provider.imageStyle')}</span>
+                            <select
+                              value={image.style ?? ''}
+                              onChange={(event) => patchImage({ style: event.target.value })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageStyle')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              <option value="vivid">{t('provider.imageOption.vivid')}</option>
+                              <option value="natural">{t('provider.imageOption.natural')}</option>
+                            </select>
+                          </label>
+                          <label className="image-model-field">
+                            <span>{t('provider.imageResponseFormat')}</span>
+                            <select
+                              value={image.response_format ?? ''}
+                              onChange={(event) => patchImage({ response_format: event.target.value })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageResponseFormat')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              <option value="b64_json">{t('provider.imageOption.b64_json')}</option>
+                              <option value="url">{t('provider.imageOption.url')}</option>
+                            </select>
+                          </label>
+                          <label className="image-model-field">
+                            <span>{t('provider.imageInputFidelity')}</span>
+                            <select
+                              value={image.input_fidelity ?? ''}
+                              onChange={(event) => patchImage({ input_fidelity: event.target.value })}
+                              disabled={isSubmittingProvider}
+                              aria-label={`${config.model_id} ${t('provider.imageInputFidelity')}`}
+                            >
+                              <option value="">{t('provider.imageDefault')}</option>
+                              <option value="low">{t('provider.imageOption.low')}</option>
+                              <option value="high">{t('provider.imageOption.high')}</option>
+                            </select>
+                          </label>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="provider-model-config__label">
+                  {t('provider.modelConfiguration')}
+                  <span>{t('provider.priceUnit')}</span>
+                </div>
+                <div className="model-config-list">
+                  {providerForm.modelConfigs.length === 0 ? (
+                    <div className="model-config-empty">{t('provider.modelConfigurationEmpty')}</div>
+                  ) : (
                     <>
-                      <div className="image-model-config-header" aria-hidden="true">
+                      <div className="model-config-header" aria-hidden="true">
                         <span>{t('provider.model')}</span>
-                        <span>{t('provider.imageSize')}</span>
-                        <span>{t('provider.imageQuality')}</span>
-                        <span>{t('provider.imageCount')}</span>
-                        <span>{t('provider.imageOutputFormat')}</span>
-                        <span>{t('provider.imageBackground')}</span>
-                        <span>{t('provider.imageCompression')}</span>
-                        <span>{t('provider.imageModeration')}</span>
-                        <span>{t('provider.imageStyle')}</span>
-                        <span>{t('provider.imageResponseFormat')}</span>
-                        <span>{t('provider.imageInputFidelity')}</span>
+                        <span>{t('provider.capabilities')}</span>
+                        <span>{t('provider.contextSize')}</span>
+                        <span>{t('provider.inputPrice')}</span>
+                        <span>{t('provider.outputPrice')}</span>
+                        <span>{t('provider.cacheWritePrice')}</span>
+                        <span>{t('provider.cacheReadPrice')}</span>
                       </div>
-                      {providerForm.modelConfigs.map((config) => {
-                        const image = config.image_options ?? {};
-                        const patchImage = (patch: Partial<ImageModelConfig>) => onPatchModelConfig(config.model_id, {
-                          image_options: { ...image, ...patch },
-                        });
-                        return (
-                          <div className="image-model-config-row" key={config.model_id}>
-                            <strong className="model-config-name" title={config.model_id}>
-                              {config.model_id}
-                            </strong>
-                            <label className="image-model-field">
-                              <span className="model-price-field__mobile-label">{t('provider.imageSize')}</span>
-                              <ImageSizeControl
-                                value={image.size}
-                                resetKey={config.model_id}
-                                selectAriaLabel={`${config.model_id} ${t('provider.imageSize')}`}
-                                onChange={(size) => patchImage({ size })}
-                                disabled={isSubmittingProvider}
-                              />
-                            </label>
-                            <label className="image-model-field">
-                              <span className="model-price-field__mobile-label">{t('provider.imageQuality')}</span>
-                              <select
-                                value={image.quality ?? ''}
-                                onChange={(event) => patchImage({ quality: event.target.value })}
-                                disabled={isSubmittingProvider}
-                                aria-label={`${config.model_id} ${t('provider.imageQuality')}`}
-                              >
-                                <option value="">{t('provider.imageDefault')}</option>
-                                {['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'standard', 'hd'].map((quality) => (
-                                  <option key={quality} value={quality}>{t(`provider.imageOption.${quality}`)}</option>
-                                ))}
-                              </select>
-                            </label>
-                            <label className="image-model-field image-model-number-field">
-                              <span className="model-price-field__mobile-label">{t('provider.imageCount')}</span>
-                              <select
-                                value={image.n ?? ''}
-                                onChange={(event) => patchImage({ n: event.target.value ? Number(event.target.value) : undefined })}
-                                disabled={isSubmittingProvider}
-                                aria-label={`${config.model_id} ${t('provider.imageCount')}`}
-                              >
-                                <option value="">{t('provider.imageDefault')}</option>
-                                {IMAGE_COUNT_OPTIONS.map((count) => (
-                                  <option key={count} value={count}>{count}</option>
-                                ))}
-                              </select>
-                            </label>
-                            <label className="image-model-field">
-                              <span className="model-price-field__mobile-label">{t('provider.imageOutputFormat')}</span>
-                              <select
-                                value={image.output_format ?? ''}
-                                onChange={(event) => patchImage({ output_format: event.target.value })}
-                                disabled={isSubmittingProvider}
-                                aria-label={`${config.model_id} ${t('provider.imageOutputFormat')}`}
-                              >
-                                <option value="">{t('provider.imageDefault')}</option>
-                                {['png', 'jpeg', 'webp', 'gif', 'svg'].map((format) => (
-                                  <option key={format} value={format}>{t(`provider.imageOption.${format}`)}</option>
-                                ))}
-                              </select>
-                            </label>
-                            <label className="image-model-field">
-                              <span className="model-price-field__mobile-label">{t('provider.imageBackground')}</span>
-                              <select
-                                value={image.background ?? ''}
-                                onChange={(event) => patchImage({ background: event.target.value })}
-                                disabled={isSubmittingProvider}
-                                aria-label={`${config.model_id} ${t('provider.imageBackground')}`}
-                              >
-                                <option value="">{t('provider.imageDefault')}</option>
-                                {['auto', 'opaque', 'transparent'].map((background) => (
-                                  <option key={background} value={background}>{t(`provider.imageOption.${background}`)}</option>
-                                ))}
-                              </select>
-                            </label>
-                            <div className="image-model-config-extra">
-                              <label className="image-model-field">
-                                <span>{t('provider.imageCompression')}</span>
+                      {providerForm.modelConfigs.map((config, index) => (
+                        <div className="model-config-row" key={config.model_id}>
+                          <strong className="model-config-name" title={config.model_id}>
+                            {config.model_id}
+                          </strong>
+                          <div className="model-capabilities">
+                            {([
+                              ['multimodal', 'provider.multimodal'],
+                              ['thinking', 'provider.thinking'],
+                            ] as const).map(([field, labelKey]) => (
+                              <label className="model-capability-toggle" key={field}>
+                                <span>{t(labelKey)}</span>
                                 <input
+                                  type="checkbox"
+                                  checked={config[field]}
+                                  onChange={(event) => onPatchModelConfig(config.model_id, {
+                                    [field]: event.target.checked,
+                                  })}
+                                  disabled={isSubmittingProvider}
+                                  aria-label={`${config.model_id} ${t(labelKey)}`}
+                                />
+                                <span className="model-capability-toggle__track" aria-hidden="true" />
+                              </label>
+                            ))}
+                          </div>
+                          <label className="model-context-field">
+                            <span className="model-price-field__mobile-label">{t('provider.contextSize')}</span>
+                            <span className="model-context-field__input">
+                              <input
+                                id={`provider-model-${index}-context_size`}
+                                type="number"
+                                min="1"
+                                step="1"
+                                inputMode="numeric"
+                                value={config.context_size}
+                                placeholder={String(DEFAULT_CONTEXT_SIZE)}
+                                onChange={(event) => onPatchModelConfig(config.model_id, {
+                                  context_size: parseContextSize(event.target.value),
+                                })}
+                                disabled={isSubmittingProvider}
+                                aria-label={`${config.model_id} ${t('provider.contextSize')}`}
+                              />
+                            </span>
+                          </label>
+                          {([
+                            ['input_price', 'provider.inputPrice'],
+                            ['output_price', 'provider.outputPrice'],
+                            ['cache_write_price', 'provider.cacheWritePrice'],
+                            ['cache_read_price', 'provider.cacheReadPrice'],
+                          ] as const).map(([field, labelKey]) => (
+                            <label className="model-price-field" key={field}>
+                              <span className="model-price-field__mobile-label">{t(labelKey)}</span>
+                              <span className="model-price-field__input">
+                                <span aria-hidden="true">$</span>
+                                <input
+                                  id={`provider-model-${index}-${field}`}
                                   type="number"
                                   min="0"
-                                  max="100"
-                                  step="1"
-                                  value={image.output_compression ?? ''}
-                                  placeholder="100"
-                                  onChange={(event) => patchImage({ output_compression: event.target.value ? Number(event.target.value) : undefined })}
+                                  step="0.000001"
+                                  inputMode="decimal"
+                                  value={config[field] ?? ''}
+                                  placeholder="0.00"
+                                  onChange={(event) => onPatchModelConfig(config.model_id, {
+                                    [field]: parseOptionalPrice(event.target.value),
+                                  })}
                                   disabled={isSubmittingProvider}
-                                  aria-label={`${config.model_id} ${t('provider.imageCompression')}`}
+                                  aria-label={`${config.model_id} ${t(labelKey)}`}
                                 />
-                              </label>
-                              <label className="image-model-field">
-                                <span>{t('provider.imageModeration')}</span>
-                                <select
-                                  value={image.moderation ?? ''}
-                                  onChange={(event) => patchImage({ moderation: event.target.value })}
-                                  disabled={isSubmittingProvider}
-                                  aria-label={`${config.model_id} ${t('provider.imageModeration')}`}
-                                >
-                                  <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="auto">{t('provider.imageOption.auto')}</option>
-                                  <option value="low">{t('provider.imageOption.low')}</option>
-                                </select>
-                              </label>
-                              <label className="image-model-field">
-                                <span>{t('provider.imageStyle')}</span>
-                                <select
-                                  value={image.style ?? ''}
-                                  onChange={(event) => patchImage({ style: event.target.value })}
-                                  disabled={isSubmittingProvider}
-                                  aria-label={`${config.model_id} ${t('provider.imageStyle')}`}
-                                >
-                                  <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="vivid">{t('provider.imageOption.vivid')}</option>
-                                  <option value="natural">{t('provider.imageOption.natural')}</option>
-                                </select>
-                              </label>
-                              <label className="image-model-field">
-                                <span>{t('provider.imageResponseFormat')}</span>
-                                <select
-                                  value={image.response_format ?? ''}
-                                  onChange={(event) => patchImage({ response_format: event.target.value })}
-                                  disabled={isSubmittingProvider}
-                                  aria-label={`${config.model_id} ${t('provider.imageResponseFormat')}`}
-                                >
-                                  <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="b64_json">{t('provider.imageOption.b64_json')}</option>
-                                  <option value="url">{t('provider.imageOption.url')}</option>
-                                </select>
-                              </label>
-                              <label className="image-model-field">
-                                <span>{t('provider.imageInputFidelity')}</span>
-                                <select
-                                  value={image.input_fidelity ?? ''}
-                                  onChange={(event) => patchImage({ input_fidelity: event.target.value })}
-                                  disabled={isSubmittingProvider}
-                                  aria-label={`${config.model_id} ${t('provider.imageInputFidelity')}`}
-                                >
-                                  <option value="">{t('provider.imageDefault')}</option>
-                                  <option value="low">{t('provider.imageOption.low')}</option>
-                                  <option value="high">{t('provider.imageOption.high')}</option>
-                                </select>
-                              </label>
-                            </div>
-                          </div>
-                        );
-                      })}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      ))}
                     </>
                   )}
                 </div>
               </>
-            ) : null}
-            {providerForm.provider_type !== 'openai_images' ? (
-              <div className="provider-generic-model-config">
-            <div className="provider-model-config__label">
-              {t('provider.modelConfiguration')}
-              <span>（{t('provider.priceUnit')}）</span>
-            </div>
-            <div className="model-config-list">
-              {providerForm.modelConfigs.length === 0 ? (
-                <div className="model-config-empty">{t('provider.modelConfigurationEmpty')}</div>
-              ) : (
-                <>
-                  <div className="model-config-header" aria-hidden="true">
-                    <span>{t('provider.model')}</span>
-                    <span>{t('provider.capabilities')}</span>
-                    <span>{t('provider.contextSize')}</span>
-                    <span>{t('provider.inputPrice')}</span>
-                    <span>{t('provider.outputPrice')}</span>
-                    <span>{t('provider.cacheWritePrice')}</span>
-                    <span>{t('provider.cacheReadPrice')}</span>
-                  </div>
-                  {providerForm.modelConfigs.map((config, index) => (
-                    <div className="model-config-row" key={config.model_id}>
-                      <strong className="model-config-name" title={config.model_id}>
-                        {config.model_id}
-                      </strong>
-                      <div className="model-capabilities">
-                        {([
-                          ['multimodal', 'provider.multimodal'],
-                          ['thinking', 'provider.thinking'],
-                        ] as const).map(([field, labelKey]) => (
-                          <label className="model-capability-toggle" key={field}>
-                            <span>{t(labelKey)}</span>
-                            <input
-                              type="checkbox"
-                              checked={config[field]}
-                              onChange={(event) => onPatchModelConfig(config.model_id, {
-                                [field]: event.target.checked,
-                              })}
-                              disabled={isSubmittingProvider}
-                              aria-label={`${config.model_id} ${t(labelKey)}`}
-                            />
-                            <span className="model-capability-toggle__track" aria-hidden="true" />
-                          </label>
-                        ))}
-                      </div>
-                      <label className="model-context-field">
-                        <span className="model-price-field__mobile-label">{t('provider.contextSize')}</span>
-                        <span className="model-context-field__input">
-                          <input
-                            id={`provider-model-${index}-context_size`}
-                            type="number"
-                            min="1"
-                            step="1"
-                            inputMode="numeric"
-                            value={config.context_size}
-                            placeholder={String(DEFAULT_CONTEXT_SIZE)}
-                            onChange={(event) => onPatchModelConfig(config.model_id, {
-                              context_size: parseContextSize(event.target.value),
-                            })}
-                            disabled={isSubmittingProvider}
-                            aria-label={`${config.model_id} ${t('provider.contextSize')}`}
-                          />
-                        </span>
-                      </label>
-                      {([
-                        ['input_price', 'provider.inputPrice'],
-                        ['output_price', 'provider.outputPrice'],
-                        ['cache_write_price', 'provider.cacheWritePrice'],
-                        ['cache_read_price', 'provider.cacheReadPrice'],
-                      ] as const).map(([field, labelKey]) => (
-                        <label className="model-price-field" key={field}>
-                          <span className="model-price-field__mobile-label">{t(labelKey)}</span>
-                          <span className="model-price-field__input">
-                            <span aria-hidden="true">$</span>
-                            <input
-                              id={`provider-model-${index}-${field}`}
-                              type="number"
-                              min="0"
-                              step="0.000001"
-                              inputMode="decimal"
-                              value={config[field] ?? ''}
-                              placeholder="0.00"
-                              onChange={(event) => onPatchModelConfig(config.model_id, {
-                                [field]: parseOptionalPrice(event.target.value),
-                              })}
-                              disabled={isSubmittingProvider}
-                              aria-label={`${config.model_id} ${t(labelKey)}`}
-                            />
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-              </div>
-            ) : null}
+            )}
           </div>
         </div>
       </section>
@@ -694,8 +686,13 @@ export function ProviderEditorForm({
 
       {!activeProvider ? (
         <div className="form-actions provider-form-actions">
-          <Button variant="primary" type="submit" disabled={isSubmittingProvider} icon={<Save size={17} />}>
-            {t('provider.create')}
+          <span className="provider-save-hint" role="status">
+            {missing.length
+              ? t('workspace.unfilled', { fields: missing.join(locale === 'zh' ? '、' : ', ') })
+              : extraBodyStatus === 'invalid' ? t('error.invalidJson') : t('workspace.readySave')}
+          </span>
+          <Button variant="primary" type="submit" disabled={isSubmittingProvider || fetchingModels} icon={<Save size={17} />}>
+            {t(isSubmittingProvider ? 'common.saving' : 'workspace.saveProvider')}
           </Button>
         </div>
       ) : null}

@@ -114,6 +114,7 @@ interface ChatComposerProps {
 }
 
 export type ChatComposerHandle = {
+  insertPrompt: (text: string) => void;
   addImageAttachment: (attachment: ImageAttachment) => void;
   restoreQueuedMessage: (message: QueuedChatMessage) => void;
 };
@@ -203,6 +204,10 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   }
 
   useImperativeHandle(ref, () => ({
+    insertPrompt(text) {
+      setDraft((draft) => draft ? `${draft}\n${text}` : text);
+      inputRef.current?.focus();
+    },
     addImageAttachment(attachment) {
       if (!canAttachImages) {
         onUnsupportedImage();
@@ -379,6 +384,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     }
 
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    // Touch keyboards need a newline key. Sending remains explicit via the arrow.
+    if (!event.ctrlKey && !event.metaKey && window.matchMedia?.('(pointer: coarse)').matches) return;
     event.preventDefault();
     if (disabled) return;
     if (isSending && (event.ctrlKey || event.metaKey)) {
@@ -390,7 +397,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
 
   const canSend = Boolean(draft.trim() || attachments.length > 0) && (!attachments.length || canAttachImages);
   return (
-    <form className="composer" ref={formRef} onSubmit={handleSubmit}>
+    <form hidden={disabled && !isSending} className="composer" ref={formRef} onSubmit={handleSubmit}>
       <div
         className={`composer-box${isDraggingFiles ? ' is-dragging-files' : ''}`}
         onDragEnter={handleDragEnter}
@@ -517,7 +524,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
             onChange={(event) => { setDraft(event.target.value); setMentionIndex(0); setMentionsDismissed(false); }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={placeholder}
+            placeholder={window.matchMedia?.('(pointer: coarse)').matches ? t('workspace.phoneMessage') : placeholder}
             aria-label={inputLabel}
             aria-controls={showMentions ? mentionListId : undefined}
             aria-activedescendant={showMentions && filteredMembers.length ? `${mentionListId}-${Math.min(mentionIndex, filteredMembers.length - 1)}` : undefined}
@@ -584,31 +591,28 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   </Menu>
                 ) : null}
               </div>
-            <input
-              ref={fileInputRef}
-              className="composer-file-input"
-              type="file"
-              accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              onChange={(event) => {
-                void addFiles(Array.from(event.target.files ?? []));
-                event.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              className="composer-icon-button composer-add-image"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={disabled}
-              aria-label={t('chat.addImage')}
-              title={t('chat.addImage')}
-            >
-              <ImagePlus size={18} />
-            </button>
-            </div>
-            <div className={`composer-actions${terminalPermissionMode ? ' has-terminal-permission' : ''}`}>
-            {onPlanModeChange ? (
-              <div className="plan-mode-control">
+              <input
+                ref={fileInputRef}
+                className="composer-file-input"
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                onChange={(event) => {
+                  void addFiles(Array.from(event.target.files ?? []));
+                  event.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="composer-icon-button composer-add-image"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={disabled}
+                aria-label={t('chat.addImage')}
+                title={t('chat.addImage')}
+              >
+                <ImagePlus size={18} />
+              </button>
+              {onPlanModeChange ? (
                 <button
                   type="button"
                   className={`thinking-button plan-mode-button${planMode ? ' is-active' : ''}`}
@@ -624,8 +628,9 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                     <span className="plan-mode-switch__thumb" />
                   </span>
                 </button>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
+            <div className={`composer-actions${terminalPermissionMode ? ' has-terminal-permission' : ''}`}>
             {terminalPermissionMode && onTerminalPermissionModeChange ? (
               <div className="thinking-control terminal-permission-control" ref={permissionRef}>
                 <button
@@ -699,6 +704,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
               </button>
             ) : null}
             <Button
+              aria-label={isSending ? t('chat.stop') : t('chat.send')}
+              title={isSending ? t('chat.stop') : t('workspace.sendShortcut')}
               className={`send-button${isSending ? ' is-stopping' : ''}`}
               variant={isSending ? 'danger' : 'primary'}
               type="button"
@@ -713,7 +720,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   formRef.current?.requestSubmit();
                 }
               }}
-              disabled={disabled || (!isSending && (isModelSavePending || isSavingModel || !canSend))}
+              disabled={!isSending && (disabled || isModelSavePending || isSavingModel || !canSend)}
               icon={isSending ? <Square className="stop-icon" size={16} /> : <Send size={17} />}
             >
               {isSending ? t('chat.stop') : t('chat.send')}

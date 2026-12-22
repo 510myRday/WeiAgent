@@ -19,7 +19,10 @@ type UseSerializedAutoSaveOptions<T extends { contextKey: string; serialized: st
   contextKey: string;
   enabled: boolean;
   item: T | null;
-  persist: (item: T) => Promise<void>;
+  invalid?: boolean;
+  /** A normalized snapshot (e.g. masked provider keys) may replace the draft
+   * only when no more recent edit has been queued for this context. */
+  persist: (item: T) => Promise<void | { serialized: string; commit: () => void }>;
   onError?: (error: unknown, attempt: number) => void;
   onSaved?: (item: T) => void | Promise<void>;
   guardUnload?: boolean;
@@ -28,6 +31,7 @@ type UseSerializedAutoSaveOptions<T extends { contextKey: string; serialized: st
 export function useSerializedAutoSave<T extends { contextKey: string; serialized: string }>({
   contextKey,
   enabled,
+  invalid = false,
   item,
   persist,
   onError,
@@ -44,7 +48,7 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
   const persistedSerializedRef = useRef(new Map<string, string>());
   const pendingSavesRef = useRef(new Map<string, T>());
   const retryCountsRef = useRef(new Map<string, number>());
-  const saveInFlightRef = useRef(false);
+  const saveInFlightRef = useRef<T | null>(null);
   const savePromiseRef = useRef<Promise<boolean> | null>(null);
   const debounceTimerRef = useRef<number | undefined>(undefined);
   const debounceContextRef = useRef('');
@@ -70,7 +74,7 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
     if (!nextSave) return true;
 
     pendingSavesRef.current.delete(nextSave.contextKey);
-    saveInFlightRef.current = true;
+    saveInFlightRef.current = nextSave;
     if (isMountedRef.current && activeContextRef.current === nextSave.contextKey) {
       setStatus('saving');
     }
@@ -79,11 +83,16 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
     let saved = false;
     const operation = (async () => {
       try {
-        await persistRef.current(nextSave);
+        const normalized = await persistRef.current(nextSave);
         saved = true;
-        persistedSerializedRef.current.set(nextSave.contextKey, nextSave.serialized);
+        persistedSerializedRef.current.set(nextSave.contextKey, normalized?.serialized ?? nextSave.serialized);
         retryCountsRef.current.delete(nextSave.contextKey);
-        await onSavedRef.current?.(nextSave);
+        // A failed view refresh must never replay a successful write.
+        try {
+          await onSavedRef.current?.(nextSave);
+        } catch (error) {
+          if (isMountedRef.current) onErrorRef.current?.(error, 1);
+        }
         if (
           isMountedRef.current
           && activeContextRef.current === nextSave.contextKey
@@ -98,9 +107,21 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
             debounceTimerRef.current = undefined;
             debounceContextRef.current = '';
           }
+          if (normalized) {
+            latestSerializedRef.current.set(nextSave.contextKey, normalized.serialized);
+            normalized.commit();
+          }
           setStatus('saved');
         }
       } catch (error) {
+        if (saved) {
+          // A local commit failed after the server acknowledged the save.
+          if (isMountedRef.current) {
+            setStatus('error');
+            onErrorRef.current?.(error, 1);
+          }
+          return true;
+        }
         const attempt = (retryCountsRef.current.get(nextSave.contextKey) ?? 0) + 1;
         retryCountsRef.current.set(nextSave.contextKey, attempt);
         const isLatest = latestSerializedRef.current.get(nextSave.contextKey) === nextSave.serialized;
@@ -108,15 +129,15 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
           pendingSavesRef.current.set(nextSave.contextKey, nextSave);
           retryDelay = nextAutoSaveRetryDelay(attempt);
         }
-        if (isMountedRef.current && activeContextRef.current === nextSave.contextKey) {
+        if (isLatest && isMountedRef.current && activeContextRef.current === nextSave.contextKey) {
           setStatus('error');
           onErrorRef.current?.(error, attempt);
         }
       } finally {
-        saveInFlightRef.current = false;
+        saveInFlightRef.current = null;
         if (pendingSavesRef.current.size > 0) {
           const queuedContext = (pendingSavesRef.current.values().next().value as T).contextKey;
-          if (queuedContext !== nextSave.contextKey) {
+          if (queuedContext !== nextSave.contextKey && !retryCountsRef.current.has(queuedContext)) {
             retryDelay = 0;
           }
           if (retryTimerRef.current !== undefined) {
@@ -142,6 +163,12 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
   flushSaveQueueRef.current = flushSaveQueue;
 
   useEffect(() => {
+    if (invalid) {
+      pendingSavesRef.current.delete(contextKey);
+      latestSerializedRef.current.delete(contextKey);
+      setStatus('invalid');
+      return;
+    }
     if (!enabled || !item) return;
 
     const previousSerialized = latestSerializedRef.current.get(item.contextKey);
@@ -150,7 +177,15 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
       retryCountsRef.current.delete(item.contextKey);
     }
 
-    if (persistedSerializedRef.current.get(item.contextKey) === item.serialized) {
+    const saving = saveInFlightRef.current;
+    if (saving?.contextKey === item.contextKey && saving.serialized === item.serialized) {
+      pendingSavesRef.current.delete(item.contextKey);
+      setStatus('saving');
+      return;
+    }
+    // Reverting to the last persisted value while a different write is
+    // in flight requires a compensating write after that request completes.
+    if (saving?.contextKey !== item.contextKey && persistedSerializedRef.current.get(item.contextKey) === item.serialized) {
       pendingSavesRef.current.delete(item.contextKey);
       if (previousSerialized !== item.serialized) {
         setStatus('saved');
@@ -158,6 +193,7 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
       return;
     }
 
+    if (pendingSavesRef.current.get(item.contextKey)?.serialized === item.serialized) return;
     pendingSavesRef.current.set(item.contextKey, item);
     setStatus('pending');
     if (debounceTimerRef.current !== undefined) {
@@ -169,7 +205,7 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
       debounceContextRef.current = '';
       void flushSaveQueueRef.current();
     }, AUTO_SAVE_DELAY_MS);
-  }, [enabled, flushSaveQueue, item]);
+  }, [contextKey, enabled, invalid, item]);
 
   useEffect(() => () => {
     if (debounceContextRef.current === contextKey && debounceTimerRef.current !== undefined) {
@@ -201,15 +237,16 @@ export function useSerializedAutoSave<T extends { contextKey: string; serialized
     clearTimers();
     let saved = await flushSaveQueueRef.current();
     while (saved && pendingSavesRef.current.size > 0) {
+      clearTimers();
       saved = await flushSaveQueueRef.current();
     }
     return saved;
   }, [clearTimers]);
 
   const markPersisted = useCallback((key: string, serialized: string) => {
+    if (saveInFlightRef.current?.contextKey === key || pendingSavesRef.current.has(key)) return;
     persistedSerializedRef.current.set(key, serialized);
     latestSerializedRef.current.set(key, serialized);
-    pendingSavesRef.current.delete(key);
   }, []);
 
   const resetContext = useCallback((key: string, serialized = '') => {

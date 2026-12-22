@@ -132,18 +132,28 @@ export function WebSearchToolSettings({
     persist: async (item) => {
       if (item.scope === 'defaults') {
         const saved = await updateToolDefaults(item.config);
-        setDefaults(withWebSearch(saved));
-        dispatchKeys({ type: 'setAllKeyStatuses', keyStatuses: hydrateKeyStatuses(saved.web_search.sources) });
-        dispatchKeys({ type: 'setKeysDirtyAll', keysDirty: {} });
-        return;
+        const next = withWebSearch(saved);
+        return {
+          serialized: serializeDefaultsForAutosave(next, {}).serialized,
+          commit: () => {
+            setDefaults(next);
+            dispatchKeys({ type: 'setAllKeyStatuses', keyStatuses: hydrateKeyStatuses(next.web_search.sources) });
+            dispatchKeys({ type: 'setKeysDirtyAll', keysDirty: {} });
+          },
+        };
       }
       const saved = await updateAgentToolsConfig(item.agentId, item.overrides);
-      setAgentSettings({
-        ...saved,
-        defaults: withWebSearch(saved.defaults),
-        effective: withWebSearch(saved.effective),
-      });
-      dispatchKeys({ type: 'setAllKeyStatuses', keyStatuses: hydrateKeyStatuses(saved.effective.web_search.sources) });
+      return {
+        serialized: JSON.stringify(saved.overrides),
+        commit: () => {
+          setAgentSettings({
+            ...saved,
+            defaults: withWebSearch(saved.defaults),
+            effective: withWebSearch(saved.effective),
+          });
+          dispatchKeys({ type: 'setAllKeyStatuses', keyStatuses: hydrateKeyStatuses(saved.effective.web_search.sources) });
+        },
+      };
     },
     onError: (error, attempt) => {
       if (attempt === 1) {
@@ -781,7 +791,7 @@ export function WebSearchToolSettings({
         <div className="tool-config-heading">
           <div className="tool-config-heading__main">
             {onBack ? (
-              <IconButton type="button" variant="ghost" className="tool-config-back" onClick={onBack} label={t('tools.backToList')}>
+              <IconButton type="button" variant="ghost" className="tool-config-back" onClick={async () => { if (await flushAutoSave()) onBack(); }} label={t('tools.backToList')}>
                 <ArrowLeft size={18} />
               </IconButton>
             ) : null}

@@ -149,7 +149,12 @@
   color: var(--color-muted);
 }
 
+.search-input > svg, .search-input > button { flex: none; }
+.search-input > button { margin-right: -8px; }
+
 .search-input input {
+  min-width: 0;
+  flex: 1;
   border: none;
   background: transparent;
   padding: 0;
@@ -190,7 +195,7 @@
   position: absolute;
   inset: 0;
   border-radius: var(--radius-round);
-  background: var(--border-strong);
+  background: var(--switch-track);
   transition: background-color var(--duration-fast) var(--ease-standard);
   pointer-events: none;
 }
@@ -202,7 +207,7 @@
   width: 22px;
   height: 22px;
   border-radius: var(--radius-round);
-  background: var(--color-on-primary);
+  background: var(--switch-knob);
   box-shadow: var(--shadow-xs);
   content: '';
   transform: translateY(-50%);
@@ -223,7 +228,7 @@
 }
 
 .toggle-switch:not(.is-disabled):hover .toggle-slider {
-  background: var(--color-primary-border);
+  background: var(--border-hover);
 }
 
 .toggle-switch:where(:not(.is-disabled)) input:checked:hover + .toggle-slider {

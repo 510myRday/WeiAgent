@@ -246,3 +246,102 @@ test('cancelling while create-run is pending cancels the run once its id is avai
   await waitFor(() => expect(api.cancelMessageRun).toHaveBeenCalledWith('run-1'));
   expect(api.streamRunEvents).not.toHaveBeenCalled();
 });
+
+test('selection, running badges and activity share one read per scope during startup', async () => {
+  const { result } = renderConversations();
+  vi.mocked(api.listActiveAgentRuns).mockResolvedValue([runningRun('r', 'conv-b')]);
+  await act(async () => {
+    const load = result.current.loadConversationsForAgent('agent-a');
+    const snapshot = await result.current.refreshUnreadState(['agent-a', 'agent-a']);
+    await load;
+    expect(snapshot?.get('agent-a')).toEqual([conversationA, conversationB]);
+  });
+  expect(api.listConversations).toHaveBeenCalledOnce();
+  expect(api.listActiveAgentRuns).toHaveBeenCalledOnce();
+  expect(result.current.runningConversationIds.has('conv-b')).toBe(true);
+});
+
+test('failed run lookup cannot mark a conversation as finished', async () => {
+  const { result } = renderConversations();
+  const poll = () => act(async () => { await result.current.refreshUnreadState(['agent-a'], true); });
+  vi.mocked(api.listActiveAgentRuns).mockResolvedValueOnce([runningRun('r', 'conv-b')]);
+  await poll();
+  vi.mocked(api.listActiveAgentRuns).mockRejectedValueOnce(new Error('offline'));
+  await poll();
+  expect(result.current.runningConversationIds.has('conv-b')).toBe(true);
+  expect(result.current.unreadConversationIdsByAgent).toEqual({});
+  await poll();
+  expect(result.current.unreadConversationIdsByAgent).toEqual({ 'agent-a': ['conv-b'] });
+});
+
+test('a slow badge poll cannot replace a newer selection load', async () => {
+  const { result } = renderConversations();
+  let resolve!: (value: Conversation[]) => void;
+  vi.mocked(api.listConversations).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  await act(async () => {
+    const stale = result.current.refreshUnreadState(['agent-a']);
+    await result.current.loadConversationsForAgent('agent-a');
+    resolve([]);
+    expect(await stale).toBeUndefined();
+  });
+  expect(result.current.conversations).toHaveLength(2);
+});
+
+test('partial startup does not discard unread baselines for groups', async () => {
+  localStorage.setItem('weiagent:chat-conversation-snapshots:v1', JSON.stringify({ 'conv-a': 0 }));
+  const { result } = renderConversations();
+  await act(async () => {
+    await result.current.refreshUnreadState([], false);
+    await result.current.refreshUnreadState(['group:team']);
+  });
+  expect(result.current.unreadConversationIdsByAgent).toEqual({ 'group:team': ['conv-a'] });
+});
+
+test('new history releases the pagination spinner and ignores a stale page', async () => {
+  const { result } = renderConversations();
+  vi.mocked(api.readConversationMessages).mockResolvedValueOnce({ messages: [], next_cursor: 'older', has_more: true });
+  await act(async () => { await result.current.loadMessages('conv-a'); });
+  let release!: () => void;
+  vi.mocked(api.readConversationMessages).mockImplementationOnce(async () => {
+    await new Promise<void>((done) => { release = done; });
+    return { messages: [historyMessage('old', 'user', 'old')], has_more: false };
+  });
+  let page!: Promise<boolean>;
+  act(() => { page = result.current.loadOlderMessages('conv-a'); });
+  expect(result.current.isLoadingOlderMessages).toBe(true);
+  await act(async () => { await result.current.loadMessages('conv-a', true); });
+  expect(result.current.isLoadingOlderMessages).toBe(false);
+  await act(async () => {
+    release();
+    expect(await page).toBe(false);
+  });
+  expect(result.current.messages).toEqual([]);
+});
+
+test('finishing a deletion cannot clear a newly selected transcript', async () => {
+  const { result } = renderConversations();
+  act(() => result.current.selectConversation('conv-a'));
+  let release!: () => void;
+  vi.mocked(api.deleteConversation).mockReturnValueOnce(new Promise<void>((done) => { release = done; }));
+  vi.mocked(api.listConversations).mockResolvedValueOnce([conversationB]);
+  const deletion = result.current.removeConversation('conv-a', 'agent-a');
+  act(() => result.current.selectConversation('conv-b'));
+  const message = { ...historyMessage('b', 'user', 'keep'), conversation_id: 'conv-b' };
+  vi.mocked(api.readConversationMessages).mockResolvedValueOnce({ messages: [message], has_more: false });
+  await act(async () => { await result.current.loadMessages('conv-b'); });
+  await act(async () => { release(); await deletion; });
+  expect(result.current.activeConversationId).toBe('conv-b');
+  expect(result.current.messages[0]?.content).toBe('keep');
+});
+
+test('late creation does not move selection back from another conversation', async () => {
+  const { result } = renderConversations();
+  act(() => result.current.selectConversation('conv-a'));
+  let release!: (value: Conversation) => void;
+  vi.mocked(api.createConversation).mockReturnValueOnce(new Promise((done) => { release = done; }));
+  const creation = result.current.createNewConversation('agent-a');
+  act(() => result.current.selectConversation('conv-b'));
+  await act(async () => { release({ ...conversationA, id: 'new' }); await creation; });
+  expect(result.current.activeConversationId).toBe('conv-b');
+  expect(result.current.conversations[0]?.id).toBe('new');
+});

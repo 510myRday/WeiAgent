@@ -1,13 +1,7 @@
+import '../../styles/configuration.css';
 import { lazy, Suspense, useState, useEffect, useRef, useMemo, FormEvent } from 'react';
 import {
-  ArrowLeft,
-  KeyRound,
-  Network,
-  MessageSquare,
-  Plus,
-  Server,
-  Brain,
-  Trash2,
+  ArrowLeft, LayoutTemplate, Plus, Trash2,
 } from 'lucide-react';
 
 import type {
@@ -22,7 +16,7 @@ import type {
 import type { AgentToolsConfig } from '../../toolTypes';
 import { fetchModels, fetchModelsForProvider, listIpProxies, readToolDefaults, updateToolDefaults } from '../../api';
 import { useBeforeUnloadGuard } from '../../hooks';
-import { nextAutoSaveRetryDelay, useSerializedAutoSave } from '../../hooks/useSerializedAutoSave';
+import { useSerializedAutoSave } from '../../hooks/useSerializedAutoSave';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
 import { AutoSaveIndicator, Button, FormField, ListItem, PaneHeader, useFeedback } from '../../components/ui';
@@ -37,8 +31,6 @@ import {
 import { protocolPresetByType, providerTemplateById } from './settings-panel/providerTemplates';
 import type { ProviderTemplateId } from './settings-panel/providerTemplates';
 import {
-  PROVIDER_AUTO_SAVE_DELAY_MS,
-  RUNTIME_AUTO_SAVE_DELAY_MS,
   buildProviderPayload,
   commitPendingApiKeys,
   defaultProviderForm,
@@ -54,14 +46,11 @@ import {
   syncModelConfigs,
 } from './settings-panel/settingsPanelUtils';
 import type {
-  PendingProviderSave,
-  PendingRuntimeSave,
-  ProviderAutoSaveStatus,
   ProviderForm,
-  RuntimeAutoSaveStatus,
 } from './settings-panel/settingsPanelUtils';
 import { AgentSection, RuntimeSection } from './settings-panel/RuntimeSettingsSections';
 import { serializeDefaultsForAutosave } from './web-search/utils';
+import { settingsNavigation } from '../../components/layout/settingsNavigation';
 import { ProviderEditorForm } from './settings-panel/ProviderEditorForm';
 import { ProviderTemplateDialog } from './settings-panel/ProviderTemplateDialog';
 
@@ -116,13 +105,11 @@ export function SettingsPanel({
   const [providerForm, setProviderForm] = useState(
     () => loadNewProviderDraft()?.form ?? defaultProviderForm,
   );
-  const [isSubmittingProvider, setIsSubmittingProvider] = useState(false);
+  const [creatingProvider, setIsSubmittingProvider] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [runtimeDirty, setRuntimeDirty] = useState(false);
-  const [autoSaveStatus, setAutoSaveStatus] = useState<RuntimeAutoSaveStatus>('idle');
   const [providerDirty, setProviderDirty] = useState(false);
-  const [providerAutoSaveStatus, setProviderAutoSaveStatus] = useState<ProviderAutoSaveStatus>('idle');
   const [advancedOpen, setAdvancedOpen] = useState(
     () => Boolean(loadNewProviderDraft()?.form.extraBodyText.trim()),
   );
@@ -141,28 +128,7 @@ export function SettingsPanel({
   const [toolDefaultsRequestKey, setToolDefaultsRequestKey] = useState(0);
   const [toolDefaultsReady, setToolDefaultsReady] = useState(false);
 
-  const latestSerializedRef = useRef('');
-  const persistedSerializedRef = useRef('');
-  const pendingSaveRef = useRef<PendingRuntimeSave | null>(null);
-  const saveInFlightRef = useRef(false);
-  const saveRetryCountRef = useRef(0);
-  const saveTimerRef = useRef<number | undefined>(undefined);
-  const retryTimerRef = useRef<number | undefined>(undefined);
-  const isMountedRef = useRef(true);
-  const onSettingsSaveRef = useRef(onSettingsSave);
   const providerLoadedIdRef = useRef<string | null>(null);
-  const activeProviderIdRef = useRef(activeProviderId);
-  const providerLatestSerializedByIdRef = useRef(new Map<string, string>());
-  const providerPersistedSerializedByIdRef = useRef(new Map<string, string>());
-  const pendingProviderSaveRef = useRef<PendingProviderSave | null>(null);
-  const providerSaveInFlightRef = useRef(false);
-  const providerSaveRetryCountRef = useRef(0);
-  const providerSaveTimerRef = useRef<number | undefined>(undefined);
-  const providerRetryTimerRef = useRef<number | undefined>(undefined);
-  const onProviderEditRef = useRef(onProviderEdit);
-  const flushRuntimeSaveQueueRef = useRef<() => Promise<void>>(() => Promise.resolve());
-  const flushProviderSaveQueueRef = useRef<() => Promise<void>>(() => Promise.resolve());
-
   const toolDefaultsSaveItem = useMemo<PendingToolDefaultsSave | null>(() => {
     if (!toolDefaultsReady || !toolDefaults) return null;
     const { serialized, payload } = serializeDefaultsForAutosave(toolDefaults, {});
@@ -183,7 +149,10 @@ export function SettingsPanel({
     item: toolDefaultsSaveItem,
     persist: async (item) => {
       const updated = await updateToolDefaults(item.payload);
-      setToolDefaults(updated);
+      return {
+        serialized: serializeDefaultsForAutosave(updated, {}).serialized,
+        commit: () => setToolDefaults(updated),
+      };
     },
     onError: (cause, attempt) => {
       if (attempt === 1) {
@@ -195,52 +164,77 @@ export function SettingsPanel({
     },
   });
 
-  onSettingsSaveRef.current = onSettingsSave;
-  onProviderEditRef.current = onProviderEdit;
-  activeProviderIdRef.current = activeProviderId;
+  const runtimeItem = useMemo(() => {
+    if (!runtimeDirty || !isValidRuntimeSettings(settingsForm)) return null;
+    return { contextKey: 'runtime', serialized: serializeRuntimeSettings(settingsForm), payload: settingsForm };
+  }, [runtimeDirty, settingsForm]);
+  const {
+    status: autoSaveStatus, retryNow: retryRuntimeSaveNow, markPersisted: markRuntimePersisted,
+  } = useSerializedAutoSave({
+    contextKey: 'runtime',
+    enabled: runtimeDirty,
+    invalid: runtimeDirty && !runtimeItem,
+    item: runtimeItem,
+    persist: async ({ payload }) => {
+      const saved = await onSettingsSave(payload);
+      return { serialized: serializeRuntimeSettings(saved), commit: () => setRuntimeDirty(false) };
+    },
+    onError: (cause, attempt) => {
+      if (attempt === 1) toast.error(userErrorMessage(cause, {
+        summary: t('error.settingsSaveFailed'), recovery: t('error.retryConnection'),
+      }));
+    },
+  });
+  useEffect(() => {
+    if (!runtimeDirty && isValidRuntimeSettings(settingsForm)) {
+      markRuntimePersisted('runtime', serializeRuntimeSettings(settingsForm));
+    }
+  }, [markRuntimePersisted, runtimeDirty, settingsForm]);
 
-  useBeforeUnloadGuard(
-    runtimeDirty
-    || autoSaveStatus === 'pending'
-    || autoSaveStatus === 'saving'
-    || autoSaveStatus === 'error'
-    || toolDefaultsAutoSaveStatus === 'pending'
-    || toolDefaultsAutoSaveStatus === 'saving'
-    || toolDefaultsAutoSaveStatus === 'error'
-    || providerDirty
-    || providerAutoSaveStatus === 'pending'
-    || providerAutoSaveStatus === 'saving'
-    || providerAutoSaveStatus === 'error',
-  );
+  const editingProvider = Boolean(providerDirty && activeProviderId && providerLoadedIdRef.current === activeProviderId);
+  const providerItem = useMemo(() => {
+    if (!editingProvider) return null;
+    const payload = buildProviderPayload(providerForm);
+    return payload ? { contextKey: activeProviderId, serialized: serializeProviderForm(providerForm), payload } : null;
+  }, [activeProviderId, editingProvider, providerForm]);
+  const {
+    status: providerAutoSaveStatus, setStatus: setProviderAutoSaveStatus,
+    retryNow: retryProviderSaveNow, markPersisted: markProviderPersisted, resetContext: resetProvider,
+  } = useSerializedAutoSave({
+    contextKey: activeProviderId,
+    enabled: editingProvider,
+    invalid: editingProvider && !providerItem,
+    item: providerItem,
+    persist: async ({ contextKey, payload, serialized }) => {
+      const updated = await onProviderEdit(contextKey, payload);
+      // Preserve JSON formatting and any uncommitted input. Only apply the
+      // server's masked keys when this is still the latest draft.
+      const form = formFromSerializedSnapshot(serialized);
+      if (updated) {
+        form.apiKeys = [...(updated.masked_api_keys ?? [])];
+        form.key_strategy = updated.key_strategy ?? 'failover';
+      }
+      return {
+        serialized: serializeProviderForm(form),
+        commit: () => {
+          setProviderForm((current) => ({ ...form, newKeyText: current.newKeyText }));
+          setShowApiKey(false);
+          setProviderDirty(false);
+        },
+      };
+    },
+    onError: (cause, attempt) => {
+      if (attempt === 1) toast.error(userErrorMessage(cause, {
+        summary: t('error.providerSaveFailed'), recovery: t('error.checkProviderFields'),
+      }));
+    },
+  });
+  const isSubmittingProvider = creatingProvider || providerAutoSaveStatus === 'saving';
+  useBeforeUnloadGuard(autoSaveStatus === 'invalid' || providerAutoSaveStatus === 'invalid');
 
   const activeProvider = providers.find((provider) => provider.id === activeProviderId);
   const selectedProviderTemplate = providerTemplateById[selectedProviderTemplateId];
   const providerConnectionLocked = !activeProvider && selectedProviderTemplate.fixed;
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      if (saveTimerRef.current !== undefined) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = undefined;
-      }
-      if (retryTimerRef.current !== undefined) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = undefined;
-      }
-      if (providerSaveTimerRef.current !== undefined) {
-        window.clearTimeout(providerSaveTimerRef.current);
-        providerSaveTimerRef.current = undefined;
-      }
-      if (providerRetryTimerRef.current !== undefined) {
-        window.clearTimeout(providerRetryTimerRef.current);
-        providerRetryTimerRef.current = undefined;
-      }
-      void flushRuntimeSaveQueueRef.current();
-      void flushProviderSaveQueueRef.current();
-    };
-  }, []);
 
   useEffect(() => {
     setActiveSection(initialSection);
@@ -302,15 +296,6 @@ export function SettingsPanel({
     if (activeProviderId && !activeProvider) return;
     providerLoadedIdRef.current = activeProviderId;
 
-    if (providerSaveTimerRef.current !== undefined) {
-      window.clearTimeout(providerSaveTimerRef.current);
-      providerSaveTimerRef.current = undefined;
-    }
-    if (providerRetryTimerRef.current !== undefined) {
-      window.clearTimeout(providerRetryTimerRef.current);
-      providerRetryTimerRef.current = undefined;
-    }
-
     if (!activeProvider) {
       const draft = loadNewProviderDraft();
       setProviderForm(draft?.form ?? defaultProviderForm);
@@ -329,9 +314,8 @@ export function SettingsPanel({
     setProviderAutoSaveStatus('idle');
     setAdvancedOpen(Boolean(nextForm.extraBodyText.trim()));
     setSelectedProviderTemplateId('custom');
-    providerLatestSerializedByIdRef.current.set(activeProvider.id, serialized);
-    providerPersistedSerializedByIdRef.current.set(activeProvider.id, serialized);
-  }, [activeProvider, activeProviderId]);
+    markProviderPersisted(activeProvider.id, serialized);
+  }, [activeProvider, activeProviderId, markProviderPersisted, setProviderAutoSaveStatus]);
 
   useEffect(() => {
     if (!pendingProviderTemplateId || activeProviderId) return;
@@ -343,7 +327,7 @@ export function SettingsPanel({
     setAdvancedOpen(false);
     setSelectedProviderTemplateId(template.id);
     setPendingProviderTemplateId(null);
-  }, [activeProviderId, pendingProviderTemplateId, t]);
+  }, [activeProviderId, pendingProviderTemplateId, setProviderAutoSaveStatus, t]);
 
   // Mirror the unsaved "create provider" form into a module-level draft so it
   // survives navigating to other pages before the user clicks create. The draft
@@ -353,279 +337,6 @@ export function SettingsPanel({
     if (activeProviderId || pendingProviderTemplateId) return;
     saveNewProviderDraft({ form: providerForm, templateId: selectedProviderTemplateId });
   }, [activeProviderId, pendingProviderTemplateId, providerForm, selectedProviderTemplateId]);
-
-  // Seed persisted snapshot once settings become valid (initial load / external refresh).
-  useEffect(() => {
-    if (!isValidRuntimeSettings(settingsForm)) return;
-    const serialized = serializeRuntimeSettings(settingsForm);
-    if (!persistedSerializedRef.current) {
-      persistedSerializedRef.current = serialized;
-      latestSerializedRef.current = serialized;
-      setAutoSaveStatus('idle');
-      return;
-    }
-    // External updates (avatar/language via Sidebar, successful save response) keep snapshot in sync
-    // when the user is not actively editing runtime fields.
-    if (!runtimeDirty && pendingSaveRef.current === null && !saveInFlightRef.current) {
-      persistedSerializedRef.current = serialized;
-      latestSerializedRef.current = serialized;
-    }
-  }, [runtimeDirty, settingsForm]);
-
-  useEffect(() => {
-    if (!runtimeDirty) return;
-
-    if (!isValidRuntimeSettings(settingsForm)) {
-      setAutoSaveStatus('invalid');
-      if (saveTimerRef.current !== undefined) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = undefined;
-      }
-      pendingSaveRef.current = null;
-      return;
-    }
-
-    const serialized = serializeRuntimeSettings(settingsForm);
-    if (latestSerializedRef.current !== serialized) {
-      saveRetryCountRef.current = 0;
-    }
-    latestSerializedRef.current = serialized;
-
-    if (persistedSerializedRef.current === serialized) {
-      pendingSaveRef.current = null;
-      setRuntimeDirty(false);
-      setAutoSaveStatus('saved');
-      return;
-    }
-
-    pendingSaveRef.current = {
-      serialized,
-      payload: { ...settingsForm },
-    };
-    setAutoSaveStatus('pending');
-    if (saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current);
-    }
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = undefined;
-      void flushRuntimeSaveQueueRef.current();
-    }, RUNTIME_AUTO_SAVE_DELAY_MS);
-  }, [runtimeDirty, settingsForm]);
-
-  useEffect(() => {
-    if (!providerDirty || !activeProviderId) return;
-
-    const serialized = serializeProviderForm(providerForm);
-    if (providerLatestSerializedByIdRef.current.get(activeProviderId) !== serialized) {
-      providerSaveRetryCountRef.current = 0;
-    }
-    providerLatestSerializedByIdRef.current.set(activeProviderId, serialized);
-
-    if (providerPersistedSerializedByIdRef.current.get(activeProviderId) === serialized) {
-      pendingProviderSaveRef.current = null;
-      setProviderDirty(false);
-      setProviderAutoSaveStatus('saved');
-      return;
-    }
-
-    const payload = buildProviderPayload(providerForm);
-    if (!payload) {
-      setProviderAutoSaveStatus('invalid');
-      if (providerSaveTimerRef.current !== undefined) {
-        window.clearTimeout(providerSaveTimerRef.current);
-        providerSaveTimerRef.current = undefined;
-      }
-      if (pendingProviderSaveRef.current?.providerId === activeProviderId) {
-        pendingProviderSaveRef.current = null;
-      }
-      return;
-    }
-
-    pendingProviderSaveRef.current = {
-      providerId: activeProviderId,
-      serialized,
-      payload,
-    };
-    setProviderAutoSaveStatus('pending');
-    if (providerSaveTimerRef.current !== undefined) {
-      window.clearTimeout(providerSaveTimerRef.current);
-    }
-    providerSaveTimerRef.current = window.setTimeout(() => {
-      providerSaveTimerRef.current = undefined;
-      void flushProviderSaveQueueRef.current();
-    }, PROVIDER_AUTO_SAVE_DELAY_MS);
-  }, [activeProviderId, providerDirty, providerForm]);
-
-  async function flushRuntimeSaveQueue() {
-    if (saveInFlightRef.current || !pendingSaveRef.current) return;
-    const pending = pendingSaveRef.current;
-    pendingSaveRef.current = null;
-    saveInFlightRef.current = true;
-    if (isMountedRef.current) {
-      setAutoSaveStatus('saving');
-    }
-
-    let retryDelay = 0;
-    try {
-      const updated = await onSettingsSaveRef.current(pending.payload);
-      const updatedSerialized = serializeRuntimeSettings(updated);
-      persistedSerializedRef.current = updatedSerialized;
-      saveRetryCountRef.current = 0;
-      if (isMountedRef.current && latestSerializedRef.current === pending.serialized) {
-        latestSerializedRef.current = updatedSerialized;
-        const queuedSave = pendingSaveRef.current as PendingRuntimeSave | null;
-        if (queuedSave?.serialized === pending.serialized) {
-          pendingSaveRef.current = null;
-        }
-        if (saveTimerRef.current !== undefined) {
-          window.clearTimeout(saveTimerRef.current);
-          saveTimerRef.current = undefined;
-        }
-        setRuntimeDirty(false);
-        setAutoSaveStatus('saved');
-      }
-    } catch (cause) {
-      const attempt = saveRetryCountRef.current + 1;
-      saveRetryCountRef.current = attempt;
-      if (latestSerializedRef.current === pending.serialized) {
-        pendingSaveRef.current = pending;
-        retryDelay = nextAutoSaveRetryDelay(attempt);
-      }
-      if (isMountedRef.current) {
-        setAutoSaveStatus('error');
-        if (attempt === 1) {
-          toast.error(userErrorMessage(cause, {
-            summary: t('error.settingsSaveFailed'),
-            recovery: t('error.retryConnection'),
-          }));
-        }
-      }
-    } finally {
-      saveInFlightRef.current = false;
-      if (pendingSaveRef.current) {
-        if (retryTimerRef.current !== undefined) {
-          window.clearTimeout(retryTimerRef.current);
-        }
-        retryTimerRef.current = window.setTimeout(() => {
-          retryTimerRef.current = undefined;
-          void flushRuntimeSaveQueueRef.current();
-        }, retryDelay);
-      }
-    }
-  }
-
-  function retryRuntimeSaveNow() {
-    if (saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = undefined;
-    }
-    if (retryTimerRef.current !== undefined) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = undefined;
-    }
-    void flushRuntimeSaveQueueRef.current();
-  }
-
-  async function flushProviderSaveQueue() {
-    if (providerSaveInFlightRef.current || !pendingProviderSaveRef.current) return;
-    const pending = pendingProviderSaveRef.current;
-    pendingProviderSaveRef.current = null;
-    providerSaveInFlightRef.current = true;
-    if (isMountedRef.current) {
-      setIsSubmittingProvider(true);
-      if (activeProviderIdRef.current === pending.providerId) {
-        setProviderAutoSaveStatus('saving');
-      }
-    }
-
-    let retryDelay = 0;
-    try {
-      const updated = await onProviderEditRef.current(pending.providerId, pending.payload);
-      providerSaveRetryCountRef.current = 0;
-
-      // Restore from the draft snapshot we just saved. Do NOT rebuild from the API
-      // response: that used to replace the textarea with placeholder text when
-      // extra_body came back as null/{} or with different formatting.
-      if (
-        isMountedRef.current
-        && activeProviderIdRef.current === pending.providerId
-        && providerLatestSerializedByIdRef.current.get(pending.providerId) === pending.serialized
-      ) {
-        // Keys are the exception: newly added plaintext keys must be swapped
-        // for the server's masked entries so they never linger in the form.
-        const nextForm = {
-          ...formFromSerializedSnapshot(pending.serialized),
-          ...(updated ? {
-            apiKeys: [...(updated.masked_api_keys ?? [])],
-            key_strategy: updated.key_strategy ?? 'failover',
-          } : {}),
-        };
-        const nextSerialized = serializeProviderForm(nextForm);
-        providerLatestSerializedByIdRef.current.set(pending.providerId, nextSerialized);
-        providerPersistedSerializedByIdRef.current.set(pending.providerId, nextSerialized);
-
-        const queuedSave = pendingProviderSaveRef.current as PendingProviderSave | null;
-        if (queuedSave?.serialized === pending.serialized) {
-          pendingProviderSaveRef.current = null;
-        }
-        if (providerSaveTimerRef.current !== undefined) {
-          window.clearTimeout(providerSaveTimerRef.current);
-          providerSaveTimerRef.current = undefined;
-        }
-        setProviderForm((current) => ({ ...nextForm, newKeyText: current.newKeyText }));
-        setShowApiKey(false);
-        setProviderDirty(false);
-        setProviderAutoSaveStatus('saved');
-      } else {
-        providerPersistedSerializedByIdRef.current.set(pending.providerId, pending.serialized);
-      }
-    } catch (cause) {
-      const attempt = providerSaveRetryCountRef.current + 1;
-      providerSaveRetryCountRef.current = attempt;
-      if (providerLatestSerializedByIdRef.current.get(pending.providerId) === pending.serialized) {
-        pendingProviderSaveRef.current = pending;
-        retryDelay = nextAutoSaveRetryDelay(attempt);
-      }
-      if (isMountedRef.current && activeProviderIdRef.current === pending.providerId) {
-        setProviderAutoSaveStatus('error');
-        if (attempt === 1) {
-          toast.error(userErrorMessage(cause, {
-            summary: t('error.providerSaveFailed'),
-            recovery: t('error.checkProviderFields'),
-          }));
-        }
-      }
-    } finally {
-      providerSaveInFlightRef.current = false;
-      if (isMountedRef.current) {
-        setIsSubmittingProvider(false);
-      }
-      if (pendingProviderSaveRef.current) {
-        if (providerRetryTimerRef.current !== undefined) {
-          window.clearTimeout(providerRetryTimerRef.current);
-        }
-        providerRetryTimerRef.current = window.setTimeout(() => {
-          providerRetryTimerRef.current = undefined;
-          void flushProviderSaveQueueRef.current();
-        }, retryDelay);
-      }
-    }
-  }
-
-  flushRuntimeSaveQueueRef.current = flushRuntimeSaveQueue;
-  flushProviderSaveQueueRef.current = flushProviderSaveQueue;
-
-  function retryProviderSaveNow() {
-    if (providerSaveTimerRef.current !== undefined) {
-      window.clearTimeout(providerSaveTimerRef.current);
-      providerSaveTimerRef.current = undefined;
-    }
-    if (providerRetryTimerRef.current !== undefined) {
-      window.clearTimeout(providerRetryTimerRef.current);
-      providerRetryTimerRef.current = undefined;
-    }
-    void flushProviderSaveQueueRef.current();
-  }
 
   function patchRuntimeSettings(patch: Partial<AppSettings>) {
     onSettingsFormChange({ ...settingsForm, ...patch });
@@ -646,30 +357,36 @@ export function SettingsPanel({
 
   function changeProviderForm(updater: (current: ProviderForm) => ProviderForm) {
     setProviderForm(updater);
-    if (activeProviderIdRef.current) {
+    if (activeProviderId) {
       setProviderDirty(true);
     }
   }
 
-  function handleProviderChange(id: string) {
-    if (id) {
-      clearNewProviderDraft();
-    }
-    if (providerSaveTimerRef.current !== undefined) {
-      window.clearTimeout(providerSaveTimerRef.current);
-      providerSaveTimerRef.current = undefined;
-      void flushProviderSaveQueueRef.current();
-    }
+  function confirmDraftReplacement() {
+    if (activeProviderId) return true;
+    const template = selectedProviderTemplate;
+    const initial = providerTemplateToForm(template, template.fixed ? t(template.labelKey) : '');
+    if (!providerForm.newKeyText.trim() && serializeProviderForm(providerForm) === serializeProviderForm(initial)) return true;
+    return confirm({
+      title: t('workspace.replaceProvider'),
+      message: t('workspace.replaceProviderHint'),
+      confirmLabel: t('workspace.switchProvider'),
+      tone: 'danger',
+    });
+  }
+
+  async function handleProviderChange(id: string) {
+    if (id && !await confirmDraftReplacement()) return;
+    clearNewProviderDraft();
     onProviderChange(id);
   }
 
-  function handleProviderTemplateSelect(templateId: ProviderTemplateId) {
+  async function handleProviderTemplateSelect(templateId: ProviderTemplateId) {
+    if (!await confirmDraftReplacement()) return;
     setProviderTemplateDialogOpen(false);
     clearNewProviderDraft();
     setPendingProviderTemplateId(templateId);
-    if (activeProviderId) {
-      handleProviderChange('');
-    }
+    if (activeProviderId) onProviderChange('');
   }
 
   async function handleProviderSubmit(e: FormEvent<HTMLFormElement>) {
@@ -718,6 +435,7 @@ export function SettingsPanel({
     if (!confirmed) return;
     try {
       await onProviderRemove(activeProvider.id);
+      resetProvider(activeProvider.id);
       toast.success(t('notification.providerDeleted'));
     } catch (cause) {
       toast.error(userErrorMessage(cause, {
@@ -828,55 +546,32 @@ export function SettingsPanel({
               title={t('settings.areaTitle')}
             />
             <div className="list-stack">
-              <ListItem
-                type="button"
-                active={activeSection === 'runtime'}
-                title={t('settings.title')}
-                subtitle={t('settings.description')}
-                leading={<Server size={18} />}
-                onClick={() => changeSection('runtime')}
-              />
-              <ListItem
-                type="button"
-                active={activeSection === 'agent'}
-                title={t('settings.agentTitle')}
-                subtitle={t('settings.agentDescription')}
-                leading={<Brain size={18} />}
-                onClick={() => changeSection('agent')}
-              />
-              <ListItem
-                type="button"
-                active={activeSection === 'providers'}
-                title={t('provider.title')}
-                subtitle={t('provider.description')}
-                leading={<KeyRound size={18} />}
-                onClick={() => changeSection('providers')}
-              />
-              <ListItem
-                type="button"
-                active={activeSection === 'proxies'}
-                title={t('ipProxy.title')}
-                subtitle={t('ipProxy.description')}
-                leading={<Network size={18} />}
-                onClick={() => changeSection('proxies')}
-              />
-              <ListItem
-                type="button"
-                active={activeSection === 'channels'}
-                title={t('channels.title')}
-                subtitle={t('channels.navDescription')}
-                leading={<MessageSquare size={18} />}
-                onClick={() => changeSection('channels')}
-              />
+              {(['general', 'connections'] as const).map((group) => (
+                <section key={group} className="settings-nav-group">
+                  <h3>{t(group === 'general' ? 'workspace.general' : 'workspace.connections')}</h3>
+                  {settingsNavigation.filter(({ key }) => (key === 'runtime' || key === 'agent') === (group === 'general')).map(({ key, title, summary, icon: Icon }) => (
+                    <ListItem
+                      key={key}
+                      type="button"
+                      active={activeSection === key}
+                      aria-current={activeSection === key ? 'page' : undefined}
+                      title={t(title)}
+                      subtitle={t(summary)}
+                      leading={<Icon size={18} />}
+                      onClick={() => changeSection(key)}
+                    />
+                  ))}
+                </section>
+              ))}
             </div>
           </div>
         )}
         main={(
-          <div className={`main-pane config-main${activeSection === 'proxies' ? ' ip-proxy-main' : ''}`}>
+          <div className={`main-pane config-main settings-${activeSection}${activeSection === 'proxies' ? ' ip-proxy-main' : ''}`}>
           <PaneHeader
             variant="page"
             leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
-            eyebrow={t('settings.areaTitle')}
+
             title={activeSection === 'runtime'
               ? t('settings.title')
               : activeSection === 'agent'
@@ -885,9 +580,11 @@ export function SettingsPanel({
                 : activeSection === 'providers' ? (
                   <span className="provider-page-title">
                     {t('provider.title')}
-                    <span className="mini-status-badge provider-title-count">
-                      {t('provider.configuredCount', { count: providers.length })}
-                    </span>
+                    {providers.length > 0 && (
+                      <span className="mini-status-badge provider-title-count">
+                        {t('provider.configuredCount', { count: providers.length })}
+                      </span>
+                    )}
                   </span>
                 ) : (
                   <span className="provider-page-title">
@@ -902,13 +599,13 @@ export function SettingsPanel({
               : activeSection === 'agent'
                 ? t('settings.agentDescription')
                 : activeSection === 'providers'
-                  ? t('provider.description')
+                  ? t(activeProvider ? 'provider.description' : 'workspace.providerHint')
                   : activeSection === 'channels' ? t('channels.description')
                   : t('ipProxy.description')}
             actions={activeSection === 'providers'
               ? activeProvider
                 ? <AutoSaveIndicator status={providerAutoSaveStatus} t={t} onRetry={retryProviderSaveNow} />
-                : <span className="model-note-badge">{t('ux.createToSave')}</span>
+                : undefined
               : (activeSection === 'proxies' || activeSection === 'channels')
                 ? undefined
                 : <AutoSaveIndicator
@@ -940,6 +637,7 @@ export function SettingsPanel({
           ) : (
             <div className="provider-page">
               <div className="form-card provider-picker-bar">
+                {providers.length > 0 ? (
                 <FormField label={t('provider.currentProvider')} htmlFor="provider-picker">
                   <select
                     id="provider-picker"
@@ -956,6 +654,12 @@ export function SettingsPanel({
                     ))}
                   </select>
                 </FormField>
+                ) : (
+                  <div className="provider-welcome">
+                    <strong>{t('workspace.selectTemplate')}</strong>
+                    <p>{t('workspace.templatesHint')}</p>
+                  </div>
+                )}
                 <div className="provider-picker-actions">
                   <Button
                     variant="secondary"
@@ -963,9 +667,10 @@ export function SettingsPanel({
                     onClick={() => {
                       setProviderTemplateDialogOpen(true);
                     }}
-                    icon={<Plus size={16} />}
+                    icon={activeProvider ? <Plus size={16} /> : <LayoutTemplate size={16} />}
+                    disabled={isSubmittingProvider}
                   >
-                    {t('provider.create')}
+                    {t(activeProvider ? 'provider.create' : 'workspace.template')}
                   </Button>
                   {activeProvider ? (
                     <Button
@@ -982,6 +687,7 @@ export function SettingsPanel({
               </div>
 
               <ProviderEditorForm
+                key={activeProvider?.id ?? "new"}
                 providerForm={providerForm}
                 activeProvider={activeProvider}
                 isSubmittingProvider={isSubmittingProvider}

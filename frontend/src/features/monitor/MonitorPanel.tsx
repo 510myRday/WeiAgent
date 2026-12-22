@@ -1,3 +1,5 @@
+import '../../styles/features/llm-logs.css';
+import '../../styles/features/monitor.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
@@ -692,11 +694,11 @@ export function MonitorPanel({
               {t('common.back')}
             </Button>
           )}
-          eyebrow={t('llmLogs.navTitle')}
+
           title={mainTitle}
           description={mainDescription}
           actions={(
-            <span className="model-note-badge monitor-header-hint" title={t('llmLogs.dashboardHint')}>
+            <span className="monitor-header-hint" title={t('llmLogs.dashboardHint')}>
               {t('llmLogs.dashboardHint')}
             </span>
           )}
@@ -714,6 +716,7 @@ export function MonitorPanel({
                   <button
                     key={key}
                     type="button"
+                    aria-pressed={dateRange === key}
                     className={`monitor-range-btn${dateRange === key ? ' is-active' : ''}`}
                     onClick={() => {
                       setDateRange(key);
@@ -938,13 +941,13 @@ export function MonitorPanel({
                     : t('llmLogs.noPayloadHint');
                   return (
                     <tr key={log.id}>
-                      <td>
+                      <td data-field="time" data-label={t('llmLogs.time')}>
                         <span className="monitor-time-cell mono">
                           <span className="monitor-time-date">{date}</span>
                           <span className="monitor-time-clock">{time}</span>
                         </span>
                       </td>
-                      <td>
+                      <td data-field="agent" data-label={t('llmLogs.agent')}>
                         <span className="monitor-agent-cell">
                           <AvatarBadge
                             icon={agent?.avatar_icon ?? 'bot'}
@@ -955,18 +958,18 @@ export function MonitorPanel({
                           <span>{agentName}</span>
                         </span>
                       </td>
-                      <td>
+                      <td data-field="model" data-label={t('llmLogs.model')}>
                         <span className="monitor-model-cell">
                           <span className="monitor-model-provider">{log.provider_name}</span>
                           <span className="monitor-model-id mono">{log.model_id}</span>
                         </span>
                       </td>
-                      <td>
+                      <td data-field="status" data-label={t('llmLogs.status')}>
                         <StatusBadge status={log.raw_status} unknownLabel={t('llmLogs.unknown')} />
                       </td>
-                      <td><LatencyBadge ms={log.first_token_ms} t={t} /></td>
-                      <td><LatencyBadge ms={log.duration_ms} t={t} /></td>
-                      <td>
+                      <td data-field="firstToken" data-label={t('llmLogs.firstToken')}><LatencyBadge ms={log.first_token_ms} t={t} /></td>
+                      <td data-field="duration" data-label={t('llmLogs.duration')}><LatencyBadge ms={log.duration_ms} t={t} /></td>
+                      <td data-field="tokensIO" data-label={t('llmLogs.tokensIO')}>
                         {isFailedRequest(log.raw_status, log.error) ? (
                           <span className="monitor-empty-metric">{t('llmLogs.unknown')}</span>
                         ) : (
@@ -978,7 +981,7 @@ export function MonitorPanel({
                           />
                         )}
                       </td>
-                      <td>
+                      <td data-field="cacheIO" data-label={t('llmLogs.cacheIO')}>
                         {isFailedRequest(log.raw_status, log.error) ? (
                           <span className="monitor-empty-metric">{t('llmLogs.unknown')}</span>
                         ) : (
@@ -990,7 +993,7 @@ export function MonitorPanel({
                           />
                         )}
                       </td>
-                      <td>
+                      <td data-field="estimatedCost" data-label={t('ux.estimatedCost')}>
                         {isFailedRequest(log.raw_status, log.error) ? (
                           <span className="monitor-empty-metric">{t('llmLogs.unknown')}</span>
                         ) : (
@@ -1022,7 +1025,7 @@ export function MonitorPanel({
           )}
         </div>
 
-        <div className="monitor-pagination" aria-label={t('llmLogs.pagination')}>
+        {total > 0 && <div className="monitor-pagination" aria-label={t('llmLogs.pagination')}>
           <span className="monitor-pagination-range">
             {t('llmLogs.pageRange', { start: rangeStart, end: rangeEnd, total })}
           </span>
@@ -1079,7 +1082,7 @@ export function MonitorPanel({
               </span>
             </label>
           </div>
-        </div>
+        </div>}
           </div>
         )}
       />

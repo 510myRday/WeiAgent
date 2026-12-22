@@ -1,4 +1,6 @@
-import { useState, useEffect, useRef, useCallback, useContext, FormEvent } from 'react';
+import '../../styles/configuration.css';
+import { normalizeModelProviderId } from '../../utils/modelProvider';
+import { lazy, Suspense, useMemo, useState, useEffect, useRef, useCallback, useContext, FormEvent } from 'react';
 import { ArrowLeft, Brain, FileText, IdCard, Plus, Sparkles, SlidersHorizontal, Trash2, Wrench } from 'lucide-react';
 
 import type {
@@ -12,19 +14,19 @@ import type {
 import { useSessionState, readSessionValue, writeSessionValue } from '../../hooks/useSessionState';
 import { readAgentWorkspace } from '../../api';
 import { useBeforeUnloadGuard, type AutoSaveStatus } from '../../hooks';
-import { AUTO_SAVE_DELAY_MS, nextAutoSaveRetryDelay } from '../../hooks/useSerializedAutoSave';
+import { useSerializedAutoSave } from '../../hooks/useSerializedAutoSave';
 import { useI18n } from '../../i18n';
 import { defaultAvatarColor, randomAvatarIdentity, type AvatarIdentity } from '../../avatarPresets';
 import { AvatarBadge } from '../../components/AvatarPicker';
-import { AgentListItem, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
+import { AgentListItem, useAgentList, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
 import { PanelShell } from '../../components/layout';
 import { WorkspaceNavigationContext } from '../../components/layout/WorkspaceNavigation';
 import { AutoSaveIndicator, AvatarPopover, Button, FormField, IconButton, PaneHeader, SearchInput, Tabs, useFeedback } from '../../components/ui';
-import { AgentToolsOverview } from '../settings/TerminalToolSettings';
-import { SkillsPanel } from '../tools/SkillsPanel';
 import { userErrorMessage } from '../../utils/userError';
 import { compareNames, sortByName } from '../../utils/sort';
-import { sortAgentsByRecentConversation } from '../../utils/agentSorting';
+
+const AgentToolsOverview = lazy(() => import('../settings/TerminalToolSettings').then((module) => ({ default: module.AgentToolsOverview })));
+const SkillsPanel = lazy(() => import('../tools/SkillsPanel').then((module) => ({ default: module.SkillsPanel })));
 
 interface AgentsPanelProps {
   agents: Agent[];
@@ -39,6 +41,7 @@ interface AgentsPanelProps {
     workspace: UpdateAgentWorkspacePayload,
   ) => Promise<AgentProfile>;
   onAgentRemove: (id: string) => Promise<void>;
+  onManageSkills?: () => void;
   onOpenProviderSettings: () => void;
   onStartChat?: (agentId: string) => void;
   onOpenMain: () => void;
@@ -64,7 +67,6 @@ function newAgentForm(existingAgents: Agent[], avatar = randomAvatarIdentity(exi
   };
 }
 
-const EMPTY_PROVIDER_ID = '00000000-0000-0000-0000-000000000000';
 
 const defaultWorkspaceForm: Pick<AgentWorkspace, 'personality' | 'memory' | 'instructions'> = {
   personality: '',
@@ -74,7 +76,7 @@ const defaultWorkspaceForm: Pick<AgentWorkspace, 'personality' | 'memory' | 'ins
 
 type AgentConfigSection = 'basic' | 'prompt' | 'memory' | 'tools' | 'skills';
 type PendingAgentSave = {
-  agentId: string;
+  contextKey: string;
   serialized: string;
   payload: CreateAgentPayload;
   workspace: typeof defaultWorkspaceForm;
@@ -101,6 +103,7 @@ export function AgentsPanel({
   onAgentAdd,
   onAgentProfileSave,
   onAgentRemove,
+  onManageSkills,
   onOpenProviderSettings,
   onStartChat,
   onOpenMain,
@@ -127,47 +130,12 @@ export function AgentsPanel({
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(false);
   const [agentFormDirty, setAgentFormDirty] = useState(false);
   const [isSubmittingAgent, setIsSubmittingAgent] = useState(false);
-  const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>('idle');
-  const activeAgentIdRef = useRef(activeAgentId);
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   const loadedAgentIdRef = useRef('');
   const loadedWorkspaceAgentIdRef = useRef('');
-  const latestSerializedRef = useRef('');
-  const persistedSerializedRef = useRef('');
-  const pendingSaveRef = useRef<PendingAgentSave | null>(null);
-  const saveInFlightRef = useRef(false);
-  const savePromiseRef = useRef<Promise<boolean> | null>(null);
-  const flushAgentSaveQueueRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true));
-  const saveRetryCountRef = useRef(0);
-  const saveTimerRef = useRef<number | undefined>(undefined);
-  const retryTimerRef = useRef<number | undefined>(undefined);
-  const validationMessageRef = useRef('');
-  const isMountedRef = useRef(true);
-  activeAgentIdRef.current = activeAgentId;
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      if (saveTimerRef.current !== undefined) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = undefined;
-      }
-      void flushAgentSaveQueueRef.current();
-    };
-  }, []);
-
-  useBeforeUnloadGuard(
-    agentFormDirty
-    || autoSaveStatus === 'pending'
-    || autoSaveStatus === 'saving'
-    || autoSaveStatus === 'error',
-  );
-
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
-  const sortedAgents = sortAgentsByRecentConversation(agents, latestConversationUpdatedAtByAgent ?? {});
-  const filteredAgents = sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agentDisplayDescription(agent, t)}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const filteredAgents = useAgentList(agents, latestConversationUpdatedAtByAgent, filter);
   const chatProviders = providers.filter((provider) => provider.provider_type !== 'openai_images');
   const activeAgentRef = useRef<Agent | undefined>(activeAgent);
   activeAgentRef.current = activeAgent;
@@ -180,8 +148,6 @@ export function AgentsPanel({
     ? agentDisplayDescription(activeAgent, t)
     : agentForm.description;
   const returnsToConversation = workspaceNavigation?.destination === 'chat' || workspaceNavigation?.destination === 'groups';
-  const displayedAutoSaveStatus: AutoSaveStatus = workspaceError ? 'error' : isLoadingWorkspace ? 'pending' : autoSaveStatus;
-  const showAutoSaveStatus = Boolean(activeAgent && displayedAutoSaveStatus !== 'idle');
   const configPrimaryAction = returnsToConversation && workspaceNavigation
     ? workspaceNavigation.onReturn
     : activeAgent && onStartChat
@@ -194,6 +160,49 @@ export function AgentsPanel({
       recovery: t('error.retryConnection'),
     });
   }, [t]);
+
+  const payload = useMemo(() => agentPayloadFromForm(agentForm), [agentForm]);
+  const invalid = !payload.name || !payload.description || !payload.model_provider_id || !payload.model_id;
+  const duplicateAvatar = agents.some((agent) => (
+    agent.id !== activeAgentId
+    && agent.avatar_icon === payload.avatar_icon
+    && agent.avatar_color.toLowerCase() === payload.avatar_color.toLowerCase()
+  ));
+  const editing = Boolean(activeAgent && agentFormDirty && !isLoadingWorkspace
+    && loadedWorkspaceAgentIdRef.current === activeAgentId);
+  const item = useMemo<PendingAgentSave | null>(() => {
+    if (!editing || invalid || duplicateAvatar) return null;
+    return {
+      contextKey: activeAgentId,
+      serialized: serializeAgentSnapshot(payload, workspaceForm),
+      payload,
+      workspace: workspaceForm,
+    };
+  }, [activeAgentId, duplicateAvatar, editing, invalid, payload, workspaceForm]);
+  const {
+    status: autoSaveStatus, setStatus: setAutoSaveStatus, flushNow: flushAgentSaveNow,
+    markPersisted, resetContext,
+  } = useSerializedAutoSave({
+    contextKey: activeAgentId,
+    enabled: Boolean(item),
+    item,
+    invalid: editing && (invalid || duplicateAvatar),
+    persist: async (save) => {
+      await onAgentProfileSave(save.contextKey, save.payload, save.workspace);
+      return { serialized: save.serialized, commit: () => setAgentFormDirty(false) };
+    },
+    onError: (cause, attempt) => { if (attempt === 1) toast.error(agentActionError(cause)); },
+  });
+
+  useBeforeUnloadGuard(agentFormDirty && (!item || isLoadingWorkspace));
+  useEffect(() => {
+    if (editing && duplicateAvatar) toast.warning(t('error.avatarDuplicate'));
+  }, [duplicateAvatar, editing, t, toast]);
+  const displayedAutoSaveStatus: AutoSaveStatus = workspaceError ? 'error'
+    : isLoadingWorkspace ? 'pending'
+      : editing && invalid ? 'invalid'
+        : editing && duplicateAvatar ? 'error' : autoSaveStatus;
+  const showAutoSaveStatus = Boolean(activeAgent && displayedAutoSaveStatus !== 'idle');
 
   useEffect(() => {
     if (!activeAgent) {
@@ -212,19 +221,11 @@ export function AgentsPanel({
     if (loadedAgentIdRef.current === activeAgent.id) return;
     loadedAgentIdRef.current = activeAgent.id;
     loadedWorkspaceAgentIdRef.current = '';
-    setAgentForm({
-      name: activeAgent.name,
-      description: activeAgent.description,
-      model_provider_id: normalizeModelProviderId(activeAgent.model_provider_id),
-      model_id: activeAgent.model_id,
-      avatar_icon: activeAgent.avatar_icon,
-      avatar_color: activeAgent.avatar_color,
-    });
+    setAgentForm(agentPayloadFromAgent(activeAgent));
     setWorkspaceForm(defaultWorkspaceForm);
     setAgentFormDirty(false);
     setAutoSaveStatus('idle');
-    if (!activeAgent) setActiveSection('basic');
-  }, [activeAgent, setActiveSection]);
+  }, [activeAgent, setActiveSection, setAutoSaveStatus]);
 
   useEffect(() => {
     let cancelled = false;
@@ -247,10 +248,7 @@ export function AgentsPanel({
         const initialPayload = agentPayloadFromAgent(workspaceAgent);
         const serialized = serializeAgentSnapshot(initialPayload, nextWorkspace);
         loadedWorkspaceAgentIdRef.current = workspaceAgentId;
-        persistedSerializedRef.current = serialized;
-        latestSerializedRef.current = serialized;
-        pendingSaveRef.current = null;
-        saveRetryCountRef.current = 0;
+        markPersisted(workspaceAgentId, serialized);
         setWorkspaceForm(nextWorkspace);
         setAutoSaveStatus('idle');
       })
@@ -261,164 +259,11 @@ export function AgentsPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeAgent?.id, agentActionError, workspaceReload]);
-
-  useEffect(() => {
-    if (
-      !activeAgent
-      || !agentFormDirty
-      || isLoadingWorkspace
-      || loadedWorkspaceAgentIdRef.current !== activeAgent.id
-    ) {
-      return;
-    }
-
-    const payload = agentPayloadFromForm(activeAgent, agentForm);
-    if (
-      !payload.name
-      || !payload.description
-      || !payload.model_provider_id
-      || !payload.model_id
-    ) {
-      setAutoSaveStatus('invalid');
-      return;
-    }
-    if (agents.some((agent) =>
-      agent.id !== activeAgent.id
-      && agent.avatar_icon === payload.avatar_icon
-      && agent.avatar_color.toLowerCase() === payload.avatar_color.toLowerCase()
-    )) {
-      setAutoSaveStatus('error');
-      if (validationMessageRef.current !== 'avatarDuplicate') {
-        validationMessageRef.current = 'avatarDuplicate';
-        toast.warning(t('error.avatarDuplicate'));
-      }
-      return;
-    }
-    validationMessageRef.current = '';
-
-    const serialized = serializeAgentSnapshot(payload, workspaceForm);
-    if (latestSerializedRef.current !== serialized) {
-      saveRetryCountRef.current = 0;
-    }
-    latestSerializedRef.current = serialized;
-    if (persistedSerializedRef.current === serialized) {
-      pendingSaveRef.current = null;
-      setAgentFormDirty(false);
-      setAutoSaveStatus('saved');
-      return;
-    }
-
-    pendingSaveRef.current = {
-      agentId: activeAgent.id,
-      serialized,
-      payload,
-      workspace: { ...workspaceForm },
-    };
-    setAutoSaveStatus('pending');
-    if (saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current);
-    }
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = undefined;
-      void flushAgentSaveQueueRef.current();
-    }, AUTO_SAVE_DELAY_MS);
-  }, [activeAgent, agentForm, agentFormDirty, agents, isLoadingWorkspace, t, toast, workspaceForm]);
+  }, [activeAgent?.id, agentActionError, markPersisted, setAutoSaveStatus, workspaceReload]);
 
   useEffect(() => {
     if (!activeAgent && agentFormDirty) setCreationDraft(agentForm);
   }, [activeAgent, agentForm, agentFormDirty, setCreationDraft]);
-
-  async function flushAgentSaveQueue(): Promise<boolean> {
-    if (savePromiseRef.current) return savePromiseRef.current;
-    if (!pendingSaveRef.current) return true;
-    const pending = pendingSaveRef.current;
-    pendingSaveRef.current = null;
-    const operation = (async () => {
-      saveInFlightRef.current = true;
-      if (isMountedRef.current && activeAgentIdRef.current === pending.agentId) {
-        setAutoSaveStatus('saving');
-      }
-
-      let retryDelay = 0;
-      let saved = false;
-      try {
-        await onAgentProfileSave(pending.agentId, pending.payload, pending.workspace);
-        saved = true;
-        persistedSerializedRef.current = pending.serialized;
-        saveRetryCountRef.current = 0;
-        if (
-          isMountedRef.current
-          && activeAgentIdRef.current === pending.agentId
-          && latestSerializedRef.current === pending.serialized
-        ) {
-          const queuedSave = pendingSaveRef.current as PendingAgentSave | null;
-          if (queuedSave?.serialized === pending.serialized) {
-            pendingSaveRef.current = null;
-          }
-          if (saveTimerRef.current !== undefined) {
-            window.clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = undefined;
-          }
-          setAgentFormDirty(false);
-          setAutoSaveStatus('saved');
-        }
-      } catch (cause) {
-        const attempt = saveRetryCountRef.current + 1;
-        saveRetryCountRef.current = attempt;
-        if (latestSerializedRef.current === pending.serialized) {
-          pendingSaveRef.current = pending;
-          retryDelay = nextAutoSaveRetryDelay(attempt);
-        }
-        if (isMountedRef.current && activeAgentIdRef.current === pending.agentId) {
-          setAutoSaveStatus('error');
-          if (attempt === 1) {
-            toast.error(agentActionError(cause));
-          }
-        }
-      } finally {
-        saveInFlightRef.current = false;
-        if (pendingSaveRef.current) {
-          if (retryTimerRef.current !== undefined) {
-            window.clearTimeout(retryTimerRef.current);
-          }
-          retryTimerRef.current = window.setTimeout(() => {
-            retryTimerRef.current = undefined;
-            void flushAgentSaveQueueRef.current();
-          }, retryDelay);
-        }
-      }
-      return saved;
-    })();
-    savePromiseRef.current = operation;
-    try {
-      return await operation;
-    } finally {
-      if (savePromiseRef.current === operation) savePromiseRef.current = null;
-    }
-  }
-
-  flushAgentSaveQueueRef.current = flushAgentSaveQueue;
-
-  async function flushAgentSaveNow(): Promise<boolean> {
-    if (saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = undefined;
-    }
-    if (retryTimerRef.current !== undefined) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = undefined;
-    }
-    let saved = await flushAgentSaveQueue();
-    while (saved && pendingSaveRef.current) {
-      if (retryTimerRef.current !== undefined) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = undefined;
-      }
-      saved = await flushAgentSaveQueue();
-    }
-    return saved;
-  }
 
   async function switchAgent(id: string) {
     if (!await flushAgentSaveNow()) return;
@@ -439,23 +284,12 @@ export function AgentsPanel({
       await flushAgentSaveNow();
       return;
     }
-    const payload = {
-      name: agentForm.name.trim(),
-      description: agentForm.description.trim(),
-      model_provider_id: agentForm.model_provider_id,
-      model_id: agentForm.model_id.trim(),
-      avatar_icon: agentForm.avatar_icon,
-      avatar_color: agentForm.avatar_color,
-    };
-    if (!payload.name || !payload.description || !payload.model_provider_id || !payload.model_id) {
+    if (invalid) {
       setActiveSection('basic');
       toast.warning(t('error.validation'));
       return;
     }
-    if (agents.some((agent) =>
-      agent.avatar_icon === payload.avatar_icon
-      && agent.avatar_color.toLowerCase() === payload.avatar_color.toLowerCase()
-    )) {
+    if (duplicateAvatar) {
       toast.warning(t('error.avatarDuplicate'));
       return;
     }
@@ -483,11 +317,7 @@ export function AgentsPanel({
       tone: 'danger',
     });
     if (!confirmed) return;
-    pendingSaveRef.current = null;
-    if (saveTimerRef.current !== undefined) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = undefined;
-    }
+    resetContext(activeAgent.id);
     try {
       await onAgentRemove(activeAgent.id);
       setAgentFormDirty(false);
@@ -516,7 +346,7 @@ export function AgentsPanel({
               </IconButton>
             )}
           />
-<SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchAgents')} />
+          <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchAgents')} />
           <div className="list-stack">
             {isLoadingAgents && agents.length === 0 ? <p className="muted">{t('chat.loading')}</p> : null}
             {!isLoadingAgents && agents.length === 0 ? (
@@ -547,19 +377,12 @@ export function AgentsPanel({
             leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
             eyebrow={t('agentConfig.title')}
             title={activeAgent ? agentDisplayName(activeAgent, t) : t('agentConfig.newTitle')}
-            description={activeAgent ? agentDisplayDescription(activeAgent, t) : t('agentConfig.selectAgent')}
+            description={activeAgent ? agentDisplayDescription(activeAgent, t) : t('agentConfig.workspaceCreateHint')}
             actions={(
               <>
                 {showAutoSaveStatus ? <AutoSaveIndicator status={displayedAutoSaveStatus} t={t} onRetry={() => void flushAgentSaveNow()} /> : null}
                 {activeAgent && configPrimaryAction ? <Button onClick={configPrimaryAction}>{t(returnsToConversation ? 'ux.returnToConversation' : 'ux.startChat')}</Button> : null}
-                {!activeAgent ? <span className="model-note-badge">{t('agentConfig.workspaceCreateHint')}</span> : null}
-                {activeAgent?.is_builtin ? (
-                  <span className="agent-delete-disabled" title={t('agentConfig.builtinDeleteHint')}>
-                    <IconButton type="button" disabled label={t('agentConfig.builtinDeleteHint')}>
-                      <Trash2 size={17} />
-                    </IconButton>
-                  </span>
-                ) : activeAgent ? (
+                {activeAgent && !activeAgent.is_builtin ? (
                   <IconButton variant="danger" type="button" onClick={handleDelete} label={t('agentConfig.delete')}>
                     <Trash2 size={17} />
                   </IconButton>
@@ -570,21 +393,21 @@ export function AgentsPanel({
 
           {workspaceError ? <div className="page-recovery" role="alert"><span>{workspaceError}</span><Button onClick={() => setWorkspaceReload((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {!activeAgent && creationDraft ? <p className="inline-status">{t('ux.draftRetained')}<Button variant="ghost" onClick={() => { setCreationDraft(null); writeSessionValue('agent-creation-draft', null); setAgentForm(newAgentForm(agents)); setAgentFormDirty(false); }}>{t('ux.discardDraft')}</Button></p> : null}
-          <AgentConfigTabs
-            sections={visibleSections}
-            activeSection={activeSection}
-            label={t('agentConfig.sectionsLabel')}
-            getLabel={(section) => t(`agentConfig.section.${section}`)}
-            onChange={setActiveSection}
-          />
+          {activeAgent ? (
+            <AgentConfigTabs
+              sections={visibleSections}
+              activeSection={activeSection}
+              onChange={setActiveSection}
+            />
+          ) : null}
 
           <form className="entity-form agent-config-form" onSubmit={handleSubmit} noValidate>
             {activeSection === 'basic' ? (
               <section
                 id="agent-config-panel-basic"
                 className="agent-section-panel agent-basic-section"
-                role="tabpanel"
-                aria-labelledby="agent-config-tab-basic"
+                role={activeAgent ? 'tabpanel' : undefined}
+                aria-labelledby={activeAgent ? 'agent-config-tab-basic' : undefined}
               >
                 <div className="form-card">
                   <div className="agent-basics-layout">
@@ -713,6 +536,7 @@ export function AgentsPanel({
                   <FormField label={t('agentConfig.personality')} htmlFor="agent-personality">
                     <textarea
                       id="agent-personality"
+                      placeholder={t('workspace.personaExample')}
                       value={workspaceForm.personality}
                       onChange={(e) => { setWorkspaceForm({ ...workspaceForm, personality: e.target.value }); setAgentFormDirty(true); }}
                       rows={12}
@@ -722,6 +546,7 @@ export function AgentsPanel({
                   <FormField label={t('agentConfig.instructions')} htmlFor="agent-instructions">
                     <textarea
                       id="agent-instructions"
+                      placeholder={t('workspace.rulesExample')}
                       value={workspaceForm.instructions}
                       onChange={(e) => { setWorkspaceForm({ ...workspaceForm, instructions: e.target.value }); setAgentFormDirty(true); }}
                       rows={12}
@@ -743,6 +568,7 @@ export function AgentsPanel({
                 <FormField label={t('agentConfig.memory')} htmlFor="agent-memory">
                   <textarea
                     id="agent-memory"
+                      placeholder={t('workspace.memoryExample')}
                     value={workspaceForm.memory}
                     onChange={(e) => { setWorkspaceForm({ ...workspaceForm, memory: e.target.value }); setAgentFormDirty(true); }}
                     rows={16}
@@ -759,7 +585,9 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-tools"
               >
-                <AgentToolsOverview scope="agent" agentId={activeAgent.id} providers={providers} onOpenIpProxies={onOpenIpProxies} />
+                <Suspense fallback={<div role="status">{t('sidebar.loading')}</div>}>
+                  <AgentToolsOverview onOpenProviderSettings={onOpenProviderSettings} scope="agent" agentId={activeAgent.id} providers={providers} onOpenIpProxies={onOpenIpProxies} />
+                </Suspense>
               </section>
             ) : null}
 
@@ -770,7 +598,9 @@ export function AgentsPanel({
                 role="tabpanel"
                 aria-labelledby="agent-config-tab-skills"
               >
-                <SkillsPanel embedded embeddedAgentId={activeAgent.id} onOpenMain={() => undefined} onBackToList={() => undefined} onOpenIpProxies={onOpenIpProxies} />
+                <Suspense fallback={<div role="status">{t('sidebar.loading')}</div>}>
+                  <SkillsPanel embedded onManageSkills={onManageSkills} embeddedAgentId={activeAgent.id} onOpenMain={() => undefined} onBackToList={() => undefined} onOpenIpProxies={onOpenIpProxies} />
+                </Suspense>
               </section>
             ) : null}
 
@@ -791,24 +621,34 @@ export function AgentsPanel({
 function AgentConfigTabs({
   sections,
   activeSection,
-  label,
-  getLabel,
   onChange,
 }: {
   sections: typeof agentConfigSections;
   activeSection: AgentConfigSection;
-  label: string;
-  getLabel: (section: AgentConfigSection) => string;
   onChange: (section: AgentConfigSection) => void;
 }) {
-  return <Tabs
-    className="agent-config-tabs"
-    idPrefix="agent-config"
-    label={label}
-    value={activeSection}
-    onChange={onChange}
-    items={sections.map(({ key, icon: Icon }) => ({ key, label: getLabel(key), icon: <Icon size={16} aria-hidden="true" />, panelId: `agent-config-panel-${key}` }))}
-  />;
+  const { t } = useI18n();
+  const shortLabels: Partial<Record<AgentConfigSection, string>> = {
+    basic: t('workspace.agentBasic'),
+    prompt: t('workspace.agentPrompt'),
+    tools: t('workspace.agentTools'),
+  };
+  return (
+    <Tabs
+      className="agent-config-tabs"
+      idPrefix="agent-config"
+      label={t('agentConfig.sectionsLabel')}
+      value={activeSection}
+      onChange={onChange}
+      items={sections.map(({ key, icon: Icon }) => ({
+        key,
+        label: t(`agentConfig.section.${key}`),
+        shortLabel: shortLabels[key],
+        icon: <Icon size={16} aria-hidden="true" />,
+        panelId: `agent-config-panel-${key}`,
+      }))}
+    />
+  );
 }
 
 
@@ -823,11 +663,7 @@ function agentPayloadFromAgent(agent: Agent): CreateAgentPayload {
   };
 }
 
-function normalizeModelProviderId(providerId: string): string {
-  return providerId === EMPTY_PROVIDER_ID ? '' : providerId;
-}
-
-function agentPayloadFromForm(agent: Agent, form: CreateAgentPayload): CreateAgentPayload {
+function agentPayloadFromForm(form: CreateAgentPayload): CreateAgentPayload {
   return {
     name: form.name.trim(),
     description: form.description.trim(),

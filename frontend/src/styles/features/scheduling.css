@@ -236,6 +236,29 @@
   min-height: 150px;
 }
 
+.schedule-save-bar {
+  position: sticky;
+  bottom: calc(-1 * var(--section-gap));
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-block: var(--space-3);
+  background: var(--surface-main);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--font-size-label);
+  color: var(--color-muted);
+}
+
+.schedule-save-bar > span { margin-right: auto; }
+.scheduling-editor :is(input, select, textarea) { scroll-margin-block-end: 110px; }
+
+@media (max-width: 920px) {
+  .schedule-save-bar { bottom: -28px; }
+}
+
 .scheduling-header-actions {
   display: flex;
   align-items: center;
@@ -542,4 +565,22 @@
 
 .scheduling-header-actions .button {
   white-space: nowrap;
+}
+
+.schedule-start, .schedule-list-empty {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  color: var(--color-muted);
+}
+
+.schedule-start {
+  min-height: min(460px, 55dvh);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-pane);
+}
+
+@media (min-width: 921px) {
+  .schedule-list-empty button { display: none; }
 }

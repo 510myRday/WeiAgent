@@ -10,6 +10,7 @@ import {
   readAgentToolsConfig,
   readCodingAgentCapabilities,
   readCodingAgentConnection,
+  readCodingAgentLogs,
   readCodingAgentRuntime,
   readToolDefaults,
   reauthorizeMcpServer,
@@ -391,4 +392,12 @@ test('connecting preserves settings saved while the connection was pending', asy
   await waitFor(() => expect(updateToolDefaults).toHaveBeenCalledWith(expect.objectContaining({ coding_agent: expect.objectContaining({ timeout_seconds: 1200 }) })));
   await act(async () => { finishConnect({ server: t3Server, auth: { status: 'connected', browser_opened: false } }); });
   await waitFor(() => expect(updateToolDefaults).toHaveBeenLastCalledWith(expect.objectContaining({ coding_agent: expect.objectContaining({ mcp_server_id: t3Server.id, timeout_seconds: 1200 }) })));
+});
+
+test('opening runtime logs starts just one request', async () => {
+  vi.mocked(readCodingAgentLogs).mockResolvedValue({ path: 'runtime.log', lines: ['ready for requests'] });
+  renderDefaults();
+  fireEvent.click(await screen.findByText('查看日志'));
+  expect(await screen.findByText('ready for requests')).toBeVisible();
+  expect(readCodingAgentLogs).toHaveBeenCalledOnce();
 });

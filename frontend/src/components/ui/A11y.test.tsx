@@ -10,7 +10,7 @@ import { SearchInput } from './SearchInput';
 
 test('SearchInput has an accessible name', async () => {
   const { container } = render(
-    <SearchInput value="" onChange={() => undefined} placeholder="Search conversations" />,
+    <I18nProvider><SearchInput value="" onChange={() => undefined} placeholder="Search conversations" /></I18nProvider>,
   );
 
   expect(screen.getByRole('textbox', { name: 'Search conversations' })).toBeInTheDocument();

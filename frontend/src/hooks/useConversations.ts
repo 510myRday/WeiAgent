@@ -1,12 +1,11 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { mapConcurrent } from '../utils/async';
+import { useConversationIndex } from './useConversationIndex';
 import { writeComposerDraft } from '../features/chat/composerDrafts';
 import { writeChatDraft } from '../features/chat/chatDrafts';
 import { useI18n } from '../i18n';
 import type {
   AgentRun,
   AgentRunPhase,
-  Conversation,
   ConversationUsage,
   ChatShortcutAction,
   ContextCompactionEvent,
@@ -19,8 +18,6 @@ import type {
   UiMessageItem,
 } from '../types';
 import {
-  listConversations,
-  listActiveAgentRuns,
   createConversation,
   generateConversationTitle,
   createMessageRun,
@@ -55,24 +52,14 @@ import {
 } from './conversationMessages';
 import { parsePlanModeInteractionText, type PlanModeEvent } from '../features/chat/planModeProtocol';
 import {
-  CONVERSATION_SNAPSHOTS_STORAGE_KEY,
-  CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY,
-  UNREAD_CONVERSATIONS_STORAGE_KEY,
   clearToolStartTime,
   isEmptyConversation,
-  normalizeUnreadConversationMap,
-  readJsonStorage,
   readToolStartTime,
   sortConversationList,
   sweepStaleToolStartTimes,
-  unreadMapsEqual,
-  writeJsonStorage,
   writeToolStartTime,
-  type ConversationSnapshotMap,
-  type ConversationRunSnapshotMap,
-  type UnreadConversationMap,
 } from './conversationStorage';
-import { readPersistedConversationId, writePersistedConversationId } from '../utils/navigationState';
+import { writePersistedConversationId } from '../utils/navigationState';
 
 const EMPTY_USAGE: ConversationUsage = {
   input_tokens: 0,
@@ -138,14 +125,15 @@ export function useConversations({
   onError,
 }: UseConversationsOptions) {
   const { locale, t } = useI18n();
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [conversationsScopeId, setConversationsScopeId] = useState('');
-  const [activeConversationId, setActiveConversationId] = useState('');
+  const {
+    activeConversationId, setActiveConversationId, conversations, setConversations, conversationsScopeId,
+    isLoadingConversations, conversationsError, runningConversationIds, setRunningConversationIds,
+    unreadConversationIdsByAgent, markConversationRead, forgetConversation, rememberRun, clearIndex,
+    refreshUnreadState, loadConversationsForAgent,
+  } = useConversationIndex(activeAgentId, onError);
   const [messages, setMessages] = useState<UiMessageItem[]>([]);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
-  const [isLoadingConversations, setIsLoadingConversations] = useState(false);
-  const [conversationsError, setConversationsError] = useState('');
   const [isLoadingChat, setIsLoadingChat] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [runPhase, setRunPhase] = useState<AgentRunPhase>('idle');
@@ -155,16 +143,9 @@ export function useConversations({
   const [planModeStreamingInteraction, setPlanModeStreamingInteraction] = useState<PlanModeEvent | null>(null);
   const [pendingMessages, setPendingMessages] = useState<PendingChatMessage[]>([]);
   const [conversationUsage, setConversationUsage] = useState<ConversationUsage>(EMPTY_USAGE);
-  const [runningConversationIds, setRunningConversationIds] = useState<Set<string>>(() => new Set());
-  const [unreadConversationIdsByAgent, setUnreadConversationIdsByAgent] = useState<UnreadConversationMap>(
-    () => normalizeUnreadConversationMap(readJsonStorage(UNREAD_CONVERSATIONS_STORAGE_KEY, {})),
-  );
-
   const loadChatIdRef = useRef(0);
   const olderMessagesRequestIdRef = useRef(0);
   const olderMessagesCursorRef = useRef('');
-  const conversationsRequestIdRef = useRef(0);
-  const runningRequestIdRef = useRef(0);
   const resumeRequestIdRef = useRef(0);
   const sendRequestIdRef = useRef(0);
   const sendAbortControllerRef = useRef<AbortController | null>(null);
@@ -175,7 +156,6 @@ export function useConversations({
     cancelled: boolean;
   }>());
   const mountedRef = useRef(true);
-  const unreadRefreshRequestIdRef = useRef(0);
   const activeRunIdRef = useRef('');
   const activeStreamRef = useRef({ agentId: '', conversationId: '', responderId: '' });
   const suppressNextLoadConversationIdRef = useRef('');
@@ -187,13 +167,6 @@ export function useConversations({
   const activeConversationIdRef = useRef(activeConversationId);
   const planModeCallIdsRef = useRef<Set<string>>(new Set());
   const planModeArgumentsRef = useRef('');
-  const unreadConversationIdsRef = useRef(unreadConversationIdsByAgent);
-  const [initialSnapshots] = useState(() => ({
-    conversations: readJsonStorage<ConversationSnapshotMap>(CONVERSATION_SNAPSHOTS_STORAGE_KEY, {}),
-    runs: readJsonStorage<ConversationRunSnapshotMap>(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, {}),
-  }));
-  const conversationSnapshotsRef = useRef(initialSnapshots.conversations);
-  const conversationRunSnapshotsRef = useRef(initialSnapshots.runs);
   onErrorRef.current = onError;
   tRef.current = t;
   activeAgentIdRef.current = activeAgentId;
@@ -201,7 +174,6 @@ export function useConversations({
   useEffect(() => {
     setPlanModeInteraction(null);
   }, [activeConversationId]);
-  unreadConversationIdsRef.current = unreadConversationIdsByAgent;
   // Read via ref inside callbacks (e.g. `send`) so they keep a stable identity
   // while messages update every stream flush.
   const messagesRef = useRef(messages);
@@ -223,215 +195,24 @@ export function useConversations({
     goalMode?: boolean,
   ) => Promise<void>)>();
 
-  const updateUnreadConversationIds = useCallback(
-    (mapper: (current: UnreadConversationMap) => UnreadConversationMap) => {
-      setUnreadConversationIdsByAgent((current) => {
-        const next = normalizeUnreadConversationMap(mapper(current));
-        if (unreadMapsEqual(current, next)) return current;
-        unreadConversationIdsRef.current = next;
-        writeJsonStorage(UNREAD_CONVERSATIONS_STORAGE_KEY, next);
-        return next;
-      });
-    },
-    [],
-  );
-
-  const markConversationRead = useCallback((agentId: string, conversationId: string) => {
-    if (!agentId || !conversationId) return;
-    updateUnreadConversationIds((current) => ({
-      ...current,
-      [agentId]: (current[agentId] ?? []).filter((id) => id !== conversationId),
-    }));
-    delete conversationSnapshotsRef.current[conversationId];
-    writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
-  }, [updateUnreadConversationIds]);
-
-  const reconcileConversationList = useCallback((
-    agentId: string,
-    nextConversations: Conversation[],
-    activeRunIds: Map<string, string>,
-    persist = true,
-  ) => {
-    const nextUnread = { ...unreadConversationIdsRef.current };
-    let unreadChanged = false;
-    const visibleConversationId = activeAgentIdRef.current === agentId
-      ? activeConversationIdRef.current
-      : '';
-    for (const conversation of nextConversations) {
-      const previousMessageCount = conversationSnapshotsRef.current[conversation.id];
-      const messageCountChanged = previousMessageCount !== undefined
-        && conversation.message_count > previousMessageCount;
-      const isVisible = conversation.id === visibleConversationId;
-      const currentRunId = activeRunIds.get(conversation.id);
-      const previousRunId = conversationRunSnapshotsRef.current[conversation.id];
-      const runFinished = previousRunId !== undefined && previousRunId !== currentRunId;
-      const isRunning = currentRunId !== undefined;
-      const currentIds = nextUnread[agentId] ?? [];
-
-      const shouldMarkUnread = (messageCountChanged && !isRunning) || runFinished;
-      if (shouldMarkUnread && !isVisible && !currentIds.includes(conversation.id)) {
-        nextUnread[agentId] = [...currentIds, conversation.id];
-        unreadChanged = true;
-      }
-      if (isVisible && currentIds.includes(conversation.id)) {
-        nextUnread[agentId] = currentIds.filter((id) => id !== conversation.id);
-        unreadChanged = true;
-      }
-
-      // Keep the pre-run count while a background run is active so its final
-      // message-count increase is detected on the next poll.
-      if (!isRunning || isVisible || previousMessageCount === undefined) {
-        conversationSnapshotsRef.current[conversation.id] = conversation.message_count;
-      }
-      if (currentRunId) {
-        conversationRunSnapshotsRef.current[conversation.id] = currentRunId;
-      } else {
-        delete conversationRunSnapshotsRef.current[conversation.id];
-      }
-    }
-
-    const listedConversationIds = new Set(nextConversations.map((conversation) => conversation.id));
-    const existingUnreadIds = nextUnread[agentId] ?? [];
-    const retainedUnreadIds = existingUnreadIds.filter((id) => listedConversationIds.has(id));
-    if (retainedUnreadIds.length !== existingUnreadIds.length) {
-      nextUnread[agentId] = retainedUnreadIds;
-      unreadChanged = true;
-    }
-
-    if (unreadChanged) {
-      const normalized = normalizeUnreadConversationMap(nextUnread);
-      unreadConversationIdsRef.current = normalized;
-      writeJsonStorage(UNREAD_CONVERSATIONS_STORAGE_KEY, normalized);
-      setUnreadConversationIdsByAgent((current) => unreadMapsEqual(current, normalized) ? current : normalized);
-    }
-    if (persist) {
-      writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
-      writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
-    }
-  }, []);
-
-  const refreshUnreadState = useCallback(async (agentIds: string[]) => {
-    const requestId = ++unreadRefreshRequestIdRef.current;
-    const uniqueAgentIds = [...new Set(agentIds.filter(Boolean))];
-    const results = await mapConcurrent(uniqueAgentIds, 4, async (agentId) => {
-      try {
-        const [conversations, activeRuns] = await Promise.all([listConversations(agentId), listActiveAgentRuns(agentId)]);
-        return { status: 'fulfilled' as const, value: { agentId, conversations, activeRuns } };
-      } catch { return { status: 'rejected' as const }; }
-    });
-    if (requestId !== unreadRefreshRequestIdRef.current) return;
-    const listedConversationIds = new Set<string>();
-
-    for (const result of results) {
-      if (result.status !== 'fulfilled') continue;
-      const { agentId, conversations: next, activeRuns } = result.value;
-      next.forEach((conversation) => listedConversationIds.add(conversation.id));
-      reconcileConversationList(
-        agentId,
-        next,
-        new Map(activeRuns.map((run) => [run.conversation_id, run.id])),
-        false,
-      );
-      if (agentId !== activeAgentIdRef.current) continue;
-      const sorted = sortConversationList(next);
-      setConversations((current) => (
-        JSON.stringify(current) === JSON.stringify(sorted) ? current : sorted
-      ));
-      setConversationsScopeId(agentId);
-      setRunningConversationIds((current) => {
-        const nextIds = new Set(activeRuns.map((run) => run.conversation_id));
-        if (current.size === nextIds.size && [...nextIds].every((id) => current.has(id))) {
-          return current;
-        }
-        return nextIds;
-      });
-    }
-    // Failed scopes are not empty scopes. Keep their baselines until an authoritative refresh succeeds.
-    if (results.every((result) => result.status === 'fulfilled')) {
-      for (const conversationId of Object.keys(conversationSnapshotsRef.current)) {
-        if (!listedConversationIds.has(conversationId)) delete conversationSnapshotsRef.current[conversationId];
-      }
-      for (const conversationId of Object.keys(conversationRunSnapshotsRef.current)) {
-        if (!listedConversationIds.has(conversationId)) delete conversationRunSnapshotsRef.current[conversationId];
-      }
-    }
-    writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
-    writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
-  }, [reconcileConversationList]);
-
   useEffect(() => {
     sweepStaleToolStartTimes();
   }, []);
 
-  useEffect(() => {
-    if (activeAgentId && activeConversationId) {
-      markConversationRead(activeAgentId, activeConversationId);
-    }
-  }, [activeAgentId, activeConversationId, markConversationRead]);
-
-  const loadConversationsForAgent = useCallback(async (agentId: string) => {
-    const requestId = ++conversationsRequestIdRef.current;
-    setIsLoadingConversations(true);
-    setConversationsError('');
-    const [conversationsResult, activeRunsResult] = await Promise.allSettled([
-      listConversations(agentId),
-      listActiveAgentRuns(agentId),
-    ]);
-    if (requestId !== conversationsRequestIdRef.current) return;
-
-    if (conversationsResult.status === 'fulfilled') {
-      const next = conversationsResult.value;
-      const activeRunIds = activeRunsResult.status === 'fulfilled'
-        ? new Map(activeRunsResult.value.map((run) => [run.conversation_id, run.id]))
-        : new Map<string, string>();
-      reconcileConversationList(agentId, next, activeRunIds);
-      const sorted = sortConversationList(next);
-      setConversations((current) => (
-        JSON.stringify(current) === JSON.stringify(sorted) ? current : sorted
-      ));
-      setConversationsScopeId(agentId);
-      const storedConversationId = readPersistedConversationId(agentId);
-      const currentConversationId = activeConversationIdRef.current;
-      const nextActiveConversationId = currentConversationId && sorted.some((conversation) => conversation.id === currentConversationId)
-        ? currentConversationId
-        : sorted.some((conversation) => conversation.id === storedConversationId)
-          ? storedConversationId
-          : sorted[0]?.id ?? '';
-      setActiveConversationId(nextActiveConversationId);
-      writePersistedConversationId(agentId, nextActiveConversationId);
-    } else {
-      const message = conversationsResult.reason instanceof Error
-        ? conversationsResult.reason.message
-        : tRef.current('error.loadConversationsFailed');
-      setConversationsError(message);
-      onErrorRef.current?.(message);
-    }
-
-    if (activeRunsResult.status === 'fulfilled') {
-      setRunningConversationIds(new Set(activeRunsResult.value.map((run) => run.conversation_id)));
-    } else {
-      setRunningConversationIds(new Set());
-      onErrorRef.current?.(
-        activeRunsResult.reason instanceof Error
-          ? activeRunsResult.reason.message
-          : tRef.current('error.loadActiveRunsFailed'),
-      );
-    }
-    setIsLoadingConversations(false);
-  }, [reconcileConversationList]);
-
   const loadMessages = useCallback(async (conversationId: string, silent = false) => {
+    if (foregroundRequestRef.current?.conversationId === conversationId
+      && suppressNextLoadConversationIdRef.current !== conversationId) return false;
     const sendGeneration = sendRequestIdRef.current;
     const loadStartedAtMs = Date.now();
     resumeRequestIdRef.current += 1;
     olderMessagesRequestIdRef.current += 1;
+    setIsLoadingOlderMessages(false);
     const requestId = ++loadChatIdRef.current;
     if (suppressNextLoadConversationIdRef.current === conversationId) {
       suppressNextLoadConversationIdRef.current = '';
       setIsLoadingChat(false);
       return true;
     }
-    if (silent && foregroundRequestRef.current?.conversationId === conversationId) return false;
     if (!silent) {
       setIsLoadingChat(true);
       setMessages([]);
@@ -475,41 +256,17 @@ export function useConversations({
   const clearChat = useCallback(() => {
     ++loadChatIdRef.current;
     ++olderMessagesRequestIdRef.current;
-    ++conversationsRequestIdRef.current;
-    ++runningRequestIdRef.current;
     ++resumeRequestIdRef.current;
-    setConversations([]);
-    setConversationsScopeId('');
-    setActiveConversationId('');
+    clearIndex();
     setMessages([]);
     setConversationUsage(EMPTY_USAGE);
     setHasOlderMessages(false);
     setIsLoadingOlderMessages(false);
     olderMessagesCursorRef.current = '';
-    setRunningConversationIds(new Set());
-    setIsLoadingConversations(false);
-    setConversationsError('');
     setIsLoadingChat(false);
     setRunPhase('idle');
     setRetryStatus(null);
-  }, []);
-
-  const refreshRunningConversations = useCallback(async (agentId: string) => {
-    const requestId = ++runningRequestIdRef.current;
-    try {
-      const activeRuns = await listActiveAgentRuns(agentId);
-      if (requestId !== runningRequestIdRef.current) return;
-      const next = new Set(activeRuns.map((run) => run.conversation_id));
-      setRunningConversationIds((current) => {
-        if (current.size === next.size && [...next].every((id) => current.has(id))) {
-          return current;
-        }
-        return next;
-      });
-    } catch {
-      // The next refresh will retry while the chat view is active.
-    }
-  }, []);
+  }, [clearIndex]);
 
   const loadOlderMessages = useCallback(async (conversationId: string) => {
     const cursor = olderMessagesCursorRef.current;
@@ -652,7 +409,7 @@ export function useConversations({
     setRetryStatus(null);
     olderMessagesCursorRef.current = '';
     setIsLoadingChat(Boolean(conversationId));
-  }, [activeAgentId, detachActiveRun]);
+  }, [setActiveConversationId, activeAgentId, detachActiveRun]);
 
   const cancelActiveSend = useCallback(() => {
     flushPendingDelta();
@@ -694,7 +451,7 @@ export function useConversations({
     setRunPhase('idle');
     setIsSending(false);
     setRetryStatus(null);
-  }, [flushPendingDelta, loadConversationsForAgent, runCancelledMessage]);
+  }, [setRunningConversationIds, flushPendingDelta, loadConversationsForAgent, runCancelledMessage]);
 
   const handleStreamEvent = useCallback(
     (evt: StreamEvent) => {
@@ -990,8 +747,7 @@ export function useConversations({
   ) => {
     activeRunIdRef.current = run.id;
     activeStreamRef.current = { agentId, conversationId: run.conversation_id, responderId: run.agent_id ?? agentId };
-    conversationRunSnapshotsRef.current[run.conversation_id] = run.id;
-    writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
+    rememberRun(run);
     setRunningConversationIds((current) => new Set(current).add(run.conversation_id));
     setIsSending(true);
     setRunPhase(run.phase ?? 'waiting_for_model');
@@ -1068,7 +824,7 @@ export function useConversations({
         setRunPhase('idle');
       }
     }
-  }, [flushPendingDelta, handleStreamEvent, loadConversationsForAgent, runInterruptedMessage]);
+  }, [setRunningConversationIds, flushPendingDelta, handleStreamEvent, loadConversationsForAgent, rememberRun, runInterruptedMessage]);
 
   const takeNextPendingMessage = useCallback((conversationId: string) => {
     const queue = pendingMessagesRef.current;
@@ -1103,10 +859,10 @@ export function useConversations({
     if (next) dispatchPendingMessage(next);
   }, [dispatchPendingMessage, takeNextPendingMessage]);
 
-  const attachActiveRun = useCallback(async (conversationId: string, agentId: string): Promise<boolean> => {
+  const attachActiveRun = useCallback(async (conversationId: string, agentId: string, knownRun?: AgentRun): Promise<boolean> => {
     const resumeRequestId = ++resumeRequestIdRef.current;
     if (foregroundRequestRef.current) return false;
-    const run = await readActiveConversationRun(conversationId);
+    const run = knownRun ?? await readActiveConversationRun(conversationId);
     if (resumeRequestId !== resumeRequestIdRef.current || foregroundRequestRef.current) return false;
     const isCurrentConversation = () => (
       activeAgentIdRef.current === agentId
@@ -1128,14 +884,16 @@ export function useConversations({
     return true;
   }, [dispatchNextPendingMessage, followRun]);
 
-  const resumeActiveRun = useCallback(async (conversationId: string, agentId: string): Promise<void> => {
-    await attachActiveRun(conversationId, agentId);
+  const resumeActiveRun = useCallback(async (conversationId: string, agentId: string, knownRun?: AgentRun): Promise<void> => {
+    await attachActiveRun(conversationId, agentId, knownRun);
   }, [attachActiveRun]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      loadChatIdRef.current += 1;
+      olderMessagesRequestIdRef.current += 1;
       resumeRequestIdRef.current += 1;
       sendRequestIdRef.current += 1;
       sendAbortControllerRef.current?.abort();
@@ -1241,10 +999,12 @@ export function useConversations({
               ? imageOnlyConversationTitle
               : newConversationTitle),
           });
-          setConversations((current) => [
-            goalMode !== undefined ? { ...created, goal_mode: goalMode } : created,
-            ...current,
-          ]);
+          if (mountedRef.current && activeAgentIdRef.current === agentId) {
+            setConversations((current) => [
+              goalMode !== undefined ? { ...created, goal_mode: goalMode } : created,
+              ...current.filter((item) => item.id !== created.id),
+            ]);
+          }
           conversationId = created.id;
           targetConversationId = created.id;
           createMeta.conversationId = created.id;
@@ -1347,8 +1107,7 @@ export function useConversations({
         }
 
         if (requestId !== sendRequestIdRef.current) {
-          conversationRunSnapshotsRef.current[run.conversation_id] = run.id;
-          writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
+          rememberRun(run);
           if (run.status === 'running') {
             setRunningConversationIds((current) => (
               current.has(run.conversation_id) ? current : new Set(current).add(run.conversation_id)
@@ -1422,7 +1181,11 @@ export function useConversations({
       locale,
       newConversationTitle,
       attachActiveRun,
+      rememberRun,
       runInterruptedMessage,
+      setConversations,
+      setActiveConversationId,
+      setRunningConversationIds,
     ],
   );
 
@@ -1597,7 +1360,9 @@ export function useConversations({
         return existing;
       }
       const created = await createConversation(agentId, { title: newConversationTitle });
-      setConversations((current) => [created, ...current]);
+      if (!mountedRef.current || activeAgentIdRef.current !== agentId) return;
+      setConversations((current) => [created, ...current.filter((item) => item.id !== created.id)]);
+      if (activeConversationIdRef.current !== activeConversationId) return;
       selectConversation(created.id);
       return created;
     },
@@ -1607,6 +1372,7 @@ export function useConversations({
       isSending,
       newConversationTitle,
       selectConversation,
+      setConversations,
     ],
   );
 
@@ -1615,29 +1381,17 @@ export function useConversations({
       await deleteConversation(conversationId);
       writeChatDraft(`${agentId}:${conversationId}`, '');
       void writeComposerDraft(`${agentId}:${conversationId}`, null).catch(() => undefined);
-      delete conversationSnapshotsRef.current[conversationId];
-      delete conversationRunSnapshotsRef.current[conversationId];
-      writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, conversationSnapshotsRef.current);
-      writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, conversationRunSnapshotsRef.current);
-      updateUnreadConversationIds((current) => ({
-        ...current,
-        [agentId]: (current[agentId] ?? []).filter((id) => id !== conversationId),
-      }));
+      forgetConversation(agentId, conversationId);
       setPendingMessages((current) => {
         const next = current.filter((message) => message.conversationId !== conversationId);
         pendingMessagesRef.current = next;
         return next;
       });
-      if (conversationId === activeConversationId) {
-        setActiveConversationId('');
-        setMessages([]);
-        setConversationUsage(EMPTY_USAGE);
-        setHasOlderMessages(false);
-        olderMessagesCursorRef.current = '';
-      }
+      if (!mountedRef.current || activeAgentIdRef.current !== agentId) return;
+      if (activeConversationIdRef.current === conversationId) selectConversation('');
       await loadConversationsForAgent(agentId);
     },
-    [activeConversationId, loadConversationsForAgent, updateUnreadConversationIds],
+    [selectConversation, loadConversationsForAgent, forgetConversation],
   );
 
   const setConversationPinned = useCallback(
@@ -1662,7 +1416,7 @@ export function useConversations({
         throw cause;
       }
     },
-    [],
+    [setConversations],
   );
 
   const setConversationGoalMode = useCallback(
@@ -1679,7 +1433,7 @@ export function useConversations({
       )));
       return updated;
     },
-    [],
+    [setConversations],
   );
 
 
@@ -1710,7 +1464,6 @@ export function useConversations({
     refreshUnreadState,
     markConversationRead,
     loadConversationsForAgent,
-    refreshRunningConversations,
     loadMessages,
     appendContextCompactionEvent,
     loadOlderMessages,

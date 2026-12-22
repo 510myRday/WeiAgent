@@ -12,10 +12,12 @@
 }
 
 .dialog {
-  border-color: rgba(216, 224, 220, 0.9);
+  border-color: var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: 0 30px 90px rgba(14, 25, 19, 0.24);
 }
+
+.dialog-header, .dialog-footer { flex-shrink: 0; }
 
 .dialog-header {
   min-height: 70px;
@@ -45,7 +47,7 @@
   padding: 12px 14px;
   border-color: var(--border-strong);
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--surface-elevated);
   box-shadow: var(--shadow-popover);
   backdrop-filter: blur(16px);
 }

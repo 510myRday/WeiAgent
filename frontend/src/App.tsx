@@ -1,3 +1,5 @@
+import { countUnreadConversations, readUnreadConversations } from './hooks/conversationStorage';
+import { pollWhileVisible } from './hooks/usePolling';
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { AppSettings, AssistantTaskView, MobileView, NavKey, SettingsSection } from './types';
@@ -36,17 +38,18 @@ export function App() {
   const { t, locale, setLocale } = useI18n();
   const [initialRoute] = useState(readWorkspaceRoute);
   const { toast } = useFeedback();
-  const [activeNav, setActiveNav] = useState<NavKey>(() => readWorkspaceRoute().nav ?? readPersistedActiveNav());
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => readWorkspaceRoute().section ?? 'runtime');
+  const [activeNav, setActiveNav] = useState<NavKey>(() => initialRoute.nav ?? readPersistedActiveNav());
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => initialRoute.section ?? 'runtime');
   const [returnRoutes, setReturnRoutes] = useSessionState<WorkspaceRoute[]>('return-routes', []);
   const [contextCollapsed, setContextCollapsed] = useSessionState('context-collapsed', false);
   const [mobileView, setMobileView] = useState<MobileView>(() => (
-    readWorkspaceRoute().view ?? (activeNav === 'tasks' ? 'main' : (window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView()))
+    initialRoute.view ?? (activeNav === 'tasks' ? 'main' : (window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView()))
   ));
   const [pendingConversationId, setPendingConversationId] = useState('');
   const [pendingGroupId, setPendingGroupId] = useState('');
-  const [chatUnreadCount, setChatUnreadCount] = useState(0);
-  const [groupUnreadCount, setGroupUnreadCount] = useState(0);
+  const [initialUnread] = useState(() => countUnreadConversations(readUnreadConversations()));
+  const [chatUnreadCount, setChatUnreadCount] = useState(initialUnread.chat);
+  const [groupUnreadCount, setGroupUnreadCount] = useState(initialUnread.groups);
   const [taskBadgeCount, setTaskBadgeCount] = useState(0);
   const [tasksView, setTasksView] = useState<AssistantTaskView>('all');
   const [initialLoadError, setInitialLoadError] = useState('');
@@ -132,11 +135,19 @@ export function App() {
     restoreRoute(previous);
     setReturnRoutes((current) => current.slice(0, returnRouteIndex));
   }
+  // Defer chat requests until first use. Keep the last chat mounted across
+  // navigation so a background stream, selection and composer draft survive.
+  const chatMode = activeNav === 'groups' ? 'groups' : activeNav === 'chat' ? 'agents' : null;
+  const [lastChatMode, setLastChatMode] = useState<typeof chatMode>(chatMode);
+  useEffect(() => { if (chatMode) setLastChatMode(chatMode); }, [chatMode]);
+  const mountedChatMode = chatMode ?? lastChatMode;
+  const chatVisible = chatMode !== null;
   const {
+    applySnapshot,
     latestConversationUpdatedAtByAgent,
     isReady: isAgentActivityReady,
     touchAgentActivity,
-  } = useAgentActivity(agentIds);
+  } = useAgentActivity(agentIds, activeNav === 'agents');
 
   const handleAgentChange = useCallback((id: string) => {
     hasUserSelectedAgentRef.current = true;
@@ -166,6 +177,7 @@ export function App() {
     hasRestoredInitialChatSelectionRef.current = true;
   }, [agents, isAgentActivityReady, latestConversationUpdatedAtByAgent, setActiveAgentId]);
 
+  const initialized = useRef(false);
   const refreshAll = useCallback(async () => {
     setIsRefreshingInitialData(true);
     setInitialLoadError('');
@@ -209,60 +221,35 @@ export function App() {
   }
 
   function handleNavChange(nav: NavKey) {
+    if (nav !== activeNav) setContextCollapsed(false);
     setReturnRoutes([]);
     setActiveNav(nav);
     setMobileView(nav === 'tasks' ? 'main' : 'list');
   }
 
-  function openProviderSettings() {
+  function openSettings(section: SettingsSection) {
     rememberOrigin();
-    setSettingsSection('providers');
-    setActiveNav('settings');
-    setMobileView('main');
-  }
-
-  function openChannelSettings() {
-    rememberOrigin();
-    setSettingsSection('channels');
+    setSettingsSection(section);
     setActiveNav('settings');
     setMobileView('main');
   }
 
   useEffect(() => {
+    // Language changes also recreate t and refreshAll. Refetching here used
+    // to race the language write and reset unsaved settings.
+    if (initialized.current) return;
+    initialized.current = true;
     void refreshAll();
   }, [refreshAll]);
 
   useEffect(() => {
     let disposed = false;
-    const refreshTaskBadge = () => {
-      void taskSummary()
-        .then((summary) => {
-          if (!disposed) setTaskBadgeCount(summary.overdue + summary.due_today);
-        })
-        .catch(() => {});
-    };
-    refreshTaskBadge();
-    const timer = window.setInterval(refreshTaskBadge, 60_000);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-    };
+    const stop = pollWhileVisible(async () => {
+      const summary = await taskSummary();
+      if (!disposed) setTaskBadgeCount(summary.overdue + summary.due_today);
+    }, 60_000);
+    return () => { disposed = true; stop(); };
   }, []);
-
-  function openIpProxySettings() {
-    rememberOrigin();
-    setSettingsSection('proxies');
-    setActiveNav('settings');
-    setMobileView('main');
-  }
-
-  function openAgentCreation() {
-    rememberOrigin();
-    hasUserSelectedAgentRef.current = true;
-    setActiveAgentId('');
-    setActiveNav('agents');
-    setMobileView('main');
-  }
 
   function openAgentSettings(id: string) {
     rememberOrigin();
@@ -277,6 +264,7 @@ export function App() {
   }
 
   function openListPane() {
+    setContextCollapsed(false);
     setMobileView('list');
   }
 
@@ -341,6 +329,7 @@ export function App() {
         taskCount={taskBadgeCount}
         settings={settingsForm}
         onNavChange={handleNavChange}
+        onOpenSettings={openSettings}
         onSettingsSave={saveSettingsWithLocale}
         contextCollapsed={contextCollapsed}
         onToggleContext={() => setContextCollapsed((current) => !current)}
@@ -348,21 +337,20 @@ export function App() {
 
       <WorkspaceNavigationContext.Provider value={returnRoute ? { label: t('ux.returnTo', { page: t(`nav.${returnRoute.nav}`) }), onReturn: returnToOrigin, destination: returnRoute.nav } : null}>
       <AppErrorBoundary scope="feature" resetKey={`${activeNav}:${activeAgentId}`}>
-        <ViewActivityContext.Provider value={activeNav === 'chat' || activeNav === 'groups'}>
+        {mountedChatMode && <ViewActivityContext.Provider value={chatVisible}>
         <ChatPanel
           agents={agents}
           providers={providers}
-          isVisible={activeNav === 'chat' || activeNav === 'groups'}
-          mode={activeNav === 'groups' ? 'groups' : 'agents'}
+          isVisible={chatVisible}
+          mode={mountedChatMode}
           activeAgentId={activeAgentId}
           onAgentChange={handleAgentChange}
           onAgentEdit={editAgent}
-          onProviderEdit={editProvider}
           onOpenAgentSettings={openAgentSettings}
           onOpenMain={openMainPane}
           onBackToList={openListPane}
-          onCreateAgent={openAgentCreation}
-          onOpenProviderSettings={openProviderSettings}
+          onCreateAgent={() => openAgentSettings('')}
+          onOpenProviderSettings={() => openSettings('providers')}
           settings={settingsForm}
           openConversationId={pendingConversationId}
           openGroupId={pendingGroupId}
@@ -370,12 +358,14 @@ export function App() {
           onGroupOpened={() => setPendingGroupId('')}
           latestConversationUpdatedAtByAgent={latestConversationUpdatedAtByAgent}
           onAgentActivity={touchAgentActivity}
+          onActivitySnapshot={applySnapshot}
+          agentsLoaded={!isLoadingAgents && agents.length > 0}
           onUnreadCountChange={setChatUnreadCount}
           onGroupUnreadCountChange={setGroupUnreadCount}
           onOpenConversation={openConversation}
           onOpenTasks={openTasks}
         />
-        </ViewActivityContext.Provider>
+        </ViewActivityContext.Provider>}
         <Suspense fallback={<PanelLoading label={t('sidebar.loading')} />}>
         {activeNav === 'monitor' && (
           <MonitorPanel
@@ -392,9 +382,9 @@ export function App() {
             agents={agents}
             initialView={tasksView}
             onOpenMain={openMainPane}
-            onBackToList={() => { setContextCollapsed(false); openListPane(); }}
+            onBackToList={openListPane}
             onOpenConversation={openConversation}
-            onManageChannels={openChannelSettings}
+            onManageChannels={() => openSettings('channels')}
           />
         )}
         {activeNav === 'scheduling' && (
@@ -408,6 +398,7 @@ export function App() {
         )}
         {activeNav === 'agents' && (
           <AgentsPanel
+            onManageSkills={() => { rememberOrigin(); setActiveNav('skills'); openMainPane(); }}
             agents={agents}
             providers={providers}
             activeAgentId={activeAgentId}
@@ -417,8 +408,8 @@ export function App() {
             onAgentProfileSave={editAgentProfile}
             onAgentRemove={removeAgent}
             onStartChat={(id) => { setActiveAgentId(id); setActiveNav('chat'); setMobileView('main'); }}
-            onOpenProviderSettings={openProviderSettings}
-            onOpenIpProxies={openIpProxySettings}
+            onOpenProviderSettings={() => openSettings('providers')}
+            onOpenIpProxies={() => openSettings('proxies')}
             onOpenMain={openMainPane}
             onBackToList={openListPane}
             latestConversationUpdatedAtByAgent={latestConversationUpdatedAtByAgent}
@@ -426,9 +417,10 @@ export function App() {
         )}
         {activeNav === 'tools' && (
           <ToolsPanel
+            onOpenProviderSettings={() => openSettings('providers')}
             agents={agents}
             providers={providers}
-            onOpenIpProxies={openIpProxySettings}
+            onOpenIpProxies={() => openSettings('proxies')}
             onOpenMain={openMainPane}
             onBackToList={openListPane}
           />
@@ -437,7 +429,7 @@ export function App() {
           <SkillsPanel
             onOpenMain={openMainPane}
             onBackToList={openListPane}
-            onOpenIpProxies={openIpProxySettings}
+            onOpenIpProxies={() => openSettings('proxies')}
           />
         )}
         {activeNav === 'settings' && (

@@ -203,9 +203,9 @@ export function TaskSettings({ onManageChannels }: TaskSettingsProps) {
             ) : null}
           </section>
           <section
-            className={`task-settings-card${value.daily_digest_enabled ? '' : ' is-disabled'}`}
+            className={`task-settings-card${value.daily_digest_enabled || !channels.length ? '' : ' is-disabled'}`}
             aria-labelledby={reminderTitleId}
-            aria-disabled={!value.daily_digest_enabled || undefined}
+            aria-disabled={(!value.daily_digest_enabled && channels.length > 0) || undefined}
           >
             <div className="task-settings-card-heading">
               <h3 id={reminderTitleId} className="task-settings-card-title">
@@ -222,7 +222,7 @@ export function TaskSettings({ onManageChannels }: TaskSettingsProps) {
               <div className="task-channel-empty">
                 <span>{t('tasks.settings.noChannels')}</span>
                 {onManageChannels ? (
-                  <Button size="sm" variant="secondary" disabled={!value.daily_digest_enabled} onClick={onManageChannels}>
+                  <Button size="sm" variant="secondary" onClick={onManageChannels}>
                     {t('tasks.settings.manageChannels')}
                   </Button>
                 ) : null}

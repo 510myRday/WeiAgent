@@ -1,67 +1,64 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-
 import { listConversations } from '../api';
+import type { Conversation } from '../types';
 import { mapConcurrent } from '../utils/async';
-import { usePolling } from './usePolling';
-import { usePageVisibility } from './usePageVisibility';
+import { pollWhileVisible } from './usePolling';
 
-const REFRESH_INTERVAL_MS = 3000;
+export type ActivitySnapshot = Map<string, Conversation[]>;
 
-function latestConversationUpdatedAt(updatedAtValues: string[]): string | undefined {
-  return updatedAtValues.reduce<string | undefined>((latest, value) => {
-    if (!latest) return value;
-    return Date.parse(value) > Date.parse(latest) ? value : latest;
-  }, undefined);
+function latestTimestamp(conversations: Conversation[]) {
+  let latest = '';
+  let time = -Infinity;
+  for (const { updated_at } of conversations) {
+    const timestamp = Date.parse(updated_at);
+    if (timestamp > time) {
+      latest = updated_at;
+      time = timestamp;
+    }
+  }
+  return latest;
 }
 
-export function useAgentActivity(agentIds: string[]) {
-  const isPageVisible = usePageVisibility();
-  const [latestConversationUpdatedAtByAgent, setLatestConversationUpdatedAtByAgent] = useState<Record<string, string>>({});
-  const [readyAgentIdsKey, setReadyAgentIdsKey] = useState('');
-  const requestIdRef = useRef(0);
-  const localActivityRef = useRef<Record<string, string>>({});
+export function useAgentActivity(agentIds: string[], pollIndependently: boolean) {
+  const [activity, setActivity] = useState<Record<string, string>>({});
+  const [readyKey, setReadyKey] = useState('');
+  const localActivity = useRef(new Map<string, string>());
+  const key = agentIds.join('\n');
 
-  const refreshAgentActivity = useCallback(async (ids: string[] = agentIds) => {
-    const uniqueAgentIds = [...new Set(ids.filter(Boolean))];
-    const requestId = ++requestIdRef.current;
-    const results = await mapConcurrent(uniqueAgentIds, 4, async (agentId) => {
-      try { return { status: 'fulfilled' as const, value: { agentId, conversations: await listConversations(agentId) } }; }
-      catch { return { status: 'rejected' as const }; }
-    });
-    if (requestId !== requestIdRef.current) return;
-
-    setLatestConversationUpdatedAtByAgent((current) => {
-      const next = { ...current };
-      const listedAgentIds = new Set(uniqueAgentIds);
-      for (const agentId of Object.keys(next)) {
-        if (!listedAgentIds.has(agentId)) {
-          delete next[agentId];
-          delete localActivityRef.current[agentId];
-        }
+  // The visible chat already fetches these lists for unread badges. Failed
+  // scopes are absent from the snapshot and retain their previous timestamp.
+  const applySnapshot = useCallback((snapshot: ActivitySnapshot) => {
+    const updates = new Map<string, string>();
+    for (const id of agentIds) {
+      const conversations = snapshot.get(id);
+      if (!conversations) continue;
+      const latest = latestTimestamp(conversations);
+      const local = localActivity.current.get(id);
+      if (local && (!latest || Date.parse(local) > Date.parse(latest))) continue;
+      localActivity.current.delete(id);
+      updates.set(id, latest);
+    }
+    const ids = new Set(agentIds);
+    for (const id of localActivity.current.keys()) {
+      if (!ids.has(id)) localActivity.current.delete(id);
+    }
+    setActivity((current) => {
+      const next: Record<string, string> = {};
+      let changed = false;
+      for (const id of agentIds) {
+        const timestamp = updates.get(id) ?? current[id];
+        if (timestamp) next[id] = timestamp;
+        if (next[id] !== current[id]) changed = true;
       }
-      for (const result of results) {
-        if (result.status !== 'fulfilled') continue;
-        const latest = latestConversationUpdatedAt(result.value.conversations.map((conversation) => conversation.updated_at));
-        const previous = next[result.value.agentId];
-        const localActivity = localActivityRef.current[result.value.agentId];
-        if (localActivity && latest && Date.parse(latest) >= Date.parse(localActivity)) {
-          delete localActivityRef.current[result.value.agentId];
-        }
-        if (latest && (!previous || Date.parse(latest) > Date.parse(previous))) {
-          next[result.value.agentId] = latest;
-        } else if (!latest && !localActivity) {
-          delete next[result.value.agentId];
-        }
-      }
-      return Object.keys(current).length === Object.keys(next).length && Object.keys(next).every((id) => current[id] === next[id]) ? current : next;
+      return changed || Object.keys(next).length !== Object.keys(current).length ? next : current;
     });
-    setReadyAgentIdsKey(uniqueAgentIds.join('\n'));
-  }, [agentIds]);
+    setReadyKey(key);
+  }, [agentIds, key]);
 
   const touchAgentActivity = useCallback((agentId: string, updatedAt = new Date().toISOString()) => {
-    if (!agentId) return;
-    localActivityRef.current[agentId] = updatedAt;
-    setLatestConversationUpdatedAtByAgent((current) => {
+    if (!agentId || agentId.startsWith('group:')) return;
+    localActivity.current.set(agentId, updatedAt);
+    setActivity((current) => {
       const previous = current[agentId];
       if (previous && Date.parse(previous) >= Date.parse(updatedAt)) return current;
       return { ...current, [agentId]: updatedAt };
@@ -69,19 +66,19 @@ export function useAgentActivity(agentIds: string[]) {
   }, []);
 
   useEffect(() => {
-    if (agentIds.length === 0) {
-      setReadyAgentIdsKey('');
-      return;
-    }
-    if (!isPageVisible) return;
-    setReadyAgentIdsKey('');
-    void refreshAgentActivity();
-    const generation = requestIdRef;
-    return () => { ++generation.current; };
-  }, [agentIds, isPageVisible, refreshAgentActivity]);
+    if (!pollIndependently || !agentIds.length) return;
+    let disposed = false;
+    const stop = pollWhileVisible(async () => {
+      const snapshot: ActivitySnapshot = new Map();
+      await mapConcurrent(agentIds, 4, async (id) => {
+        if (disposed) return;
+        try { snapshot.set(id, await listConversations(id)); }
+        catch { /* Retain this scope until the next successful poll. */ }
+      });
+      if (!disposed) applySnapshot(snapshot);
+    }, 3000);
+    return () => { disposed = true; stop(); };
+  }, [agentIds, applySnapshot, pollIndependently]);
 
-  usePolling(() => refreshAgentActivity(), REFRESH_INTERVAL_MS, isPageVisible && agentIds.length > 0, false);
-
-  const isReady = readyAgentIdsKey === agentIds.join('\n');
-  return { latestConversationUpdatedAtByAgent, isReady, refreshAgentActivity, touchAgentActivity };
+  return { latestConversationUpdatedAtByAgent: activity, isReady: readyKey === key, applySnapshot, touchAgentActivity };
 }

@@ -230,16 +230,15 @@
 }
 
 .monitor-header-hint {
-  max-width: min(560px, 46vw);
-  min-height: 32px;
-  white-space: normal;
-  line-height: 1.35;
-  text-align: left;
+  max-width: 330px;
+  font-size: var(--font-size-label);
+  color: var(--color-muted);
+  line-height: var(--line-height-normal);
 }
 
 .monitor-dashboard {
-  gap: 10px;
-  padding: 10px 12px;
+  container: metrics / inline-size;
+  padding: var(--space-4);
   background: var(--surface-pane);
 }
 
@@ -315,7 +314,7 @@
   width: 32px;
   height: 18px;
   border-radius: 999px;
-  background: var(--border-strong);
+  background: var(--switch-track);
   flex: none;
   transition: background 0.16s ease;
 }
@@ -327,7 +326,7 @@
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: var(--surface-pane);
+  background: var(--switch-knob);
   box-shadow: var(--shadow-xs);
   transition: transform 0.16s ease;
 }
@@ -377,13 +376,8 @@
 
 .monitor-metric-grid {
   display: grid;
-  grid-template-columns:
-    minmax(250px, 1.4fr)
-    minmax(120px, 0.75fr)
-    minmax(120px, 0.75fr)
-    minmax(190px, 1.075fr)
-    minmax(190px, 1.075fr);
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
 }
 
 .monitor-metric-card {
@@ -391,34 +385,23 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  min-height: 104px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-xs);
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-context);
 }
 
 .monitor-metric-card.is-controls {
-  border-color: color-mix(in srgb, var(--color-primary) 16%, var(--border-subtle));
-  background: var(--surface-pane);
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0;
+  gap: 12px;
+  background: transparent;
 }
 
-.monitor-metric-card.is-requests {
-  border-color: color-mix(in srgb, var(--color-primary) 22%, var(--border-subtle));
-}
-
-.monitor-metric-card.is-tokens {
-  border-color: color-mix(in srgb, var(--color-info) 20%, var(--border-subtle));
-}
-
-.monitor-metric-card.is-io {
-  border-color: color-mix(in srgb, var(--color-warning) 22%, var(--border-subtle));
-}
-
-.monitor-metric-card.is-cache {
-  border-color: color-mix(in srgb, var(--color-info) 28%, var(--border-subtle));
-}
+.is-controls .monitor-range-group { width: min(265px, 100%); }
+.is-controls .monitor-controls-footer { margin-left: auto; }
 
 .monitor-metric-head {
   display: flex;
@@ -542,23 +525,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 1280px) {
-  .monitor-metric-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+@container metrics (max-width: 745px) {
+  .monitor-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .is-controls .monitor-metric-head { display: none; }
+  .monitor-metric-card:not(.is-controls) { padding: 10px; }
 }
 
-@media (max-width: 900px) {
-  .monitor-metric-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+@container metrics (max-width: 545px) {
+  .is-controls .monitor-range-group, .is-controls .monitor-controls-footer { width: 100%; }
+  .monitor-metric-grid { gap: 6px; }
 }
 
 @media (max-width: 720px) {
-  .monitor-metric-grid {
-    grid-template-columns: 1fr;
-  }
-
   .monitor-header-hint {
     max-width: 100%;
   }
@@ -567,13 +545,11 @@
     flex-wrap: wrap;
   }
 
-  .monitor-payload-switch,
-  .monitor-refresh-btn {
-    width: 100%;
-  }
+
 }
 
 .monitor-table-wrap {
+  container: requests / inline-size;
   display: block;
   flex: 1 1 auto;
   min-height: 0;
@@ -582,6 +558,7 @@
 }
 
 .monitor-table-wrap.form-card {
+  min-height: min(300px, 48dvh);
   padding: 0;
 }
 
@@ -610,7 +587,7 @@
 
 .monitor-request-table th,
 .monitor-request-table td {
-  padding: 10px 12px;
+  padding: 10px 6px;
   border-bottom: 1px solid var(--border-subtle);
   text-align: center;
   white-space: nowrap;
@@ -625,6 +602,7 @@
 }
 
 .monitor-request-table th {
+  white-space: normal;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -1048,7 +1026,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--surface-pane);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset;
+  box-shadow: var(--shadow-xs);
 }
 
 .monitor-detail-metric.is-accent {
@@ -1178,7 +1156,7 @@
   line-height: var(--line-height-relaxed);
   white-space: pre-wrap;
   word-break: break-word;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset;
+  box-shadow: var(--shadow-xs);
 }
 
 .monitor-detail-response {
@@ -1200,6 +1178,10 @@
   overflow: visible;
 }
 
+@media (max-width: 920px) {
+  .monitor-table-wrap.form-card { flex: none; }
+}
+
 @media (max-width: 900px) {
   .monitor-detail-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1219,4 +1201,73 @@
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Keep log details reachable without scrolling across ten table columns. */
+@container requests (max-width: 820px) {
+  .monitor-request-table, .monitor-request-table tbody { display: block; }
+  .monitor-request-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .monitor-request-table tr {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) 44px;
+    grid-template-areas:
+      'agent model time status log'
+      'first duration cost cost cost'
+      'io io cache cache cache';
+    gap: 14px 12px;
+    padding: 16px;
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  .monitor-request-table td {
+    min-width: 0;
+    padding: 0;
+    text-align: left;
+    border: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    align-self: center;
+  }
+
+  .monitor-request-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--color-muted);
+    font-size: var(--font-size-label);
+    margin-bottom: 4px;
+  }
+
+  .monitor-request-table .monitor-agent-cell { max-width: 100%; }
+  .monitor-request-table .monitor-model-cell { align-items: flex-start; }
+  .monitor-request-table [data-field="agent"] { grid-area: agent; }
+  .monitor-request-table [data-field="model"] { grid-area: model; }
+  .monitor-request-table [data-field="time"] { grid-area: time; }
+  .monitor-request-table [data-field="status"] { grid-area: status; }
+  .monitor-request-table [data-field="firstToken"] { grid-area: first; }
+  .monitor-request-table [data-field="duration"] { grid-area: duration; }
+  .monitor-request-table [data-field="estimatedCost"] { grid-area: cost; }
+  .monitor-request-table [data-field="tokensIO"] { grid-area: io; }
+  .monitor-request-table [data-field="cacheIO"] { grid-area: cache; }
+  .monitor-request-table .monitor-actions { grid-area: log; }
+}
+
+@container requests (max-width: 560px) {
+  .monitor-request-table tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 44px;
+    grid-template-areas:
+      'agent model log'
+      'time status status'
+      'first duration duration'
+      'io cache cache'
+      'cost cost cost';
+    gap: 12px 8px;
+    padding: 14px;
+  }
 }

@@ -2,8 +2,9 @@ import { memo, useEffect, useState } from 'react';
 
 import type { AppSettings, ModelProvider } from '../../../types';
 import { useI18n } from '../../../i18n';
-import { RefreshCw } from 'lucide-react';
-import { Button, FormField } from '../../../components/ui';
+import { Check, Copy, Info, RefreshCw } from 'lucide-react';
+import { useClipboard } from '../../../hooks/useClipboard';
+import { Button, IconButton } from '../../../components/ui';
 import { compareNames, sortByName } from '../../../utils/sort';
 import { clampCompressThreshold } from './settingsPanelUtils';
 
@@ -14,49 +15,73 @@ interface RuntimeSectionProps {
 
 export const RuntimeSection = memo(function RuntimeSection({ settingsForm, onPatch }: RuntimeSectionProps) {
   const { t } = useI18n();
+  const { copy, copied } = useClipboard();
+  const { host, port } = settingsForm;
+  const validPort = Number.isInteger(port) && port > 0 && port <= 65535;
+  const address = `http://${host === '::1' ? '[::1]' : host}:${port}`;
+
   return (
-    <div className="form-card entity-form narrow-form">
-      <div className="settings-field-pair">
-        <label className="settings-field-pair__label settings-field-pair__label--left" htmlFor="settings-host">
-          {t('settings.host')}<span className="required-marker" aria-hidden="true">*</span>
-        </label>
-        <label className="settings-field-pair__label settings-field-pair__label--right" htmlFor="settings-port">
-          {t('settings.port')}<span className="required-marker" aria-hidden="true">*</span>
-        </label>
-        <p className="settings-field-pair__hint">{t('settings.restartHint')}</p>
-        <select
-          className="settings-field-pair__control settings-field-pair__control--left"
-          id="settings-host"
-          value={settingsForm.host}
-          onChange={(e) => onPatch({ host: e.target.value })}
-          required
-        >
-          <option value="127.0.0.1">127.0.0.1</option>
-          <option value="::1">::1</option>
-        </select>
-        <input
-          className="settings-field-pair__control settings-field-pair__control--right"
-          id="settings-port"
-          type="number"
-          min={1}
-          max={65535}
-          aria-invalid={!Number.isInteger(settingsForm.port) || settingsForm.port < 1 || settingsForm.port > 65535}
-          aria-describedby={!Number.isInteger(settingsForm.port) || settingsForm.port < 1 || settingsForm.port > 65535 ? 'settings-port-error' : undefined}
-          value={settingsForm.port}
-          onChange={(e) => onPatch({ port: Number(e.target.value) })}
-          required
-        />
-        {!Number.isInteger(settingsForm.port) || settingsForm.port < 1 || settingsForm.port > 65535 ? <p id="settings-port-error" className="error-text" role="alert">{t('ux.portRange')}</p> : null}
-        <FormField label={t('settings.logLevel')} htmlFor="settings-log" required>
+    <div className="runtime-settings">
+      <section className="runtime-preview">
+        <div>
+          <span>{t('workspace.endpoint')}</span>
+          <div className="runtime-address">
+            {validPort ? (
+              <>
+                <code>{address}</code>
+                <IconButton variant="ghost" label={t('workspace.copyEndpoint')} onClick={() => void copy(address)}>
+                  {copied ? <Check size={17} /> : <Copy size={17} />}
+                </IconButton>
+              </>
+            ) : <span className="error-text">{t('workspace.invalidEndpoint')}</span>}
+          </div>
+        </div>
+        <div className="runtime-stack" aria-hidden="true"><i /><i /><i /></div>
+      </section>
+      <section className="form-card runtime-controls">
+        <div className="runtime-row">
+          <div>
+            <label htmlFor="settings-host">{t('settings.host')}</label>
+            <p id="host-hint">{t('workspace.localOnly')}</p>
+          </div>
+          <select id="settings-host" aria-describedby="host-hint" value={host} onChange={(e) => onPatch({ host: e.target.value })} required>
+            <option value="127.0.0.1">127.0.0.1 · IPv4</option>
+            <option value="::1">::1 · IPv6</option>
+          </select>
+        </div>
+        <div className="runtime-row">
+          <div>
+            <label htmlFor="settings-port">{t('settings.port')}</label>
+            <p id="port-hint">{t('workspace.portGuide')}</p>
+          </div>
+          <div>
+            <input
+              id="settings-port" type="number" min={1} max={65535} required
+              aria-invalid={!validPort}
+              aria-describedby={validPort ? 'port-hint' : 'settings-port-error'}
+              value={port || ''}
+              onChange={(e) => onPatch({ port: Number(e.target.value) })}
+            />
+            {!validPort && <p id="settings-port-error" className="error-text" role="alert">{t('ux.portRange')}</p>}
+          </div>
+        </div>
+        <div className="runtime-row">
+          <div>
+            <label htmlFor="settings-log">{t('settings.logLevel')}</label>
+            <p id="level-hint">{t('workspace.logGuide')}</p>
+          </div>
           <select
-            id="settings-log"
+            id="settings-log" aria-describedby="level-hint"
             value={settingsForm.log_level}
             onChange={(e) => onPatch({ log_level: e.target.value })}
             required
           >
             {['trace', 'debug', 'info', 'warn', 'error'].map((level) => <option key={level} value={level}>{level}</option>)}
           </select>
-        </FormField>
+        </div>
+      </section>
+      <div className="runtime-note">
+        <Info size={16} /><span><strong>{t('workspace.restartLabel')}</strong>{t('settings.restartHint')}</span>
       </div>
     </div>
   );
@@ -84,6 +109,10 @@ export const AgentSection = memo(function AgentSection({
   onRetryMaxLlmIterations,
 }: AgentSectionProps) {
   const { t } = useI18n();
+  const timeout = settingsForm.request_timeout_seconds;
+  const retries = settingsForm.request_retry_attempts;
+  const invalidTimeout = !Number.isInteger(timeout) || timeout < 1 || timeout > 600;
+  const invalidRetries = !Number.isInteger(retries) || retries < 1 || retries > 10;
   const [maxLlmIterationsInput, setMaxLlmIterationsInput] = useState(String(maxLlmIterations));
   const [goalLoopIterationsInput, setGoalLoopIterationsInput] = useState(String(settingsForm.goal_loop_iterations ?? 10000));
 
@@ -105,26 +134,34 @@ export const AgentSection = memo(function AgentSection({
           {t('settings.requestRetries')}<span className="required-marker" aria-hidden="true">*</span>
         </label>
         <p className="settings-field-pair__hint">{t('settings.agentRetryHint')}</p>
-        <input
-          className="settings-field-pair__control settings-field-pair__control--left"
-          id="settings-timeout"
-          type="number"
-          min={1}
-          max={600}
-          value={settingsForm.request_timeout_seconds}
-          onChange={(e) => onPatch({ request_timeout_seconds: Number(e.target.value) })}
-          required
-        />
-        <input
-          className="settings-field-pair__control settings-field-pair__control--right"
-          id="settings-retries"
-          type="number"
-          min={1}
-          max={10}
-          value={settingsForm.request_retry_attempts}
-          onChange={(e) => onPatch({ request_retry_attempts: Number(e.target.value) })}
-          required
-        />
+        <div className="settings-field-pair__control settings-field-pair__control--left">
+          <input
+            id="settings-timeout"
+            type="number"
+            min={1}
+            max={600}
+            value={timeout || ''}
+            aria-invalid={invalidTimeout}
+            aria-describedby={invalidTimeout ? 'timeout-error' : undefined}
+            onChange={(e) => onPatch({ request_timeout_seconds: Number(e.target.value) })}
+            required
+          />
+          {invalidTimeout && <p className="error-text" role="alert" id="timeout-error">{t('workspace.numberRange', { min: 1, max: 600 })}</p>}
+        </div>
+        <div className="settings-field-pair__control settings-field-pair__control--right">
+          <input
+            id="settings-retries"
+            type="number"
+            min={1}
+            max={10}
+            value={retries || ''}
+            aria-invalid={invalidRetries}
+            aria-describedby={invalidRetries ? 'retries-error' : undefined}
+            onChange={(e) => onPatch({ request_retry_attempts: Number(e.target.value) })}
+            required
+          />
+          {invalidRetries && <p className="error-text" role="alert" id="retries-error">{t('workspace.numberRange', { min: 1, max: 10 })}</p>}
+        </div>
       </div>
       <div className="setting-row settings-context-policy">
         <div className="setting-info">

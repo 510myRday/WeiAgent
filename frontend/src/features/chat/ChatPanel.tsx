@@ -1,11 +1,15 @@
+import { countUnreadConversations } from '../../hooks/conversationStorage';
+import type { ActivitySnapshot } from '../../hooks/useAgentActivity';
+import { normalizeModelProviderId } from '../../utils/modelProvider';
 import { WorkspaceReturn } from '../../components/layout/WorkspaceNavigation';
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Brain,
+  SlidersHorizontal,
   Check,
   Plus,
-  Settings2,
+  Settings,
   Users,
   LoaderCircle,
 } from 'lucide-react';
@@ -17,23 +21,26 @@ import type {
   GroupDispatch,
   ImageAttachment,
   ModelProvider,
-  ModelProviderPayload,
   ThinkingLevel,
   UiMessageItem,
   UpdateAgentPayload,
   ChatShortcutAction,
   ChatChannel,
 } from '../../types';
-import { listGroups, listConversations, listChannels, deleteGroup, readActiveConversationRun, readGroupTasks, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage, createTask as createTaskRequest, readTask as readTaskRequest, updateTask as updateTaskRequest, runTask as runTaskRequest } from '../../api';
+import { listGroups, listChannels, deleteGroup, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage, createTask as createTaskRequest, readTask as readTaskRequest, updateTask as updateTaskRequest, runTask as runTaskRequest } from '../../api';
 import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } from './GroupChat';
-import { AGENT_SKILLS_CONFIG_CHANGED_EVENT, AGENT_TOOLS_CONFIG_CHANGED_EVENT, approveToolCall, compressConversationContext, readAgentMcpConfig, readAgentSkillsConfig, readAgentToolsConfig, readTaskPlans, updateAgentToolsConfig } from '../../api';
-import type { McpServer, SkillSettings, TaskPlan, AgentToolsSettings } from '../../toolTypes';
+import { approveToolCall, compressConversationContext } from '../../api';
+import { useGroupSync } from './useGroupSync';
+import { ConversationIllustration, PromptStarters } from './ChatStart';
+import { useChatTools } from './useChatTools';
+import { readPlanMode, writePlanMode } from './planModeStorage';
+import { createTimelineSelector } from './messageTimelineItems';
 import { pollWhileVisible, usePolling } from '../../hooks/usePolling';
 import { useI18n } from '../../i18n';
 import { DEFAULT_CONTEXT_SIZE } from '../../modelDefaults';
 import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
-import { AgentListItem, agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
+import { AgentListItem, useAgentList, agentDisplayName } from '../../components/AgentListItem';
 import { Button, IconButton, ListItem, PaneHeader, SearchInput, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { Menu } from '../../components/ui/Menu';
 import {
@@ -42,19 +49,18 @@ import {
   type ChatComposerHandle,
   type QueuedChatMessage,
   type QueuedMessageMoveDirection,
-  type ComposerShortcutItem,
 } from './ChatComposer';
 import { ConversationRow } from './ConversationRow';
 import { TaskPlanPanel } from './TaskPlanPanel';
 import { parsePlanModeInteraction } from './planModeProtocol';
-import { getTaskPlanSyncKey, shouldShowTaskPlanPanel } from './taskPlanSync';
+import { useTaskPlans } from './useTaskPlans';
+import { shouldShowTaskPlanPanel } from './taskPlanSync';
 import { MessageAvatar, MessageList, type MessageListHandle } from './MessageList';
-import { MessageTimeline, type MessageTimelineItem } from './MessageTimeline';
+import { MessageTimeline } from './MessageTimeline';
 import { materializeImageAttachment } from './imageAttachments';
 import { userErrorMessage } from '../../utils/userError';
 import { compareNames, sortByName } from '../../utils/sort';
 import { createChatDateFormatters, formatChatDateTime, formatChatTimelineTime } from './chatDateFormat';
-import { sortAgentsByRecentConversation } from '../../utils/agentSorting';
 import { readPersistedActiveGroupId, writePersistedActiveGroupId } from '../../utils/navigationState';
 import { HtmlPreviewProvider } from './HtmlPreviewProvider';
 import { collectPlanModeAnswers, findPendingPlanInteraction } from '../../hooks/conversationMessages';
@@ -67,10 +73,6 @@ interface ChatPanelProps {
   activeAgentId: string;
   onAgentChange: (id: string) => void;
   onAgentEdit: (id: string, payload: UpdateAgentPayload) => Promise<Agent>;
-  onProviderEdit: (
-    id: string,
-    payload: Partial<ModelProviderPayload>,
-  ) => Promise<ModelProvider>;
   onOpenAgentSettings: (id: string) => void;
   onOpenMain: () => void;
   onBackToList: () => void;
@@ -82,6 +84,8 @@ interface ChatPanelProps {
   onConversationOpened?: () => void;
   onGroupOpened?: () => void;
   latestConversationUpdatedAtByAgent: Record<string, string>;
+  onActivitySnapshot?: (snapshot: ActivitySnapshot) => void;
+  agentsLoaded?: boolean;
   onAgentActivity: (agentId: string) => void;
   onUnreadCountChange: (count: number) => void;
   onGroupUnreadCountChange?: (count: number) => void;
@@ -104,7 +108,6 @@ type PendingModelSave = {
 };
 
 const EMPTY_MESSAGES: UiMessageItem[] = [];
-const EMPTY_PROVIDER_ID = '00000000-0000-0000-0000-000000000000';
 const THINKING_LEVEL_STORAGE_KEY = 'weiagent-thinking-levels';
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'high';
 const THINKING_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'x_high', 'max'];
@@ -158,6 +161,8 @@ export function ChatPanel({
   onGroupOpened,
   latestConversationUpdatedAtByAgent,
   onAgentActivity,
+  onActivitySnapshot,
+  agentsLoaded = true,
   onUnreadCountChange,
   onGroupUnreadCountChange,
   onOpenConversation,
@@ -168,25 +173,24 @@ export function ChatPanel({
   const [groupsError, setGroupsError] = useState('');
   const [groupsReload, setGroupsReload] = useState(0);
   const [agentFilter, setAgentFilter] = useState('');
+  const [groupFilter, setGroupFilter] = useState('');
   const [groupsLoading, setGroupsLoading] = useState(true);
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState(readPersistedActiveGroupId);
   const [groupEditorOpen, setGroupEditorOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ChatGroup | undefined>();
   const [pendingGoalMode, setPendingGoalMode] = useState(false);
-  const [groupTasks, setGroupTasks] = useState<GroupDispatch[]>([]);
-  const [inspectedTask, setInspectedTask] = useState<GroupDispatch | null>(null);
   const [pendingChildConversationId, setPendingChildConversationId] = useState('');
-  const groupTasksRef = useRef<GroupDispatch[]>([]);
-  const groupTaskStatusesRef = useRef<Map<string, string>>(new Map());
-  const resumedGroupRunRef = useRef('');
-  const groupIsSendingRef = useRef(false);
   const isGroupMode = mode === 'groups';
   const activeGroup = isGroupMode ? groups.find((group) => group.id === activeGroupId) : undefined;
   const coordinator = agents.find((agent) => agent.id === activeGroup?.coordinator_agent_id);
-  const activeScopeId = isGroupMode ? activeGroup ? `group:${activeGroup.id}` : '' : activeAgentId;
+  // A restored ID can arrive before the agent list. Wait so the first
+  // foreground load and the badge poll can share the same request.
+  const activeScopeId = isGroupMode
+    ? activeGroup ? `group:${activeGroup.id}` : ''
+    : agentsLoaded || agents.length > 0 ? activeAgentId : '';
   const hasActiveGroup = Boolean(activeGroup);
-  const toolsAgentId = isGroupMode ? coordinator?.id ?? '' : activeAgentId;
+  const toolsAgentId = isGroupMode ? coordinator?.id ?? '' : activeScopeId;
   useEffect(() => {
     if (isGroupMode) writePersistedActiveGroupId(activeGroupId);
   }, [activeGroupId, isGroupMode]);
@@ -232,7 +236,6 @@ export function ChatPanel({
     refreshUnreadState,
     markConversationRead,
     loadConversationsForAgent,
-    refreshRunningConversations,
     loadMessages,
     appendContextCompactionEvent,
     loadOlderMessages,
@@ -266,6 +269,7 @@ export function ChatPanel({
     readThinkingLevels,
   );
   const [planMode, setPlanMode] = useState(false);
+  const [modelOptionsOpen, setModelOptionsOpen] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [modelSelection, setModelSelection] = useState({ agentId: '', value: '' });
   const [isModelSavePending, setIsModelSavePending] = useState(false);
@@ -274,13 +278,9 @@ export function ChatPanel({
   const [conversationFilter, setConversationFilter] = useState('');
   const [pinningConversationIds, setPinningConversationIds] = useState<Set<string>>(() => new Set());
   const [activeTimelineMessageIndex, setActiveTimelineMessageIndex] = useState<number | null>(null);
-  const [taskPlans, setTaskPlans] = useState<TaskPlan[]>([]);
-  const [isTaskPlanOpen, setIsTaskPlanOpen] = useState(false);
-  const [isTaskPlanLoading, setIsTaskPlanLoading] = useState(false);
-  const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
-  const [agentSkills, setAgentSkills] = useState<SkillSettings | null>(null);
-  const [agentTools, setAgentTools] = useState<AgentToolsSettings | null>(null);
-  const [isSavingTerminalPermission, setIsSavingTerminalPermission] = useState(false);
+  const {
+    mcpServers, agentTools, shortcutItems, isSavingTerminalPermission, handleTerminalPermissionModeChange,
+  } = useChatTools(toolsAgentId, hasActiveGroup);
   const [isCompressing, setIsCompressing] = useState(false);
   const isPageVisible = usePageVisibility();
   const [channels, setChannels] = useState<ChatChannel[]>([]);
@@ -334,20 +334,21 @@ export function ChatPanel({
   const pendingModelSaveRef = useRef<PendingModelSave | null>(null);
   const autoModelSelectionKeyRef = useRef<string | null>(null);
   const onAgentEditRef = useRef(onAgentEdit);
-  const taskPlanRequestRef = useRef(0);
-  const planModeRestoredConversationRef = useRef<string | null>(null);
-  const planModeStorageKey = useCallback((conversationId: string) => (
-    `weiagent:plan-mode:${activeScopeId}:${conversationId || 'new'}`
-  ), [activeScopeId]);
-
   onAgentEditRef.current = onAgentEdit;
-  groupIsSendingRef.current = isSending;
 
   const activeAgent = isGroupMode ? coordinator : agents.find((agent) => agent.id === activeAgentId);
-  const sortedAgents = useMemo(
-    () => sortAgentsByRecentConversation(agents, latestConversationUpdatedAtByAgent),
-    [agents, latestConversationUpdatedAtByAgent],
-  );
+  const filteredAgents = useAgentList(agents, latestConversationUpdatedAtByAgent, agentFilter);
+  const targetFilter = isGroupMode ? groupFilter : agentFilter;
+  const setTargetFilter = isGroupMode ? setGroupFilter : setAgentFilter;
+  const groupQuery = groupFilter.trim().toLocaleLowerCase();
+  const filteredGroups = useMemo(() => groupQuery
+    ? groups.filter((group) => group.name.toLocaleLowerCase().includes(groupQuery))
+    : groups, [groups, groupQuery]);
+  const mentionMembers = useMemo(() => {
+    if (!activeGroup) return;
+    const members = new Set(activeGroup.member_ids);
+    return agents.filter((agent) => members.has(agent.id));
+  }, [activeGroup, agents]);
   const modelTargetAgent = coordinator ?? activeAgent;
   const selectedModelValue = modelSelection.agentId === modelTargetAgent?.id ? modelSelection.value : '';
   const pendingModelSelection = useMemo(() => {
@@ -379,20 +380,8 @@ export function ChatPanel({
     : DEFAULT_THINKING_LEVEL;
   const thinkingLevel = supportsThinking ? preferredThinkingLevel : 'off';
   useEffect(() => {
-    const conversationKey = planModeStorageKey(activeConversationId);
-    const newConversationKey = planModeStorageKey('');
-    const stored = window.sessionStorage.getItem(conversationKey) === '1'
-      || (Boolean(activeConversationId) && window.sessionStorage.getItem(newConversationKey) === '1');
-    if (activeConversationId && stored && window.sessionStorage.getItem(conversationKey) !== '1') {
-      window.sessionStorage.setItem(conversationKey, '1');
-      window.sessionStorage.removeItem(newConversationKey);
-    }
-    setPlanMode(stored);
-    // Old builds stored interaction state globally per conversation. Pending
-    // answers are now derived from the message order, so these are obsolete.
-    window.sessionStorage.removeItem(`${conversationKey}:interaction-dismissed`);
-    window.sessionStorage.removeItem(`${conversationKey}:submitted-answer`);
-  }, [activeConversationId, planModeStorageKey]);
+    setPlanMode(readPlanMode(activeScopeId, activeConversationId));
+  }, [activeConversationId, activeScopeId]);
   const modelOptions = useMemo<ModelOption[]>(() => sortByName(providers).flatMap((provider) =>
     provider.provider_type === 'openai_images' ? [] :
     [...provider.models].sort(compareNames).map((model) => ({
@@ -417,6 +406,8 @@ export function ChatPanel({
     option.providerId === targetProviderId && option.modelId === targetModelId
   )));
   const isComposerDisabled = !activeAgent || !hasProvider || !hasModel;
+  const needsProvider = modelOptions.length === 0;
+  const showSetup = activeAgent && isComposerDisabled && !isSending;
   const composerPlaceholder = !activeAgent
     ? t(isGroupMode ? 'group.noGroupHint' : 'chat.placeholderDisabled')
     : !hasProvider
@@ -434,14 +425,6 @@ export function ChatPanel({
     () => collectPlanModeAnswers(visibleMessages),
     [visibleMessages],
   );
-  useEffect(() => {
-    const storedMode = activeConversationId
-      && window.sessionStorage.getItem(planModeStorageKey(activeConversationId)) === '1';
-    if (persistedPlanInteraction && storedMode && planModeRestoredConversationRef.current !== activeConversationId) {
-      planModeRestoredConversationRef.current = activeConversationId;
-      setPlanMode(true);
-    }
-  }, [activeConversationId, persistedPlanInteraction, planModeStorageKey]);
   const planModeEvent = useMemo(() => {
     if (!planMode) return null;
     const interaction = parsePlanModeInteraction(planModeInteraction)
@@ -450,9 +433,9 @@ export function ChatPanel({
     if (interaction) return interaction;
     return null;
   }, [isSending, persistedPlanInteraction, planMode, planModeInteraction, planModeStreamingInteraction]);
-  const taskPlanSyncKey = useMemo(() => getTaskPlanSyncKey(messages), [messages]);
   const isTaskPlanningEnabled = Boolean(agentTools?.effective.task_planning.enabled);
-  const showTaskPlanPanel = shouldShowTaskPlanPanel({
+  const taskPlan = useTaskPlans(activeConversationId, messages, isVisible && isTaskPlanningEnabled, isSending);
+  const showTaskPlanPanel = taskPlan.plans.length > 0 && shouldShowTaskPlanPanel({
     hasActiveConversation: Boolean(activeConversationId),
     taskPlanningEnabled: isTaskPlanningEnabled,
     planMode,
@@ -461,9 +444,7 @@ export function ChatPanel({
     ? conversations.find((conversation) => conversation.id === activeConversationId)
     : undefined;
   const goalMode = activeConversation?.goal_mode ?? (activeConversationId ? false : pendingGoalMode);
-  const conversationBelongsToActiveScope = Boolean(activeConversationId)
-    && conversationsScopeId === activeScopeId
-    && conversations.some((conversation) => conversation.id === activeConversationId);
+  const conversationBelongsToActiveScope = Boolean(activeConversation) && conversationsScopeId === activeScopeId;
 
   const conversationActionError = useCallback((cause: unknown) => {
     return userErrorMessage(cause, {
@@ -486,179 +467,16 @@ export function ChatPanel({
     });
   }, [activeConversationId, conversationActionError, setConversationGoalMode, toast]);
 
-  const refreshTaskPlan = useCallback(async (silent = false) => {
-    const requestId = ++taskPlanRequestRef.current;
-    if (!activeConversationId || !isTaskPlanningEnabled) {
-      setTaskPlans([]);
-      setIsTaskPlanLoading(false);
-      return;
-    }
-    if (!silent) setIsTaskPlanLoading(true);
-    try {
-      const plans = await readTaskPlans(activeConversationId);
-      if (requestId === taskPlanRequestRef.current) setTaskPlans((current) => JSON.stringify(current) === JSON.stringify(plans) ? current : plans);
-    } catch (error) {
-      if (!silent && requestId === taskPlanRequestRef.current) {
-        toast.error(userErrorMessage(error, {
-          summary: t('chat.taskPlanLoading'),
-          recovery: t('error.retryConnection'),
-        }));
-      }
-    } finally {
-      if (requestId === taskPlanRequestRef.current) setIsTaskPlanLoading(false);
-    }
-  }, [activeConversationId, isTaskPlanningEnabled, t, toast]);
-
-  useEffect(() => {
-    setTaskPlans([]);
-    setIsTaskPlanOpen(false);
-    void refreshTaskPlan();
-  }, [activeConversationId, refreshTaskPlan]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setMcpServers([]);
-    setAgentSkills(null);
-    setAgentTools(null);
-    if (!toolsAgentId) return undefined;
-
-    const handleSkillsConfigChanged = (event: Event) => {
-      const agentId = (event as CustomEvent<{ agentId?: string }>).detail?.agentId;
-      if (agentId !== toolsAgentId) return;
-      void readAgentSkillsConfig(toolsAgentId)
-        .then((skills) => {
-          if (!cancelled) setAgentSkills(skills);
-        })
-        .catch(() => {
-          // Keep the current list when a follow-up refresh fails.
-        });
-    };
-    const handleToolsConfigChanged = (event: Event) => {
-      const agentId = (event as CustomEvent<{ agentId?: string }>).detail?.agentId;
-      if (agentId !== toolsAgentId) return;
-      void readAgentToolsConfig(toolsAgentId)
-        .then((tools) => {
-          if (!cancelled) setAgentTools(tools);
-        })
-        .catch(() => {
-          // Keep the current tool state when a follow-up refresh fails.
-        });
-    };
-    window.addEventListener(AGENT_SKILLS_CONFIG_CHANGED_EVENT, handleSkillsConfigChanged);
-    window.addEventListener(AGENT_TOOLS_CONFIG_CHANGED_EVENT, handleToolsConfigChanged);
-
-    void Promise.allSettled([
-      readAgentMcpConfig(toolsAgentId),
-      readAgentSkillsConfig(toolsAgentId),
-      readAgentToolsConfig(toolsAgentId),
-    ]).then(([mcp, skills, tools]) => {
-      if (cancelled) return;
-      setMcpServers(mcp.status === 'fulfilled' ? mcp.value.effective : []);
-      setAgentSkills(skills.status === 'fulfilled' ? skills.value : null);
-      if (tools.status === 'fulfilled') {
-        const settings = tools.value;
-        if (
-          !hasActiveGroup &&
-          settings.overrides.terminal.permission_mode !== undefined
-          && settings.overrides.terminal.enabled === undefined
-        ) {
-          const overrides = {
-            ...settings.overrides,
-            terminal: {
-              ...settings.overrides.terminal,
-              enabled: settings.effective.terminal.enabled,
-            },
-          };
-          setAgentTools({ ...settings, overrides });
-          void updateAgentToolsConfig(toolsAgentId, overrides)
-            .then((saved) => {
-              if (!cancelled) setAgentTools(saved);
-            })
-            .catch((error) => {
-              if (!cancelled) {
-                toast.error(userErrorMessage(error, {
-                  summary: t('tools.terminal.saveFailed'),
-                  recovery: t('error.retryConnection'),
-                }));
-              }
-            });
-        } else {
-          setAgentTools(settings);
-        }
-      } else {
-        setAgentTools(null);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener(AGENT_SKILLS_CONFIG_CHANGED_EVENT, handleSkillsConfigChanged);
-      window.removeEventListener(AGENT_TOOLS_CONFIG_CHANGED_EVENT, handleToolsConfigChanged);
-    };
-  }, [toolsAgentId, hasActiveGroup, t, toast]);
-
-  const shortcutItems = useMemo<ComposerShortcutItem[]>(() => {
-    const items: ComposerShortcutItem[] = [];
-    mcpServers
-      .filter((server) => server.enabled)
-      .forEach((server) => items.push({ kind: 'mcp', id: server.id, name: server.name, label: server.name }));
-    agentSkills?.effective
-      .filter((skill) => skill.enabled)
-      .forEach((skill) => items.push({ kind: 'skill', id: skill.name, name: skill.name, label: skill.name }));
-    const enabledTools = [
-      ['web_search', t('tools.webSearch.name'), agentTools?.effective.web_search.enabled],
-    ] as const;
-    enabledTools.forEach(([id, label, enabled]) => {
-      if (enabled) items.push({ kind: 'builtin_tool', id, name: label, label });
-    });
-    return items;
-  }, [agentSkills, agentTools, mcpServers, t]);
-
-  usePolling(() => refreshTaskPlan(true), 1200, Boolean(activeConversationId && isTaskPlanningEnabled && isPageVisible && isSending && isVisible), false);
-
-  useEffect(() => {
-    if (!activeConversationId || messages.length === 0) return;
-    void refreshTaskPlan(true);
-  }, [activeConversationId, messages.length, refreshTaskPlan, taskPlanSyncKey]);
-
   const filteredConversations = useMemo(() => {
     const query = conversationFilter.trim().toLowerCase();
+    if (!query) return conversations;
     return conversations.filter((conversation) =>
       conversation.title.toLowerCase().includes(query),
     );
   }, [conversations, conversationFilter]);
   const dateFormatters = useMemo(() => createChatDateFormatters(locale), [locale]);
-  const timelineItemsRef = useRef<MessageTimelineItem[]>([]);
-  const timelineItems = useMemo<MessageTimelineItem[]>(() => {
-    const result: MessageTimelineItem[] = [];
-    let previousTimelineTimestamp: number | undefined;
-    visibleMessages.forEach((item, index) => {
-      const date = new Date(item.created_at);
-      const timestamp = date.getTime();
-      if (!Number.isFinite(timestamp)) return;
-      if (previousTimelineTimestamp !== undefined && timestamp - previousTimelineTimestamp < 60_000) return;
-      previousTimelineTimestamp = timestamp;
-      result.push({
-        messageIndex: index,
-        dateLabel: dateFormatters.markerDate.format(date),
-        timeLabel: dateFormatters.markerTime.format(date),
-        preview: item.content.trim().replace(/\s+/g, ' ').slice(0, 48),
-      });
-    });
-    // Keep the previous array identity when nothing changed so MessageTimeline
-    // does not re-render on every stream flush.
-    const previous = timelineItemsRef.current;
-    const unchanged = previous.length === result.length && previous.every((item, index) => {
-      const next = result[index];
-      return item.messageIndex === next.messageIndex
-        && item.dateLabel === next.dateLabel
-        && item.timeLabel === next.timeLabel
-        && item.preview === next.preview;
-    });
-    if (unchanged) return previous;
-    timelineItemsRef.current = result;
-    return result;
-  }, [dateFormatters, visibleMessages]);
+  const selectTimeline = useMemo(() => createTimelineSelector(dateFormatters), [dateFormatters]);
+  const timelineItems = useMemo(() => selectTimeline(visibleMessages), [selectTimeline, visibleMessages]);
   const timelineMessageIndexes = useMemo(
     () => timelineItems.map((item) => item.messageIndex),
     [timelineItems],
@@ -693,42 +511,6 @@ export function ChatPanel({
       return next;
     });
   }, [activeScopeId]);
-
-  async function handleTerminalPermissionModeChange(mode: 'request_approval' | 'full_access') {
-    if (!toolsAgentId || !agentTools || isSavingTerminalPermission) return;
-    if (agentTools.effective.terminal.permission_mode === mode) return;
-    if (mode === 'full_access') {
-      const confirmed = await confirm({
-        title: t('tools.terminal.fullAccessTitle'),
-        message: t('tools.terminal.fullAccessConfirm'),
-        confirmLabel: t('tools.terminal.fullAccess'),
-        tone: 'warning',
-      });
-      if (!confirmed) return;
-    }
-
-    const agentId = toolsAgentId;
-    const overrides = {
-      ...agentTools.overrides,
-      terminal: {
-        ...agentTools.overrides.terminal,
-        enabled: agentTools.overrides.terminal.enabled ?? agentTools.effective.terminal.enabled,
-        permission_mode: mode,
-      },
-    };
-    setIsSavingTerminalPermission(true);
-    try {
-      const saved = await updateAgentToolsConfig(agentId, overrides);
-      if (toolsAgentId === agentId) setAgentTools(saved);
-    } catch (error) {
-      toast.error(userErrorMessage(error, {
-        summary: t('tools.terminal.saveFailed'),
-        recovery: t('error.retryConnection'),
-      }));
-    } finally {
-      setIsSavingTerminalPermission(false);
-    }
-  }
 
   useEffect(() => {
     if (
@@ -803,19 +585,20 @@ export function ChatPanel({
 
   useEffect(() => {
     if (!isVisible || !isPageVisible) return;
-    const agentIds = [...agents.map((agent) => agent.id), ...groups.map((group) => `group:${group.id}`)];
-    return pollWhileVisible(async () => {
-      await Promise.all([
-        refreshUnreadState(agentIds),
-        activeScopeId ? refreshRunningConversations(activeScopeId) : Promise.resolve(),
-      ]);
+    const ids = [...agents.map((agent) => agent.id), ...groups.map((group) => `group:${group.id}`)];
+    if (!ids.length) return;
+    const controller = new AbortController();
+    const stop = pollWhileVisible(async () => {
+      const snapshot = await refreshUnreadState(ids, agentsLoaded && !groupsLoading && !groupsError, controller.signal);
+      if (!controller.signal.aborted && snapshot) onActivitySnapshot?.(snapshot);
     }, 3000);
-  }, [activeScopeId, agents, groups, isPageVisible, isVisible, refreshRunningConversations, refreshUnreadState]);
+    return () => { controller.abort(); stop(); };
+  }, [activeScopeId, agents, agentsLoaded, groups, groupsError, groupsLoading, isPageVisible, isVisible, onActivitySnapshot, refreshUnreadState]);
 
   useEffect(() => {
-    const entries = Object.entries(unreadConversationIdsByAgent);
-    onUnreadCountChange(entries.filter(([scope]) => !scope.startsWith('group:')).reduce((total, [, ids]) => total + ids.length, 0));
-    onGroupUnreadCountChange?.(entries.filter(([scope]) => scope.startsWith('group:')).reduce((total, [, ids]) => total + ids.length, 0));
+    const counts = countUnreadConversations(unreadConversationIdsByAgent);
+    onUnreadCountChange(counts.chat);
+    onGroupUnreadCountChange?.(counts.groups);
   }, [onUnreadCountChange, onGroupUnreadCountChange, unreadConversationIdsByAgent]);
 
   useEffect(() => {
@@ -833,8 +616,20 @@ export function ChatPanel({
     onOpenMain();
   }, [activeScopeId, conversations, markConversationRead, onConversationOpened, onOpenMain, openConversationId, selectConversation]);
 
+  const groupVisible = isVisible && isPageVisible;
+  const { groupTasks, inspectedTask, setInspectedTask, refreshGroupTasks } = useGroupSync({
+    conversation: hasActiveGroup && conversationBelongsToActiveScope ? activeConversation : undefined,
+    scopeId: activeScopeId,
+    visible: groupVisible,
+    isSending,
+    isLoadingChat,
+    loadMessages,
+    resumeActiveRun,
+  });
+
+  const loadTranscript = conversationBelongsToActiveScope && (!hasActiveGroup || groupVisible);
   useEffect(() => {
-    if (!activeConversationId || activeGroup || !conversationBelongsToActiveScope) return;
+    if (!activeConversationId || !loadTranscript) return;
     let cancelled = false;
     void loadMessages(activeConversationId)
       .then((loaded) => {
@@ -851,50 +646,7 @@ export function ChatPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeScopeId, activeGroup, activeConversationId, conversationBelongsToActiveScope, conversationActionError, loadMessages, resumeActiveRun, toast]);
-
-  useEffect(() => {
-    groupTasksRef.current = [];
-    groupTaskStatusesRef.current = new Map();
-    resumedGroupRunRef.current = '';
-    setGroupTasks([]);
-    setInspectedTask(null);
-  }, [activeGroupId, activeConversationId]);
-
-  const groupTranscriptVersionsRef = useRef(new Map<string, string>());
-  useEffect(() => {
-    if (!activeGroup || !activeConversation) return;
-    if (!groupTranscriptVersionsRef.current.has(activeConversation.id)) {
-      groupTranscriptVersionsRef.current.set(activeConversation.id, `${activeConversation.updated_at}:${activeConversation.message_count}`);
-    }
-  }, [activeGroup, activeConversation]);
-
-  // Load the transcript and attach to an already-running coordinator stream
-  // once per group conversation. Polling below reconciles external turns and tasks.
-  useEffect(() => {
-    if (
-      !hasActiveGroup
-      || !activeConversationId
-      || !conversationBelongsToActiveScope
-      || !isVisible
-      || !isPageVisible
-      || groupIsSendingRef.current
-    ) return;
-    let cancelled = false;
-    void loadMessages(activeConversationId)
-      .then((loaded) => {
-        if (!cancelled && loaded) {
-          return resumeActiveRun(activeConversationId, activeScopeId);
-        }
-        return undefined;
-      })
-      .catch((cause) => {
-        if (!cancelled) toast.error(conversationActionError(cause));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [hasActiveGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun, conversationActionError, toast]);
+  }, [activeScopeId, activeConversationId, loadTranscript, conversationActionError, loadMessages, resumeActiveRun, toast]);
 
   useEffect(() => {
     if (!pendingChildConversationId || !conversations.some((c) => c.id === pendingChildConversationId)) return;
@@ -903,79 +655,26 @@ export function ChatPanel({
     onOpenMain();
   }, [conversations, pendingChildConversationId, selectConversation, onOpenMain]);
 
-  useEffect(() => {
-    if (
-      !hasActiveGroup
-      || !activeConversationId
-      || !conversationBelongsToActiveScope
-      || !isVisible
-      || !isPageVisible
-    ) return;
-    let stopped = false;
-    let polling = false;
-    async function refresh() {
-      if (polling) return;
-      polling = true;
-      try {
-        const next = await readGroupTasks(activeConversationId);
-        if (stopped) return;
-        const previousStatuses = groupTaskStatusesRef.current;
-        const nextStatuses = new Map(next.map((task) => [task.id, task.status]));
-        groupTaskStatusesRef.current = nextStatuses;
-        if (JSON.stringify(groupTasksRef.current) !== JSON.stringify(next)) {
-          groupTasksRef.current = next;
-          setGroupTasks(next);
-          setInspectedTask((current) => current ? next.find((task) => task.id === current.id) ?? current : null);
-        }
-        if (groupIsSendingRef.current) return;
-
-        // WeChat and other clients can start ordinary group turns too. Discover
-        // those runs and reconcile fast replies that finished between polls.
-        const externalRun = await readActiveConversationRun(activeConversationId);
-        if (stopped || groupIsSendingRef.current) return;
-        if (externalRun?.status === 'running') {
-          if (resumedGroupRunRef.current !== externalRun.id) {
-            resumedGroupRunRef.current = externalRun.id;
-            void resumeActiveRun(activeConversationId, activeScopeId).catch((error: unknown) => console.warn('External group stream reconnect failed', error));
-          }
-          return;
-        }
-        // Compare lightweight conversation metadata before downloading history.
-        const latest = (await listConversations(activeScopeId)).find((item) => item.id === activeConversationId);
-        if (stopped || groupIsSendingRef.current) return;
-        const version = latest ? `${latest.updated_at}:${latest.message_count}` : '';
-        const transcriptChanged = Boolean(latest && groupTranscriptVersionsRef.current.get(activeConversationId) !== version);
-
-        // A terminal task can persist its projected message just after the
-        // status changes. Reconcile once; unchanged transcripts keep identity.
-        const terminalTransition = next.some((task) => {
-          const previous = previousStatuses.get(task.id);
-          return previous !== undefined
-            && previous !== task.status
-            && (task.status === 'done' || task.status === 'cancelled');
-        });
-        if (terminalTransition || transcriptChanged) {
-          const loaded = await loadMessages(activeConversationId, true);
-          if (loaded && !stopped && latest) groupTranscriptVersionsRef.current.set(activeConversationId, version);
-        }
-      } catch (error) {
-        if (!stopped) console.warn('Group status refresh failed', error);
-      } finally { polling = false; }
-    }
-    const stop = pollWhileVisible(refresh, 1000);
-    return () => { stopped = true; stop(); };
-  }, [hasActiveGroup, activeConversationId, activeScopeId, conversationBelongsToActiveScope, isVisible, isPageVisible, loadMessages, resumeActiveRun]);
-
   async function handleCancelGroupTask(task: GroupDispatch) {
-    try { await cancelGroupTask(task.conversation_id, task.id); setGroupTasks(await readGroupTasks(task.conversation_id)); }
-    catch (error) { toast.error(conversationActionError(error)); }
+    try {
+      await cancelGroupTask(task.conversation_id, task.id);
+      refreshGroupTasks();
+    } catch (error) {
+      toast.error(conversationActionError(error));
+    }
   }
+
   async function handleStopGroup() {
     pendingMessages.forEach((message) => removePendingMessage(message.id));
     cancelActiveSend();
-    try { await stopGroupConversation(activeConversationId); setGroupTasks(await readGroupTasks(activeConversationId)); }
-    catch (error) { toast.error(conversationActionError(error)); }
+    try {
+      await stopGroupConversation(activeConversationId);
+      refreshGroupTasks();
+    } catch (error) {
+      toast.error(conversationActionError(error));
+    }
   }
+
   async function handleDeleteGroup() {
     if (!activeGroup) return;
     if (!await confirm({ title: t('group.delete'), message: t('group.deleteConfirm'), confirmLabel: t('common.delete'), tone: 'danger' })) return;
@@ -998,11 +697,10 @@ export function ChatPanel({
   }
 
   const handleConversationSelect = useCallback((conversationId: string) => {
-    if (isSending) detachActiveRun();
-    markConversationRead(activeScopeId, conversationId);
+    // selectConversation detaches only when moving to another conversation.
     if (conversationId !== activeConversationId) selectConversation(conversationId);
     onOpenMain();
-  }, [activeScopeId, activeConversationId, detachActiveRun, isSending, markConversationRead, onOpenMain, selectConversation]);
+  }, [activeConversationId, onOpenMain, selectConversation]);
 
   const handleRestartMessage = useCallback((
     messageId: string,
@@ -1107,7 +805,7 @@ export function ChatPanel({
       return;
     }
     void createNewConversation(activeScopeId)
-      .then(() => onOpenMain())
+      .then((conversation) => { if (conversation) onOpenMain(); })
       .catch((cause) => {
         toast.error(conversationActionError(cause));
       });
@@ -1308,13 +1006,10 @@ export function ChatPanel({
 
   const handlePlanModeChange = useCallback((enabled: boolean) => {
     setPlanMode(enabled);
-    const key = planModeStorageKey(activeConversationId);
-    if (enabled) window.sessionStorage.setItem(key, '1');
-    else window.sessionStorage.removeItem(key);
-  }, [activeConversationId, planModeStorageKey]);
+    writePlanMode(activeScopeId, activeConversationId, enabled);
+  }, [activeConversationId, activeScopeId]);
 
   const executePlanMode = useCallback(() => {
-    planModeRestoredConversationRef.current = activeConversationId;
     handlePlanModeChange(false);
     const content = `计划执行确认：${t('chat.planModeExecuteMessage')}`;
     composerRef.current?.restoreQueuedMessage({
@@ -1326,7 +1021,7 @@ export function ChatPanel({
       const input = document.querySelector<HTMLTextAreaElement>('.composer-box textarea');
       input?.form?.requestSubmit();
     }, 0);
-  }, [activeConversationId, handlePlanModeChange, t]);
+  }, [handlePlanModeChange, t]);
 
   const revisePlanMode = useCallback(() => {
     composerRef.current?.restoreQueuedMessage({
@@ -1423,9 +1118,10 @@ export function ChatPanel({
     const handleShortcut = (event: globalThis.KeyboardEvent) => {
       if (!isVisible || event.repeat || document.querySelector('[role="dialog"]')) return;
       const commandKey = event.ctrlKey || event.metaKey;
-      if (commandKey && event.key.toLowerCase() === 'k') {
+      if (commandKey && event.key.toLowerCase() === 'k' && conversationSearchRef.current) {
         event.preventDefault();
-        conversationSearchRef.current?.focus();
+        onBackToList();
+        requestAnimationFrame(() => conversationSearchRef.current?.focus());
         return;
       }
       if (commandKey && event.key.toLowerCase() === 'n' && activeAgent) {
@@ -1436,9 +1132,64 @@ export function ChatPanel({
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [activeAgent, activeAgent?.id, activeConversation?.id, activeConversation?.message_count, handleNewConversation, isSending, isVisible]);
+  }, [activeAgent, activeAgent?.id, activeConversation?.id, activeConversation?.message_count, handleNewConversation, isSending, isVisible, onBackToList]);
 
   const formatDate = useCallback((value: string) => formatChatDateTime(value, dateFormatters), [dateFormatters]);
+  const modelSelect = (
+    <div className="chat-model-control">
+      <select
+        className="chat-model-select"
+        value={selectedModelValue || activeModelValue}
+        aria-label={t('chat.selectModel')}
+        aria-busy={isModelSavePending || isSavingModel}
+        disabled={needsProvider || isSavingModel || isSending}
+        title={t('chat.selectModel')}
+        onChange={(event) => {
+          void handleModelChange(event.target.value);
+          setModelOptionsOpen(false);
+        }}
+      >
+        <option value="" disabled>{t('chat.selectModel')}</option>
+        {modelOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+      {isModelSavePending || isSavingModel ? <span role="status">{t('common.saving')}</span> : null}
+    </div>
+  );
+  const suggestedAgent = !isGroupMode && !activeAgent ? filteredAgents[0] : undefined;
+  const hasTargets = (isGroupMode ? groups : agents).length > 0;
+  const setupAction = needsProvider
+    ? <Button variant="primary" onClick={onOpenProviderSettings} icon={<Plus size={17} />}>{t('agentConfig.configureProvider')}</Button>
+    : modelSelect;
+  function openGroupEditor() {
+    setEditingGroup(undefined);
+    setGroupEditorOpen(true);
+  }
+
+  const unreadIds = unreadConversationIdsByAgent[activeScopeId];
+  const conversationRows = useMemo(() => {
+    const unread = new Set(unreadIds);
+    return filteredConversations.map((conversation) => (
+      <ConversationRow
+        key={conversation.id}
+        conversation={conversation}
+        active={conversation.id === activeConversationId}
+        isRunning={runningConversationIds.has(conversation.id) || Boolean(conversation.active_task_count)}
+        isUnread={unread.has(conversation.id)}
+        unreadLabel={t('conversation.unread')}
+        formatDate={formatDate}
+        runStatusLabel={t('conversation.runStatus')}
+        deleteLabel={t('conversation.delete')}
+        pinLabel={conversation.is_pinned ? t('conversation.unpin') : t('conversation.pin')}
+        isPinning={pinningConversationIds.has(conversation.id)}
+        onSelect={handleConversationSelect}
+        onTogglePin={handlePinConversation}
+        onDelete={handleDeleteConversation}
+      />
+    ));
+  }, [
+    activeConversationId, formatDate, filteredConversations, handleConversationSelect,
+    handleDeleteConversation, handlePinConversation, pinningConversationIds, runningConversationIds, t, unreadIds,
+  ]);
   const formatTimelineTime = useCallback((value: string) => formatChatTimelineTime(value, dateFormatters), [dateFormatters]);
 
   return (
@@ -1449,21 +1200,27 @@ export function ChatPanel({
             <PaneHeader
               className="mobile-pane-header"
               title={t(isGroupMode ? 'nav.groups' : 'nav.chat')}
-              actions={isGroupMode ? <IconButton variant="ghost" label={t('group.create')} onClick={() => { setEditingGroup(undefined); setGroupEditorOpen(true); }}><Plus size={17} /></IconButton> : undefined}
+              actions={isGroupMode && hasTargets ? <IconButton variant="ghost" label={t('group.create')} onClick={openGroupEditor}><Plus size={17} /></IconButton> : undefined}
             />
-<SearchInput value={agentFilter} onChange={setAgentFilter} placeholder={t(isGroupMode ? 'ux.searchGroups' : 'ux.searchAgents')} />
+            {hasTargets && <SearchInput value={targetFilter} onChange={setTargetFilter} placeholder={t(isGroupMode ? 'ux.searchGroups' : 'ux.searchAgents')} />}
             <div className="list-stack">
               {isGroupMode && groupsError ? <div className="page-recovery" role="alert"><span>{groupsError}</span><Button onClick={() => setGroupsReload((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
+              {hasTargets && targetFilter.trim() && !(isGroupMode ? filteredGroups : filteredAgents).length && (
+                <div className="list-empty-action">
+                  <p role="status">{t('ux.noMatches')}</p>
+                  <Button onClick={() => setTargetFilter('')}>{t('ux.clearFilters')}</Button>
+                </div>
+              )}
               {isGroupMode && groupsLoading ? <p role="status">{t('sidebar.loading')}</p> : null}
               {!isGroupMode && agents.length === 0 ? (
                 <div className="list-empty-action">
                   <p className="muted centered">{t('agentConfig.noAgents')}</p>
-                  <Button variant="primary" type="button" onClick={onCreateAgent} icon={<Plus size={16} />}>
+                  <Button className="chat-list-create" variant="primary" type="button" onClick={onCreateAgent} icon={<Plus size={16} />}>
                     {t('agentConfig.create')}
                   </Button>
                 </div>
               ) : null}
-              {!isGroupMode ? sortedAgents.filter((agent) => `${agentDisplayName(agent, t)} ${agentDisplayDescription(agent, t)}`.toLocaleLowerCase().includes(agentFilter.trim().toLocaleLowerCase())).map((agent) => (
+              {!isGroupMode ? filteredAgents.map((agent) => (
                 <AgentListItem
                   key={agent.id}
                   agent={agent}
@@ -1471,27 +1228,51 @@ export function ChatPanel({
                   onClick={() => handleAgentSelect(agent.id)}
                 />
               )) : null}
-              {isGroupMode && groups.length === 0 && !groupsError && !groupsLoading ? <div className="list-empty-action"><p className="muted centered">{t('group.empty')}</p><Button variant="secondary" icon={<Plus size={15} />} onClick={() => { setEditingGroup(undefined); setGroupEditorOpen(true); }}>{t('group.create')}</Button></div> : null}
-              {isGroupMode ? groups.filter((group) => group.name.toLocaleLowerCase().includes(agentFilter.trim().toLocaleLowerCase())).map((group) => <ListItem key={group.id} title={<span className="agent-list-title"><span>{group.name}</span>{unreadConversationIdsByAgent[`group:${group.id}`]?.length ? <span className="unread-count-badge">{unreadConversationIdsByAgent[`group:${group.id}`].length}</span> : null}</span>} subtitle={group.active_task_count ? t('group.activeCount', { count: group.active_task_count }) : t('group.memberCount', { count: group.member_ids.length + 1 })} trailing={group.active_task_count ? <LoaderCircle size={15} className="is-spinning" /> : undefined} leading={<GroupAvatar group={group} agents={agents} count={group.member_ids.length + 1} />} onClick={() => setActiveGroupId(group.id)} />) : null}
+              {isGroupMode && groups.length === 0 && !groupsError && !groupsLoading ? <div className="list-empty-action"><p className="muted centered">{t('group.empty')}</p><Button className="chat-list-create" variant="primary" icon={<Plus size={15} />} onClick={openGroupEditor}>{t('group.create')}</Button></div> : null}
+              {isGroupMode && filteredGroups.map((group) => {
+                const unread = unreadConversationIdsByAgent[`group:${group.id}`]?.length ?? 0;
+                const members = group.member_ids.length + 1;
+                return (
+                  <ListItem
+                    key={group.id}
+                    title={(
+                      <span className="agent-list-title">
+                        <span>{group.name}</span>
+                        {unread > 0 && <span className="unread-count-badge">{unread}</span>}
+                      </span>
+                    )}
+                    subtitle={group.active_task_count
+                      ? t('group.activeCount', { count: group.active_task_count })
+                      : t('group.memberCount', { count: members })}
+                    trailing={group.active_task_count ? <LoaderCircle size={15} className="is-spinning" /> : undefined}
+                    leading={<GroupAvatar group={group} agents={agents} count={members} />}
+                    onClick={() => setActiveGroupId(group.id)}
+                  />
+                );
+              })}
             </div>
           </>
         ) : (
           <>
             <PaneHeader
               className="conversation-pane-header"
-              title={activeGroup?.name ?? agentDisplayName(activeAgent, t)}
+              title={t('workspace.history')}
+              description={activeGroup?.name ?? (activeAgent && agentDisplayName(activeAgent, t))}
+              descriptionLines={1}
               leading={(
                 <IconButton variant="ghost" type="button" onClick={handleBackToAgents} label={t(isGroupMode ? 'group.selectGroup' : 'chat.selectAgent')}>
                   <ArrowLeft size={17} />
                 </IconButton>
               )}
-              actions={(
-                <IconButton variant="ghost" type="button" onClick={handleNewConversation} label={t('conversation.create')}>
-                  <Plus size={17} />
-                </IconButton>
-              )}
             />
-            <SearchInput ref={conversationSearchRef} value={conversationFilter} onChange={setConversationFilter} placeholder={t('conversation.search')} label={t('conversation.search')} />
+            <div className="conversation-launch">
+              <Button variant="primary" onClick={handleNewConversation} icon={<Plus size={17} />} aria-label={t('conversation.create')}>
+                {t('workspace.newChat')}
+              </Button>
+            </div>
+            {conversations.length > 0 && (
+              <SearchInput ref={conversationSearchRef} value={conversationFilter} onChange={setConversationFilter} placeholder={t('conversation.search')} label={t('conversation.search')} />
+            )}
             <div className="list-stack conversation-list">
               {isLoadingConversations && conversations.length === 0 ? (
                 <p className="muted centered conversation-list-state" role="status">{t('conversation.loading')}</p>
@@ -1506,37 +1287,18 @@ export function ChatPanel({
                 </div>
               ) : null}
               {!isLoadingConversations && !conversationsError && conversations.length === 0 ? (
-                <div className="conversation-list-state list-empty-action">
-                  <p className="muted centered">{t('conversation.empty')}</p>
-                  <Button variant="secondary" type="button" onClick={handleNewConversation} icon={<Plus size={15} />}>
-                    {t('conversation.create')}
-                  </Button>
-                </div>
+                <p className="muted centered conversation-list-state">{t('workspace.noHistory')}</p>
               ) : null}
               {!isLoadingConversations
                 && !conversationsError
                 && conversations.length > 0
                 && filteredConversations.length === 0 ? (
-                  <p className="muted centered conversation-list-state">{t('conversation.noSearchResults')}</p>
+                  <div className="list-empty-action">
+                    <p role="status">{t('conversation.noSearchResults')}</p>
+                    <Button onClick={() => setConversationFilter('')}>{t('ux.clearFilters')}</Button>
+                  </div>
                 ) : null}
-              {filteredConversations.map((conversation) => (
-                <ConversationRow
-                  key={conversation.id}
-                  conversation={conversation}
-                  active={conversation.id === activeConversationId}
-                  isRunning={runningConversationIds.has(conversation.id) || Boolean(conversation.active_task_count)}
-                  isUnread={unreadConversationIdsByAgent[activeScopeId]?.includes(conversation.id) ?? false}
-                  unreadLabel={t('conversation.unread')}
-                  formatDate={formatDate}
-                  runStatusLabel={t('conversation.runStatus')}
-                  deleteLabel={t('conversation.delete')}
-                  pinLabel={conversation.is_pinned ? t('conversation.unpin') : t('conversation.pin')}
-                  isPinning={pinningConversationIds.has(conversation.id)}
-                  onSelect={handleConversationSelect}
-                  onTogglePin={handlePinConversation}
-                  onDelete={handleDeleteConversation}
-                />
-              ))}
+              {conversationRows}
             </div>
           </>
         )}
@@ -1552,7 +1314,7 @@ export function ChatPanel({
             {isGroupMode ? <GroupAvatar group={activeGroup} agents={agents} count={activeGroup ? activeGroup.member_ids.length + 1 : undefined} /> : <MessageAvatar agent={activeAgent} settings={settings} isUser={false} />}
             <div>
               <div className="chat-main-title-row">
-                <strong>{activeGroup?.name ?? (activeAgent ? agentDisplayName(activeAgent, t) : t(isGroupMode ? 'group.noGroup' : 'chat.noAgent'))}</strong>
+                <strong>{activeGroup?.name ?? (activeAgent ? agentDisplayName(activeAgent, t) : t(isGroupMode ? 'nav.groups' : 'nav.chat'))}</strong>
                 {activeGroup ? (
                   <IconButton size="sm"
                     className="chat-agent-settings-button"
@@ -1564,7 +1326,7 @@ export function ChatPanel({
                       setGroupEditorOpen(true);
                     }}
                   >
-                    <Settings2 size={16} />
+                    <Settings size={16} />
                   </IconButton>
                 ) : activeAgent ? (
                   <IconButton size="sm"
@@ -1577,36 +1339,27 @@ export function ChatPanel({
                       if (modelTargetAgent) onOpenAgentSettings(modelTargetAgent.id);
                     }}
                   >
-                    <Settings2 size={16} />
+                    <Settings size={16} />
                   </IconButton>
                 ) : null}
               </div>
-              <span>{activeConversation?.title ?? (activeAgent ? t('conversation.newTitle') : t(isGroupMode ? 'group.noGroupHint' : 'chat.noAgentHint'))}</span>
+              {activeAgent && <span>{activeConversation?.title ?? t('conversation.newTitle')}</span>}
             </div>
           </div>
-          {activeAgent ? (
-            <div className="chat-header-controls">
-              <div className="chat-model-control">
-                <select
-                  className="chat-model-select"
-                  value={selectedModelValue || activeModelValue}
-                  aria-label={t('chat.selectModel')}
-                  aria-busy={isModelSavePending || isSavingModel}
-                  disabled={
-                    modelOptions.length === 0
-                    || isSavingModel
-                    || isSending
-                  }
-                  title={t('chat.selectModel')}
-                  onChange={(event) => void handleModelChange(event.target.value)}
-                >
-                  <option value="" disabled>{t('chat.selectModel')}</option>
-                  {modelOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-                {isModelSavePending || isSavingModel ? <span role="status">{t('common.saving')}</span> : null}
-              </div>
+          {activeAgent && !showSetup ? (
+            <>
+              <IconButton
+                variant="ghost"
+                className="chat-model-toggle"
+                label={t('workspace.modelOptions')}
+                aria-expanded={modelOptionsOpen}
+                aria-controls="chat-model-options"
+                onClick={() => setModelOptionsOpen(!modelOptionsOpen)}
+              >
+                <SlidersHorizontal size={18} />
+              </IconButton>
+              <div id="chat-model-options" className={`chat-header-controls${modelOptionsOpen ? ' is-expanded' : ''}`}>
+              {modelSelect}
               {supportsThinking ? (
                 <div className="thinking-control chat-thinking-control" ref={thinkingRef}>
                   <button
@@ -1652,9 +1405,9 @@ export function ChatPanel({
                   ) : null}
                 </div>
               ) : null}
-            </div>
+              </div>
+            </>
           ) : null}
-          {isComposerDisabled && activeAgent && visibleMessages.length > 0 ? <div className="configuration-required" role="status"><p>{t(!hasProvider ? 'ux.configureProviderFirst' : 'ux.chooseModelFirst')}</p><Button onClick={!hasProvider ? onOpenProviderSettings : () => { if (modelTargetAgent) onOpenAgentSettings(modelTargetAgent.id); }}>{t(!hasProvider ? 'agentConfig.configureProvider' : 'chat.configureAgent')}</Button></div> : null}
         </header>
         <HtmlPreviewProvider>
           <MessageList
@@ -1663,15 +1416,36 @@ export function ChatPanel({
             messages={visibleMessages}
             activeAgent={activeAgent}
             agents={agents}
-            emptyTitle={isComposerDisabled && activeAgent ? t(!hasProvider ? 'agentConfig.configureProvider' : 'chat.selectModel') : isGroupMode && !activeGroup ? t('group.noGroup') : undefined}
-            emptyDescription={isComposerDisabled && activeAgent ? t(!hasProvider ? 'ux.configureProviderFirst' : 'ux.chooseModelFirst') : isGroupMode && !activeGroup ? (
-              <span className="empty-state-no-agent-hint">
-                <ArrowLeft size={18} aria-hidden="true" />
-                <span>{t('group.noGroupHint')}</span>
-              </span>
-            ) : undefined}
-            emptyAction={isComposerDisabled ? <Button variant="primary" onClick={!activeAgent ? (isGroupMode ? () => { setEditingGroup(undefined); setGroupEditorOpen(true); } : onCreateAgent) : !hasProvider ? onOpenProviderSettings : () => { if (modelTargetAgent) onOpenAgentSettings(modelTargetAgent.id); }}>{t(!activeAgent ? (isGroupMode ? 'group.create' : 'agentConfig.create') : !hasProvider ? 'agentConfig.configureProvider' : 'chat.configureAgent')}</Button> : undefined}
-            emptyIcon={isGroupMode && !activeGroup ? <Users size={34} /> : undefined}
+            emptyTitle={showSetup
+              ? t(needsProvider ? 'workspace.connectTitle' : 'chat.selectModel')
+              : activeAgent ? t('workspace.ready')
+              : suggestedAgent ? t('workspace.chatWith', { name: agentDisplayName(suggestedAgent, t) })
+              : isGroupMode ? t(hasTargets ? 'group.selectGroup' : 'group.create')
+              : t(hasTargets ? 'ux.noMatches' : 'workspace.firstAgent')}
+            emptyDescription={showSetup
+              ? t(needsProvider ? 'workspace.connectHint' : 'workspace.chooseHint')
+              : activeAgent ? t('workspace.readyHint')
+              : !hasTargets ? t(isGroupMode ? 'workspace.groupIntro' : 'workspace.agentIntro')
+              : isGroupMode ? (
+                <span className="empty-state-no-agent-hint">
+                  <ArrowLeft size={18} aria-hidden="true" />
+                  <span>{t('group.noGroupHint')}</span>
+                </span>
+              ) : t('ux.chooseChatTarget')}
+            emptyAction={!activeAgent ? (
+              suggestedAgent ? (
+                <Button variant="primary" onClick={() => { handleAgentSelect(suggestedAgent.id); onOpenMain(); }}>
+                  {t('ux.startChat')}
+                </Button>
+              ) : (
+                <Button variant="primary" onClick={isGroupMode ? openGroupEditor : onCreateAgent}>
+                  {t(isGroupMode ? 'group.create' : 'agentConfig.create')}
+                </Button>
+              )
+            ) : showSetup ? setupAction : (
+              <PromptStarters onSelect={(text) => composerRef.current?.insertPrompt(text)} />
+            )}
+            emptyIcon={activeAgent ? <ConversationIllustration /> : isGroupMode ? <Users size={34} /> : undefined}
             groupTasks={activeGroup ? groupTasks : undefined}
             onInspectGroupTask={setInspectedTask}
             onCancelGroupTask={(task) => void handleCancelGroupTask(task)}
@@ -1712,13 +1486,19 @@ export function ChatPanel({
         ) : null}
 
         <div hidden={!activeAgent} className={`chat-composer-stack${showTaskPlanPanel ? ' has-task-plan' : ''}`}>
+          {showSetup && visibleMessages.length > 0 && (
+            <div className="configuration-required">
+              <p>{t(needsProvider ? 'workspace.connectTitle' : 'workspace.chooseHint')}</p>
+              {setupAction}
+            </div>
+          )}
           {activeGroup ? <GroupCollaborationPanel tasks={groupTasks} agents={agents} onInspect={setInspectedTask} onCancel={(task) => void handleCancelGroupTask(task)} onStop={() => void handleStopGroup()} /> : null}
           {showTaskPlanPanel ? (
             <TaskPlanPanel
-              plans={taskPlans}
-              isLoading={isTaskPlanLoading}
-              isOpen={isTaskPlanOpen}
-              onToggle={() => setIsTaskPlanOpen((current) => !current)}
+              plans={taskPlan.plans}
+              isLoading={taskPlan.loading}
+              isOpen={taskPlan.open}
+              onToggle={() => taskPlan.setOpen((current) => !current)}
               t={t}
             />
           ) : null}
@@ -1735,7 +1515,7 @@ export function ChatPanel({
             placeholder={composerPlaceholder}
             inputLabel={composerInputLabel}
             draftKey={`${activeScopeId || 'none'}:${activeConversationId || 'new'}`}
-            mentionMembers={activeGroup ? agents.filter((agent) => activeGroup.member_ids.includes(agent.id)) : undefined}
+            mentionMembers={mentionMembers}
             isSending={isSending}
             isSavingModel={isSavingModel}
             isModelSavePending={isModelSavePending}
@@ -1784,8 +1564,3 @@ export function ChatPanel({
     </>
   );
 }
-
-function normalizeModelProviderId(providerId: string): string {
-  return providerId === EMPTY_PROVIDER_ID ? '' : providerId;
-}
-

@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+import { sortAgentsByRecentConversation, type AgentActivityMap } from '../utils/agentSorting';
 import { ShieldCheck } from 'lucide-react';
 
 import type { Agent } from '../types';
@@ -23,6 +25,19 @@ export function agentDisplayDescription(agent: Agent, t: Translate): string {
     && (agent.description === BUILTIN_DEFAULT_DESCRIPTION || agent.description === BUILTIN_LEGACY_ZH_DESCRIPTION)
     ? t('agentConfig.builtinAgentDescription')
     : agent.description;
+}
+
+export function useAgentList(agents: Agent[], activity: AgentActivityMap | undefined, filter: string) {
+  const { t } = useI18n();
+  const sorted = useMemo(() => sortAgentsByRecentConversation(agents, activity ?? {}), [agents, activity]);
+  const query = filter.trim().toLocaleLowerCase();
+  return useMemo(() => {
+    if (!query) return sorted;
+    return sorted.filter((agent) => {
+      const text = `${agentDisplayName(agent, t)} ${agentDisplayDescription(agent, t)}`;
+      return text.toLocaleLowerCase().includes(query);
+    });
+  }, [query, sorted, t]);
 }
 
 export function AgentListItem({

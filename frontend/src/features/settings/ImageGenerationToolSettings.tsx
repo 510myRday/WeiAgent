@@ -16,6 +16,7 @@ interface ImageGenerationToolSettingsProps {
   scope: 'defaults' | 'agent';
   agentId?: string;
   providers: ModelProvider[];
+  onOpenProviderSettings?: () => void;
   onBack?: () => void;
 }
 
@@ -23,6 +24,7 @@ export function ImageGenerationToolSettings({
   scope,
   agentId,
   providers,
+  onOpenProviderSettings,
   onBack,
 }: ImageGenerationToolSettingsProps) {
   const { t } = useI18n();
@@ -236,7 +238,7 @@ export function ImageGenerationToolSettings({
                 type="button"
                 variant="ghost"
                 className="tool-config-back"
-                onClick={onBack}
+                disabled={saving} onClick={onBack}
                 label={t('tools.backToList')}
               >
                 <ArrowLeft size={18} />
@@ -277,50 +279,58 @@ export function ImageGenerationToolSettings({
                 onChange={changeEnabled}
               />
             </div>
-            <div className="setting-row">
-              <div className="setting-info">
-                <label htmlFor="image-generation-provider">{t('tools.imageGeneration.provider')}</label>
-                <p className="setting-desc">{t('tools.imageGeneration.providerDesc')}</p>
+            {imageProviders.length === 0 ? (
+              <div className="image-provider-setup">
+                <span>{t('tools.imageGeneration.noProviders')}</span>
+                {onOpenProviderSettings && <Button onClick={onOpenProviderSettings}>{t('agentConfig.openProviderSettings')}</Button>}
               </div>
-              {scope === 'agent' ? (
-                <InheritToggle
-                  inherited={Boolean(bindingInherited)}
-                  disabled={saving}
-                  onChange={setBindingInherited}
-                  label={t('tools.terminal.inheritDefault')}
-                />
-              ) : null}
-              <select
-                id="image-generation-provider"
-                className="image-generation-select"
-                value={effective.provider_id ?? ''}
-                disabled={saving || bindingInherited}
-                onChange={(event) => changeProvider(event.target.value)}
-              >
-                <option value="">{t('tools.imageGeneration.selectProvider')}</option>
-                {imageProviders.map((provider) => (
-                  <option key={provider.id} value={provider.id}>{provider.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="setting-info">
-                <label htmlFor="image-generation-model">{t('tools.imageGeneration.model')}</label>
-                <p className="setting-desc">{t('tools.imageGeneration.modelDesc')}</p>
-              </div>
-              <select
-                id="image-generation-model"
-                className="image-generation-select"
-                value={effective.model_id ?? ''}
-                disabled={saving || bindingInherited || !selectedProvider}
-                onChange={(event) => changeModel(event.target.value)}
-              >
-                <option value="">{t('tools.imageGeneration.selectModel')}</option>
-                {models.map((model) => <option key={model} value={model}>{model}</option>)}
-              </select>
-            </div>
-            {imageProviders.length === 0 ? <p className="muted">{t('tools.imageGeneration.noProviders')}</p> : null}
-            {!validBinding ? <p className="muted">{t('tools.imageGeneration.bindingRequired')}</p> : null}
+            ) : (
+              <>
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <label htmlFor="image-generation-provider">{t('tools.imageGeneration.provider')}</label>
+                    <p className="setting-desc">{t('tools.imageGeneration.providerDesc')}</p>
+                  </div>
+                  {scope === 'agent' ? (
+                    <InheritToggle
+                      inherited={Boolean(bindingInherited)}
+                      disabled={saving}
+                      onChange={setBindingInherited}
+                      label={t('tools.terminal.inheritDefault')}
+                    />
+                  ) : null}
+                  <select
+                    id="image-generation-provider"
+                    className="image-generation-select"
+                    value={effective.provider_id ?? ''}
+                    disabled={saving || bindingInherited}
+                    onChange={(event) => changeProvider(event.target.value)}
+                  >
+                    <option value="">{t('tools.imageGeneration.selectProvider')}</option>
+                    {imageProviders.map((provider) => (
+                      <option key={provider.id} value={provider.id}>{provider.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <label htmlFor="image-generation-model">{t('tools.imageGeneration.model')}</label>
+                    <p className="setting-desc">{t('tools.imageGeneration.modelDesc')}</p>
+                  </div>
+                  <select
+                    id="image-generation-model"
+                    className="image-generation-select"
+                    value={effective.model_id ?? ''}
+                    disabled={saving || bindingInherited || !selectedProvider}
+                    onChange={(event) => changeModel(event.target.value)}
+                  >
+                    <option value="">{t('tools.imageGeneration.selectModel')}</option>
+                    {models.map((model) => <option key={model} value={model}>{model}</option>)}
+                  </select>
+                </div>
+                {!validBinding ? <p className="muted">{t('tools.imageGeneration.bindingRequired')}</p> : null}
+              </>
+            )}
             {error ? <p className="error-text" role="alert">{error}</p> : null}
           </div>
         </section>

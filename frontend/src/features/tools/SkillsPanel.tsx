@@ -1,3 +1,4 @@
+import '../../styles/configuration.css';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
@@ -10,7 +11,7 @@ import { pollWhileVisible } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
-import { Button, Dialog, FormField, IconButton, ListItem, PaneHeader, SearchInput, useFeedback, Tabs } from '../../components/ui';
+import { Button, Dialog, EmptyState, FormField, IconButton, ListItem, PaneHeader, SearchInput, useFeedback, Tabs } from '../../components/ui';
 import { ProxyPickerDialog } from '../settings/web-search/ProxyPickerDialog';
 import { displayProxyUrl } from '../../utils/proxy';
 import { formatBytes } from '../../utils/format';
@@ -24,6 +25,7 @@ type SkillsPanelProps = {
   onBackToList: () => void;
   embedded?: boolean;
   embeddedAgentId?: string;
+  onManageSkills?: () => void;
   onOpenIpProxies?: () => void;
 };
 
@@ -33,7 +35,7 @@ type ActiveSkill =
   | { kind: 'orphan'; name: string };
 
 
-export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embeddedAgentId, onOpenIpProxies }: SkillsPanelProps) {
+export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embeddedAgentId, onManageSkills, onOpenIpProxies }: SkillsPanelProps) {
   const { t } = useI18n();
   const { confirm, toast } = useFeedback();
   const [settings, setSettings] = useState<SkillSettings | null>(null);
@@ -88,6 +90,10 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
   const activeSkill = active?.kind === 'skill'
     ? visibleSettings?.defaults.find((item) => item.name === active.name)
     : undefined;
+  const skillOrder = useMemo(() => !embedded && activeSkill && !activeSkill.is_builtin
+    ? (visibleSettings?.defaults ?? []).filter((item) => item.group_id === activeSkill.group_id).map((item) => item.name)
+    : [], [activeSkill, embedded, visibleSettings]);
+  const activeIndex = activeSkill ? skillOrder.indexOf(activeSkill.name) : -1;
   const activeConflict = active?.kind === 'conflict'
     ? visibleSettings?.conflicts.find((item) => item.name === active.name)
     : undefined;
@@ -244,15 +250,13 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
     finally { setBusy(false); }
   }
 
-  async function moveSkill(skill: SkillManifest, direction: -1 | 1) {
-    if (busy || embedded || skill.is_builtin || !settings) return;
-    const names = settings.defaults.filter((item) => item.group_id === skill.group_id).map((item) => item.name);
-    const index = names.indexOf(skill.name);
-    const target = index + direction;
-    if (target < 0 || target >= names.length) return;
-    [names[index], names[target]] = [names[target], names[index]];
+  async function moveSkill(direction: -1 | 1) {
+    const target = activeIndex + direction;
+    if (busy || !activeSkill || activeIndex < 0 || target < 0 || target >= skillOrder.length) return;
+    const names = [...skillOrder];
+    [names[activeIndex], names[target]] = [names[target], names[activeIndex]];
     setBusy(true);
-    try { setSettings(await reorderSkillGroupItems(skill.group_id ?? 'ungrouped', names)); }
+    try { setSettings(await reorderSkillGroupItems(activeSkill.group_id ?? 'ungrouped', names)); }
     catch (error) { toast.error(error instanceof Error ? error.message : t('skills.saveFailed')); }
     finally { setBusy(false); }
   }
@@ -767,6 +771,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
             {!loading && settings && !settings.defaults.length && !settings.conflicts.length ? (
               <div className="skills-empty-state">
                 <strong>{t('skills.empty')}</strong>
+                <Button onClick={() => void openImportDialog()} disabled={busy || importing}>{t('workspace.importSkill')}</Button>
                 <span>{t('skills.emptyPath', { path: displayPath(settings.skills_dir) })}</span>
               </div>
             ) : null}
@@ -785,17 +790,38 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                   <p>{t('skills.agentDescription')}</p>
                 </div>
               </div>
-              <AgentSkillsOverview settings={visibleSettings} busy={busy} onToggle={toggleAgentSkill} />
+              {visibleSettings && !visibleSettings.defaults.length && onManageSkills ? (
+                <EmptyState
+                  title={t('workspace.skillsStart')}
+                  description={t('workspace.importFrom')}
+                  action={<Button onClick={onManageSkills}>{t('workspace.manageSkills')}</Button>}
+                />
+              ) : <AgentSkillsOverview settings={visibleSettings} busy={busy} onToggle={toggleAgentSkill} />}
             </div>
           ) : (
             <>
-              <PaneHeader variant="page" descriptionLines={3} leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>} eyebrow={t('skills.title')} title={activeOrphan ? activeOrphan.name : (activeConflict?.name ?? activeSkill?.name ?? t('skills.title'))} description={activeOrphan ? t('skills.orphanHeaderDescription') : (activeConflict ? t('skills.nameConflictDescription', { name: activeConflict.name, count: activeConflict.count }) : (activeSkill?.description ?? t('skills.description')))} actions={(
+              <PaneHeader variant="page" descriptionLines={3} leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>} title={activeOrphan ? activeOrphan.name : (activeConflict?.name ?? activeSkill?.name ?? t('skills.title'))} description={activeOrphan ? t('skills.orphanHeaderDescription') : (activeConflict ? t('skills.nameConflictDescription', { name: activeConflict.name, count: activeConflict.count }) : (activeSkill?.description ?? t('skills.description')))} actions={(
                 <>
-                  {activeSkill && !activeSkill.is_builtin ? <><IconButton variant="ghost" label={t('ux.moveUp', { name: activeSkill.name })} disabled={busy} onClick={() => void moveSkill(activeSkill, -1)}><ArrowUp size={16} /></IconButton><IconButton variant="ghost" label={t('ux.moveDown', { name: activeSkill.name })} disabled={busy} onClick={() => void moveSkill(activeSkill, 1)}><ArrowDown size={16} /></IconButton></> : null}
+                  {activeSkill && skillOrder.length > 1 ? <>
+                    <IconButton variant="ghost" label={t('ux.moveUp', { name: activeSkill.name })} disabled={busy || activeIndex === 0} onClick={() => void moveSkill(-1)}><ArrowUp size={16} /></IconButton>
+                    <IconButton variant="ghost" label={t('ux.moveDown', { name: activeSkill.name })} disabled={busy || activeIndex === skillOrder.length - 1} onClick={() => void moveSkill(1)}><ArrowDown size={16} /></IconButton>
+                  </> : null}
                   {activeSkill && !activeSkill.is_builtin ? <IconButton variant="default" type="button" label={activeSkill.source_skill ? t('skills.attachedIconInherited') : t('skills.iconSettings')} onClick={openIconDialog} disabled={busy || iconSaving || Boolean(activeSkill.source_skill)}><Settings size={17} /></IconButton> : null}
                   {activeSkill && !activeSkill.is_builtin ? <IconButton variant="danger" type="button" label={t('skills.delete')} onClick={() => void removeActiveSkill()} disabled={busy}><Trash2 size={17} /></IconButton> : null}
                 </>
               )} />
+              {!loading && !loadError && settings && !activeSkill && !activeConflict && !activeOrphan?.exists && (
+                <div className="skills-start">
+                  <EmptyState
+                    icon={<FolderInput size={28} />}
+                    title={t(settings.defaults.length ? 'workspace.chooseSkill' : 'workspace.skillsStart')}
+                    description={!settings.defaults.length ? t('workspace.importFrom') : undefined}
+                    action={<Button variant="primary" icon={<Plus size={16} />} disabled={busy || importing} onClick={() => void openImportDialog()}>
+                      {t('workspace.importSkill')}
+                    </Button>}
+                  />
+                </div>
+              )}
               {activeOrphan?.exists ? <SkillOrphanDetail orphan={activeOrphan} onClean={() => void cleanOrphans()} busy={busy} /> : null}
               {activeConflict ? <SkillConflictDetail conflict={activeConflict} /> : null}
               {activeSkill && content ? <SkillEditor skill={activeSkill} content={content} selectedPath={selectedContentPath} onPathChange={setSelectedContentPath} /> : null}

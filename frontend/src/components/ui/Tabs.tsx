@@ -3,6 +3,7 @@ import { useId, useRef, type ReactNode } from 'react';
 type TabItem<Key extends string> = {
   key: Key;
   label: ReactNode;
+  shortLabel?: string;
   icon?: ReactNode;
   count?: number;
   panelId?: string;
@@ -32,6 +33,7 @@ export function Tabs<Key extends string>({ items, value, onChange, label, idPref
           className="ui-tab"
           type="button"
           role="tab"
+          aria-label={item.shortLabel && typeof item.label === 'string' ? item.label : undefined}
           aria-selected={value === item.key}
           aria-controls={item.panelId}
           tabIndex={value === item.key ? 0 : -1}
@@ -52,6 +54,7 @@ export function Tabs<Key extends string>({ items, value, onChange, label, idPref
         >
           {item.icon}
           <span className="ui-tab-label">{item.label}</span>
+          {item.shortLabel && <span className="ui-tab-short" aria-hidden="true">{item.shortLabel}</span>}
           {item.count !== undefined ? <span className="ui-tab-count">{item.count}</span> : null}
         </button>
       ))}

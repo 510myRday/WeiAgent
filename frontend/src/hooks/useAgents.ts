@@ -31,10 +31,12 @@ export function useAgents() {
     setIsLoadingAgents(true);
     try {
       const next = await listAgents();
+      const keepEmpty = hasLoadedRef.current || (initialRoute.nav === 'agents' && initialRoute.agentId === '');
       setAgents(next);
-      setActiveAgentId((current) =>
-        current && next.some((a) => a.id === current) ? current : !current && (hasLoadedRef.current || (initialRoute.nav === 'agents' && initialRoute.agentId === '')) ? '' : next[0]?.id ?? '',
-      );
+      setActiveAgentId((current) => {
+        if (!current && keepEmpty) return '';
+        return next.some((agent) => agent.id === current) ? current : next[0]?.id ?? '';
+      });
       hasLoadedRef.current = true;
       return next;
     } finally {

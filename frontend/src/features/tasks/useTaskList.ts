@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { mapConcurrent } from '../../utils/async';
 import { listTasks, taskSummary } from '../../api';
 import { useI18n } from '../../i18n';
 import { usePolling } from '../../hooks/usePolling';
@@ -46,9 +47,11 @@ export function useTaskList(view: AssistantTaskView, search: string) {
     const version = ++request.current;
     setSnapshot((current) => ({ ...current, loading: true }));
     try {
-      const chunks = await Promise.all(Array.from({ length: pages }, (_, page) => (
-        listTasks({ view, search: settledSearch || undefined, limit: TASK_PAGE_SIZE, offset: page * TASK_PAGE_SIZE })
-      )));
+      const offsets = Array.from({ length: pages }, (_, page) => page * TASK_PAGE_SIZE);
+      const chunks = await mapConcurrent(offsets, 4, async (offset) => {
+        if (!alive.current || request.current !== version || queryRef.current !== key) return [];
+        return listTasks({ view, search: settledSearch || undefined, limit: TASK_PAGE_SIZE, offset });
+      });
       if (!alive.current || request.current !== version || queryRef.current !== key) return;
       const items = [...new Map(chunks.flat().map((task) => [task.seq, task])).values()];
       setSnapshot({ key, items, more: chunks[chunks.length - 1].length === TASK_PAGE_SIZE, loading: false, error: '' });

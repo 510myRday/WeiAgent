@@ -45,6 +45,7 @@
   position: relative;
   z-index: 2;
   flex: 0 0 auto;
+  background: var(--surface-context);
 }
 
 .pane-header-compact {
@@ -110,8 +111,8 @@
   flex-wrap: wrap;
   min-height: 0;
   margin-bottom: calc(var(--section-gap) - var(--page-flow-gap, 0px));
-  padding: 0 0 var(--space-5);
-  border-bottom-color: var(--border-strong);
+  padding: 0;
+  border-bottom-color: transparent;
   background: transparent;
 }
 
@@ -125,7 +126,7 @@
 
 .config-page-header .pane-title-block p {
   max-width: var(--reading-max-width);
-  margin-top: var(--space-2);
+  margin-top: var(--space-1);
   font-size: var(--font-size-ui);
 }
 
@@ -259,6 +260,12 @@
 }
 
 /* Empty and save states use the same geometry wherever they appear. */
+.empty-state h3,
+.empty-state p {
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 .empty-state h3 {
   margin: 0;
   color: var(--color-text);
@@ -278,31 +285,12 @@
   color: var(--color-primary-strong);
 }
 
-.empty-chat {
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: var(--space-2);
-  text-align: center;
-  width: min(100%, 520px);
-  min-height: min(320px, 60dvh);
-  padding: var(--space-8) var(--space-5);
-  color: var(--color-primary-strong);
-}
-
 .empty-state p {
   max-width: 420px;
   margin: 0;
   color: var(--color-muted);
   line-height: var(--line-height-normal);
   font-size: var(--font-size-ui);
-}
-
-.empty-chat p {
-  max-width: 420px;
-  margin: 0;
-  color: var(--color-muted);
-  line-height: var(--line-height-normal);
 }
 
 .hint-text {
@@ -328,7 +316,7 @@
   padding: 5px 9px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-round);
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--surface-subtle);
 }
 
 .auto-save-status.is-pending {
@@ -418,4 +406,19 @@
   font-weight: var(--font-weight-emphasis);
   line-height: var(--line-height-snug);
   overflow-wrap: anywhere;
+}
+
+.settings-section-title {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-section-title p {
+  max-width: 680px;
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--font-size-ui);
+  line-height: var(--line-height-normal);
 }

@@ -139,7 +139,7 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
                 type="button"
                 variant="ghost"
                 className="tool-config-back"
-                onClick={onBack}
+                disabled={saving} onClick={onBack}
                 label={t('tools.backToList')}
               >
                 <ArrowLeft size={18} />

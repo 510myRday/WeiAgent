@@ -1,14 +1,14 @@
-@media (max-width: 1280px) and (min-width: 921px) {
+@media (max-width: 1219px) and (min-width: 921px) {
   :root {
     --rail-width: 72px;
-    --list-width: 272px;
+    --list-width: clamp(226px, 24vw, 268px);
     --page-inline-padding: clamp(20px, 2.5vw, 32px);
   }
 }
 
 @media (max-width: 920px) {
   :root {
-    --mobile-nav-height: calc(68px + env(safe-area-inset-bottom, 0px));
+    --mobile-nav-height: calc(62px + env(safe-area-inset-bottom, 0px));
     --card-padding: 16px;
     --section-gap: 20px;
   }
@@ -49,6 +49,8 @@
   }
 
   .chat-main-header .main-back-button {
+    grid-column: 1;
+    grid-row: 1;
     padding-inline: 8px;
   }
 
@@ -117,28 +119,40 @@
     min-height: 0;
   }
 
-  .composer-toolbar {
-    align-items: center;
-    flex-wrap: wrap;
-  }
-
   .composer-toolbar-main {
     align-items: center;
-    flex-wrap: wrap;
+    gap: 4px;
   }
 
-  .composer-actions {
+  .composer-actions,
+  .composer-controls {
+    gap: 4px;
+  }
+
+  .composer-box textarea {
+    font-size: 16px;
+  }
+
+  .chat-model-toggle { display: inline-grid; }
+  .chat-header-controls:not(.is-expanded) { display: none; }
+  .chat-main-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px;
+    min-height: 62px;
+    padding: 6px 12px;
+  }
+  .chat-main-identity { grid-column: 2; grid-row: 1; }
+  .chat-main-header .chat-model-toggle { grid-column: 3; grid-row: 1; }
+  .chat-main-header > .workspace-return,
+  .chat-header-controls {
+    grid-column: 1 / -1;
+    min-width: 0;
     width: 100%;
-    margin-left: auto;
-    justify-content: flex-end;
   }
 
-  .conversation-usage {
-    margin-right: auto;
-  }
-
-  .composer-actions.has-terminal-permission .conversation-usage {
-    margin-right: 0;
+  .chat-model-select, .chat-thinking-button {
+    min-height: var(--control-height-touch);
   }
 
   .message-image-grid {
@@ -152,27 +166,6 @@
   .app-load-error {
     top: 8px;
     width: calc(100% - 16px);
-  }
-
-  .agent-basics-layout {
-    grid-template-columns: 1fr;
-    gap: 18px;
-    padding: 0;
-  }
-
-  .agent-avatar-field,
-  .agent-avatar-field > .form-field,
-  .agent-avatar-popover {
-    height: auto;
-  }
-
-  .agent-avatar-trigger {
-    min-height: 120px;
-  }
-
-  .agent-config-details {
-    padding-left: 0;
-    border-left: 0;
   }
 
   .config-page-header > .main-back-button {
@@ -203,58 +196,6 @@
   .toast-viewport {
     inset: 12px 12px auto;
     width: auto;
-  }
-
-  .terminal-tool-settings-v2 .setting-row,
-  .runtime-card__body {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .terminal-tool-settings-v2 .setting-row > input,
-  .timeout-input {
-    width: 100%;
-    max-width: none;
-  }
-
-  .runtime-card > .card-header {
-    flex-wrap: wrap;
-  }
-
-  .runtime-component-row {
-    grid-template-columns: 38px minmax(0, 1fr);
-  }
-
-  .runtime-component-row__actions {
-    grid-column: 2;
-    justify-content: flex-start;
-  }
-}
-
-@media (max-width: 1100px) {
-  .terminal-tool-settings-v2 .setting-row.coding-agent-connect-row {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-  }
-
-  .terminal-tool-settings-v2 .coding-agent-connect-row .setting-info {
-    grid-column: 1;
-  }
-
-  .terminal-tool-settings-v2 .coding-agent-connect-row > button {
-    justify-self: start;
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope .setting-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope .setting-row .setting-info {
-    grid-column: 1 / -1;
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope .setting-row .inherit-control {
-    justify-self: start;
   }
 }
 
@@ -300,84 +241,36 @@
     max-width: calc(100% - 42px);
   }
 
-  .chat-main-header {
-    padding-inline: 14px;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 8px 10px;
-  }
-
-  .chat-main-identity {
-    grid-column: 2;
-  }
-
-  .chat-header-controls {
-    grid-column: 1 / -1;
-    width: 100%;
-  }
-
-  .chat-header-controls .chat-model-control {
-    flex: 1 1 0;
-  }
-
-  .chat-model-select {
-    width: 100%;
-    min-width: 0;
-    max-width: none;
-    flex: 1 1 auto;
-  }
-
-  .provider-picker-bar {
-    grid-template-columns: 1fr;
-    align-items: stretch;
-  }
-
-  .provider-picker-bar select {
-    width: 100%;
-  }
-
-  .provider-picker-actions {
-    justify-content: flex-end;
-  }
-
-  .agent-model-row {
-    grid-template-columns: 1fr;
-  }
-
-  .provider-field-actions {
-    align-items: flex-end;
+  .chat-starters {
+    width: min(100%, 300px);
     flex-direction: column;
+    gap: 8px;
   }
+  .chat-starters button { padding: 12px 14px; }
+  .chat-starters button svg:last-child { margin-left: auto; }
+  .chat-illustration { width: 120px; }
+  .messages > .empty-state { padding: 8px; }
+  .composer-box { padding: 6px; }
+  .composer-toolbar { padding: 0; }
+  .composer-toolbar-main .thinking-button {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    padding: 0;
+  }
+  .composer-toolbar-main .thinking-button > span,
+  .composer-toolbar-main .send-button > span {
+    display: none;
+  }
+  .composer-toolbar-main .send-button {
+    padding: 0;
+    min-width: 44px;
+    --button-height: 44px;
+    border-radius: var(--radius-round);
+  }
+  .composer-toolbar-main .is-danger { background: var(--color-danger-soft); }
+  .message-row.assistant .message-body { width: calc(100% - 42px); }
 
-  .terminal-tool-settings-v2.is-agent-scope .basic-settings-card .card-body {
-    display: block;
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope .basic-settings-card .setting-row,
-  .terminal-tool-settings-v2.is-agent-scope .basic-settings-card .setting-row + .setting-row {
-    grid-template-columns: 1fr;
-    padding: 14px 0;
-    border-left: 0;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope .basic-settings-card .setting-row:last-child {
-    border-bottom: 0;
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope {
-    padding: var(--card-padding);
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope .tool-config-heading {
-    margin-bottom: 16px;
-    padding-bottom: 14px;
-  }
-
-  .terminal-inline-error {
-    align-items: stretch;
-    flex-direction: column;
-  }
 }
 
 @media (min-width: 921px) {
@@ -398,4 +291,9 @@
     transition-duration: 0.01ms !important;
   }
   /* stylelint-enable declaration-no-important */
+}
+
+@media (max-width: 380px) {
+  .composer-actions:has(.composer-queue-button) .conversation-usage { display: none; }
+  .composer-toolbar-main, .composer-controls, .composer-actions { gap: 2px; }
 }

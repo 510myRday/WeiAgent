@@ -475,8 +475,8 @@ export function IpProxySettings({
   }
 
   return (
-    <div className="ip-proxy-page">
-      <section className="ip-proxy-overview" aria-label={t('ipProxy.overview')}>
+    <div className={`ip-proxy-page${proxies.length ? '' : ' is-empty'}`}>
+      {proxies.length > 0 && <section className="ip-proxy-overview" aria-label={t('ipProxy.overview')}>
         <ProxyMetric icon={<Globe2 size={17} />} label={t('ipProxy.total')} value={proxies.length} />
         <ProxyMetric icon={<ServerCog size={17} />} label={t('ipProxy.enabled')} value={enabledCount} tone="info" />
         <ProxyMetric icon={<CheckCircle2 size={17} />} label={t('ipProxy.available')} value={availableProxies.length} tone="success" />
@@ -486,10 +486,10 @@ export function IpProxySettings({
           value={averageLatency == null ? '--' : `${averageLatency} ms`}
           tone="warning"
         />
-      </section>
+      </section>}
 
       <section className="form-card ip-proxy-management">
-        <div className="ip-proxy-toolbar">
+        {proxies.length > 0 && <div className="ip-proxy-toolbar">
           <div className="ip-proxy-filters">
             <SearchInput value={search} onChange={setSearch} placeholder={t('ipProxy.search')} label={t('ipProxy.search')} />
             <select
@@ -541,7 +541,7 @@ export function IpProxySettings({
               {t('ipProxy.add')}
             </Button>
           </div>
-        </div>
+        </div>}
 
         {selectedIds.size > 0 ? (
           <div className="ip-proxy-selection-bar">
@@ -592,9 +592,10 @@ export function IpProxySettings({
               title={t('ipProxy.emptyTitle')}
               description={t('ipProxy.emptyDescription')}
               action={(
-                <Button type="button" variant="primary" icon={<Plus size={15} />} onClick={openCreateDialog}>
-                  {t('ipProxy.addFirst')}
-                </Button>
+                <div className="ip-proxy-start-actions">
+                  <Button variant="primary" icon={<Plus size={15} />} onClick={openCreateDialog}>{t('ipProxy.addFirst')}</Button>
+                  <Button icon={<Upload size={15} />} onClick={openImportDialog}>{t('ipProxy.batchImport')}</Button>
+                </div>
               )}
             />
           ) : filteredProxies.length === 0 ? (
@@ -727,7 +728,7 @@ export function IpProxySettings({
         </div>
       </section>
 
-      <ApiQualityLegend />
+      {proxies.length > 0 && <ApiQualityLegend />}
 
       <Dialog
         open={dialog === 'create' || dialog === 'edit'}

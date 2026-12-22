@@ -201,7 +201,7 @@ test('provider templates populate and lock fixed connection fields while custom 
   const pickerActions = container.querySelector<HTMLElement>('.provider-picker-actions');
   expect(pickerActions).not.toBeNull();
 
-  await user.click(within(pickerActions!).getByRole('button', { name: '创建提供商' }));
+  await user.click(within(pickerActions!).getByRole('button', { name: '选择模板' }));
 
   expect(screen.getByRole('heading', { name: '选择提供商模板' })).toBeInTheDocument();
   const featuredTemplate = document.querySelector<HTMLElement>('.provider-template-featured');
@@ -265,7 +265,7 @@ test('provider templates populate and lock fixed connection fields while custom 
   expect(baseUrl).toHaveValue('https://api.deepseek.com/v1');
   expect(baseUrl).toBeDisabled();
 
-  await user.click(within(pickerActions!).getByRole('button', { name: '创建提供商' }));
+  await user.click(within(pickerActions!).getByRole('button', { name: '选择模板' }));
   await user.click(screen.getByRole('button', { name: /自定义连接/ }));
 
   await waitFor(() => expect(providerName).toHaveValue(''));
@@ -307,7 +307,7 @@ test('creating a provider keeps the saved API key in the editor', async () => {
   await user.type(screen.getByLabelText(/^名称/), '新提供商');
   await user.type(screen.getByLabelText(/^API Key/), 'sk-first-key');
   await user.type(screen.getByLabelText(/^模型 ID/), 'model-a');
-  await user.click(within(container.querySelector('.provider-editor')!).getByRole('button', { name: '创建提供商' }));
+  await user.click(within(container.querySelector('.provider-editor')!).getByRole('button', { name: '保存提供商' }));
 
   await waitFor(() => expect(onProviderAdd).toHaveBeenCalledWith(expect.objectContaining({
     api_keys: ['sk-first-key'],
@@ -315,13 +315,18 @@ test('creating a provider keeps the saved API key in the editor', async () => {
   expect(screen.getByText('****-key')).toBeInTheDocument();
 });
 
-test('switching to an existing provider discards the new-provider draft', async () => {
+test('switching providers only discards a new draft after confirmation', async () => {
   const user = userEvent.setup();
   const onProviderChange = vi.fn();
   const view = render(panelTree({ providers: [existingProvider], onProviderChange }));
 
   await user.type(screen.getByLabelText(/^名称/), '草稿提供商');
   await user.selectOptions(screen.getByLabelText('当前提供商'), 'provider-1');
+  expect(onProviderChange).not.toHaveBeenCalled();
+  await user.keyboard('{Escape}');
+  expect(screen.getByLabelText(/^名称/)).toHaveValue('草稿提供商');
+  await user.selectOptions(screen.getByLabelText('当前提供商'), 'provider-1');
+  await user.click(await screen.findByRole('button', { name: '舍弃并切换' }));
   expect(onProviderChange).toHaveBeenCalledWith('provider-1');
 
   view.rerender(panelTree({
@@ -341,7 +346,7 @@ test('image providers show image request fields instead of text model pricing', 
   const user = userEvent.setup();
   render(panelTree());
 
-  await user.click(screen.getAllByRole('button', { name: '创建提供商' })[0]);
+  await user.click(screen.getByRole('button', { name: '选择模板' }));
   await user.click(screen.getByRole('button', { name: /自定义连接/ }));
   const protocol = screen.getByLabelText(/^接口模式/);
   expect(within(protocol).getByRole('group', { name: '聊天接口' })).toBeInTheDocument();
@@ -375,4 +380,18 @@ test('image providers show image request fields instead of text model pricing', 
   expect(within(screen.getByLabelText('gpt-image-2 背景')).getByRole('option', { name: '透明' })).toBeInTheDocument();
   expect(screen.queryByLabelText('gpt-image-2 上下文')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('gpt-image-2 输入')).not.toBeInTheDocument();
+});
+
+test('editing an existing provider persists the latest valid name exactly once', async () => {
+  const user = userEvent.setup();
+  const onProviderEdit = vi.fn().mockResolvedValue({ ...existingProvider, name: '新名称' });
+  const view = render(panelTree({ providers: [existingProvider], activeProviderId: existingProvider.id, onProviderEdit }));
+  const input = await screen.findByLabelText(/^名称/);
+  expect(input).toHaveValue(existingProvider.name);
+  await user.clear(input);
+  await user.type(input, '新名称');
+  await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith(existingProvider.id, expect.objectContaining({ name: '新名称' })));
+  expect(input).toHaveValue('新名称');
+  view.unmount();
+  expect(onProviderEdit).toHaveBeenCalledOnce();
 });

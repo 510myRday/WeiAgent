@@ -163,3 +163,34 @@ test('streamRunEvents reports malformed text deltas as stream errors', async () 
     data: 'Invalid delta stream event',
   });
 });
+
+test('stream parser accepts split CRLF, multibyte characters and optional spaces', async () => {
+  const bytes = new TextEncoder().encode('id:42\r\nevent:delta\r\ndata:{"text":"你好"}\r\n\r\nevent:done\ndata:ok');
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  });
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, body })));
+  const events: StreamEvent[] = [];
+  await streamRunEvents('example', 0, (event) => events.push(event));
+  expect(events).toEqual([{ event: 'delta', data: '你好', sequence: 42 }, { event: 'done', data: 'ok' }]);
+  expect(body.locked).toBe(false);
+});
+
+test('consumer failure cancels and releases the stream without dispatching a fake protocol error', async () => {
+  const cancel = vi.fn();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('event: delta\ndata: {"text":"hi"}\n\n'));
+    },
+    cancel,
+  });
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, body })));
+  const consume = vi.fn(() => { throw new Error('render failed'); });
+  await expect(streamRunEvents('example', 0, consume)).rejects.toThrow('render failed');
+  expect(consume).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(body.locked).toBe(false);
+});

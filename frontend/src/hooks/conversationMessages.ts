@@ -91,34 +91,36 @@ export function findPendingPlanInteraction(
 ): Record<string, unknown> | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message.role !== 'assistant') continue;
+    if (message.role === 'user') return null;
+    if (message.role !== 'assistant' || !message.blocks?.length) continue;
     const tool = listTools(message).find(
       (item) => item.name === 'plan_mode_interaction' && isRecord(item.result?.structured_content),
     );
     if (!tool) continue;
-    const answered = messages.slice(index + 1).some((item) => item.role === 'user');
-    if (answered) return null;
     return tool.result?.structured_content as Record<string, unknown>;
   }
   return null;
 }
 
+const NO_PLAN_ANSWERS: Record<string, string> = Object.freeze({});
+
 /** Map each Plan Mode interaction call to the user message that answered it. */
 export function collectPlanModeAnswers(messages: UiMessageItem[]): Record<string, string> {
-  const answers: Record<string, string> = {};
+  let answers: Record<string, string> | undefined;
   let activeCallId = '';
   for (const message of messages) {
     if (message.role === 'assistant') {
-      const tool = listTools(message).find((item) => item.name === 'plan_mode_interaction');
-      if (tool?.call_id) activeCallId = tool.call_id;
+      const block = message.blocks?.find((item) => item.type === 'tool' && item.tool.name === 'plan_mode_interaction');
+      if (block?.type === 'tool' && block.tool.call_id) activeCallId = block.tool.call_id;
       continue;
     }
     if (message.role === 'user' && activeCallId) {
+      answers ??= {};
       answers[activeCallId] = message.content;
       activeCallId = '';
     }
   }
-  return answers;
+  return answers ?? NO_PLAN_ANSWERS;
 }
 
 function materializeAssistantBlocks(message: UiMessage): AssistantBlock[] {

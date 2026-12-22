@@ -73,17 +73,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix frontend
 
-      - name: Run ESLint
-        run: npm run lint --prefix frontend
+      - name: Check frontend, tests and production bundle
+        run: npm run verify --prefix frontend
 
-      - name: Run Stylelint
-        run: npm run lint:styles --prefix frontend
-
-      - name: Run frontend tests
-        run: npm test --prefix frontend
-
-      - name: Build frontend
-        run: npm run build --prefix frontend
+      - name: Check production layouts in Chrome
+        run: npm run test:browser --prefix frontend
 
   linux-musl:
     name: ${{ matrix.name }}

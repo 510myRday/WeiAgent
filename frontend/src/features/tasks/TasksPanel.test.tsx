@@ -89,9 +89,8 @@ test('task views put All first, default to All, and show a count on every view',
   expect(tabs.map((tab) => tab.querySelector('.ui-tab-label')?.textContent)).toEqual(['All', 'Today', 'Unfinished', 'Done']);
   expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false']);
   const header = main.querySelector<HTMLElement>('.tasks-page-header')!;
-  expect(within(header).getByText('To-dos')).toHaveClass('pane-eyebrow');
-  expect(within(header).getByRole('heading', { name: 'Capture and complete to-dos' })).toBeVisible();
-  expect(within(header).getByText(/Jot down what needs doing/)).toBeVisible();
+  expect(within(header).getByRole('heading', { name: 'To-dos' })).toBeVisible();
+  expect(within(header).getByText('1 completed today · 1 due today · 1 overdue')).toBeVisible();
 });
 
 test('rows label due timestamps as due time', async () => {
@@ -117,7 +116,7 @@ test('adding a task from Done clears search and returns to All', async () => {
   fireEvent.click(await screen.findByRole('tab', { name: /Done/ }));
   await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'done' })));
   const search = screen.getByRole('textbox', { name: 'Search to-do titles or notes' });
-  const input = screen.getByRole('textbox', { name: 'Jot down a to-do and press Enter' });
+  const input = screen.getByRole('textbox', { name: 'Add a to-do' });
   fireEvent.change(search, { target: { value: 'keep' } });
   fireEvent.change(input, { target: { value: 'New follow-up' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add' }));
@@ -156,7 +155,7 @@ test('settings stay in the context pane with multi-select channels and accessibl
   expect(within(sidebar as HTMLElement).queryByRole('tablist')).not.toBeInTheDocument();
   const main = container.querySelector('.main-pane')!;
   expect(within(main as HTMLElement).getByRole('tab', { name: /All/ })).toHaveAttribute('aria-selected', 'true');
-  expect(within(main as HTMLElement).getByRole('textbox', { name: 'Jot down a to-do and press Enter' })).toBeVisible();
+  expect(within(main as HTMLElement).getByRole('textbox', { name: 'Add a to-do' })).toBeVisible();
   expect(screen.getAllByRole('heading', { name: 'To-do settings' })).toHaveLength(1);
   expect((await runA11yCheck(container)).violations).toHaveLength(0);
 });
@@ -174,7 +173,7 @@ test('reminder channels auto-save without locking task creation and serialize ra
   expect(work).toBeChecked();
   expect(api.updateTaskSettings).toHaveBeenCalledTimes(1);
   expect(api.updateTaskSettings).toHaveBeenCalledWith({ reminder_channel_ids: ['channel-family', 'channel-work'], daily_digest_enabled: true, daily_digest_time: '21:30' });
-  expect(screen.getByRole('textbox', { name: 'Jot down a to-do and press Enter' })).toBeEnabled();
+  expect(screen.getByRole('textbox', { name: 'Add a to-do' })).toBeEnabled();
 
   fireEvent.click(family);
   expect(family).not.toBeChecked();
@@ -265,7 +264,7 @@ test('removed channel ids are ignored and an empty channel list links to channel
   first.unmount();
 
   vi.mocked(api.listChannels).mockResolvedValue([]);
-  vi.mocked(api.readTaskSettings).mockResolvedValue({ ...settings, reminder_channel_ids: [] });
+  vi.mocked(api.readTaskSettings).mockResolvedValue({ ...settings, daily_digest_enabled: false, reminder_channel_ids: [] });
   const onManageChannels = vi.fn();
   const second = mount({ onManageChannels });
   expect(await screen.findByText('No channels yet')).toBeVisible();

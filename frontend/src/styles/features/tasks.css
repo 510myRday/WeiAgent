@@ -84,8 +84,7 @@
   color: var(--color-muted);
 }
 
-.task-settings-card.is-disabled .task-channel-options,
-.task-settings-card.is-disabled .task-channel-empty {
+.task-settings-card.is-disabled .task-channel-options {
   opacity: 0.58;
 }
 
@@ -841,7 +840,9 @@
 @container task-content (max-width: 360px) {
   .task-view-tabs .ui-tab {
     gap: 3px;
-    padding-inline: 6px;
+    padding: 5px 2px;
+    flex-direction: column;
+    font-size: var(--font-size-label);
   }
 
   .task-view-tabs .ui-tab-count {

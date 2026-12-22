@@ -100,6 +100,7 @@ type VirtualRow =
   | {
     key: string;
     kind: 'message';
+    previousUser?: UiMessageItem;
     messageIndex: number;
     item: UiMessageItem;
   }
@@ -169,27 +170,46 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const [isAwayFromBottom, setIsAwayFromBottom] = useState(false);
   const [positionedConversationId, setPositionedConversationId] = useState('');
   const timelineIndexSet = useMemo(() => new Set(timelineMessageIndexes), [timelineMessageIndexes]);
-  const previousUserByIndex = useMemo(() => {
-    const result: Array<UiMessageItem | undefined> = new Array(messages.length);
-    let lastUser: UiMessageItem | undefined;
-    messages.forEach((item, index) => {
-      result[index] = lastUser;
-      if (item.role === 'user') lastUser = item;
-    });
-    return result;
-  }, [messages]);
+  const agentsById = useMemo(() => new Map(agents?.map((agent) => [agent.id, agent])), [agents]);
+  const tasksById = useMemo(() => new Map(groupTasks?.map((task) => [task.id, task])), [groupTasks]);
+
+  function renderGroupTasks(item: UiMessageItem) {
+    if (!tasksById.size || !item.blocks) return null;
+    const matches = new Set<GroupDispatch>();
+    for (const block of item.blocks) {
+      if (block.type !== 'tool' || block.tool.name !== 'group_delegate') continue;
+      const result = block.tool.result?.structured_content as { dispatch_id?: string } | undefined;
+      const task = result?.dispatch_id && tasksById.get(result.dispatch_id);
+      if (task) matches.add(task);
+    }
+    if (!matches.size) return null;
+    return [...matches].map((task) => (
+      <div className="group-timeline-task" key={task.id}>
+        <GroupTaskCard
+          task={task}
+          agents={agents ?? []}
+          onInspect={(value) => onInspectGroupTask?.(value)}
+          onCancel={(value) => onCancelGroupTask?.(value)}
+        />
+      </div>
+    ));
+  }
+
   const rows = useMemo<VirtualRow[]>(() => {
     const next: VirtualRow[] = [];
     if (activeAgent && hasOlderMessages) {
       next.push({ key: 'load-older', kind: 'load_older' });
     }
+    let previousUser: UiMessageItem | undefined;
     messages.forEach((item, messageIndex) => {
       next.push({
         key: `message-${item.clientId}`,
         kind: 'message',
         messageIndex,
         item,
+        previousUser,
       });
+      if (item.role === 'user') previousUser = item;
     });
     if (
       activeAgent
@@ -559,8 +579,8 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
                   <MessageListItem
                     item={row.item}
                     previous={messages[row.messageIndex - 1]}
-                    previousUser={previousUserByIndex[row.messageIndex]}
-                    activeAgent={agents?.find((agent) => agent.id === row.item.agent_id) ?? activeAgent}
+                    previousUser={row.previousUser}
+                    activeAgent={agentsById.get(row.item.agent_id) ?? activeAgent}
                     settings={settings}
                     isSending={isSending}
                     isLastMessage={row.messageIndex === messages.length - 1}
@@ -579,7 +599,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
                     onApproveToolCall={onApproveToolCall}
                     mcpServers={mcpServers}
                     formatTimelineTime={formatTimelineTime}
-                    trailingContent={groupTasks?.filter((task) => row.item.blocks?.some((block) => block.type === 'tool' && block.tool.name === 'group_delegate' && (block.tool.result?.structured_content as { dispatch_id?: string } | undefined)?.dispatch_id === task.id)).map((task) => <div className="group-timeline-task" key={task.id}><GroupTaskCard task={task} agents={agents ?? []} onInspect={(value) => onInspectGroupTask?.(value)} onCancel={(value) => onCancelGroupTask?.(value)} /></div>)}
+                    trailingContent={renderGroupTasks(row.item)}
                   />
                 )}
               </div>

@@ -1,0 +1,447 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { preview } from 'vite';
+
+const pages = ['chat', 'groups', 'agents', 'settings', 'tools', 'skills', 'monitor', 'tasks', 'scheduling'];
+const widths = [1440, 1024, 921, 768, 390, 320];
+const time = '2026-11-15T02:00:00Z';
+const agent = {
+  id: 'a', name: '测试智能体 Example with a long title', description: 'Example agent',
+  model_provider_id: '', model_id: '', avatar_icon: 'bot', avatar_color: '#22c55e',
+  created_at: time, updated_at: time,
+};
+const skills = {
+  skills_dir: 'skills', defaults: [], overrides: {}, effective: [], groups: [],
+  orphan_skills: [], orphan_groups: [], diagnostics: [], conflicts: [],
+};
+const tools = {
+  max_llm_iterations: 99,
+  terminal: { enabled: true, permission_mode: 'request_approval', approval_grants: [], default_timeout_ms: 30000, allowed_cwd_roots: [] },
+  web_search: { enabled: false, sources: [], extraction: {}, key_selection: 'sequential' },
+  evidence_storage: { enabled: true, retention_days: 30, max_total_mb: 200 },
+  task_planning: { enabled: true, progress_interval: 5 },
+  image_generation: { enabled: false },
+  coding_agent: { enabled: false, runtime_mode: 'approval-required', timeout_seconds: 900 },
+};
+const messages = Array.from({ length: 80 }, (_, index) => ({
+  id: String(index), role: 'assistant', agent_id: 'a', conversation_id: 'example', status: 'done',
+  content: '欢迎回来 **Hello** ' + index, created_at: time,
+}));
+
+function fixtures(language) {
+  return new Map(Object.entries({
+    '/api/settings': {
+      host: '127.0.0.1', port: 18001, log_level: 'info', avatar_icon: 'bot', avatar_color: '#22c55e',
+      language, request_timeout_seconds: 60, request_retry_attempts: 5,
+      context_compress_threshold_percent: 85, goal_loop_iterations: 10000, llm_log_enabled: false,
+    },
+    '/api/agents': [agent],
+    '/api/tools/defaults': tools,
+    '/api/tools/environment-runtime': { supported: true, available: true, components: [] },
+    '/api/agents/a/workspace': { personality: '', memory: '', instructions: '' },
+    '/api/agents/a/tools-config': { defaults: tools, effective: tools, overrides: { terminal: { approval_grants: [] } } },
+    '/api/agents/a/skills-config': skills,
+    '/api/agents/a/mcp-config': { defaults: [], overrides: {}, effective: [] },
+    '/api/skills': skills,
+    '/api/skills/changes': { events: [], revision: 0 },
+    '/api/llm-logs': { items: [], total: 0 },
+    '/api/tasks/settings': { daily_digest_enabled: false, daily_digest_time: '21:30', reminder_channel_ids: [] },
+    '/api/tasks/summary': { open: 0, done: 0, total: 0, today: 0, overdue: 0, due_today: 0, added_today: 0, completed_today: 0 },
+    '/api/agents/a/conversations': [{
+      id: 'example', agent_id: 'a', title: '示例会话', message_count: messages.length,
+      is_pinned: false, created_at: time, updated_at: time,
+    }],
+    '/api/conversations/example/messages/page': { messages, has_more: false },
+    '/api/conversations/example/run': null,
+  }));
+}
+
+async function mockPage(browser, url, width, data, onWrite) {
+  const language = data.get('/api/settings').language;
+  const mobile = width <= 920;
+  const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: mobile });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  const requests = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.addInitScript((language) => localStorage.setItem('weiagent-locale', language), language);
+  await page.route('**/*', (route) => {
+    const request = route.request();
+    const { origin, pathname } = new URL(request.url());
+    if (origin !== url.origin) return route.abort();
+    if (!pathname.startsWith('/api/')) return route.continue();
+    requests.push(pathname);
+    if (request.method() !== 'GET') {
+      const result = onWrite?.(request.method(), pathname, request.postDataJSON());
+      if (result === undefined) errors.push(`Unexpected write to ${pathname}`);
+      return route.fulfill({ json: result ?? {} });
+    }
+    return route.fulfill({ json: data.has(pathname) ? data.get(pathname) : [] });
+  });
+
+  return { page, errors, requests };
+}
+
+async function checkViewport(browser, url, width) {
+  const mobile = width <= 920;
+  const language = width === 1440 || width === 768 ? 'zh' : 'en';
+  const data = fixtures(language);
+  if (width === 1440) {
+    data.set('/api/conversations/example/task-plans', [{
+      conversation_id: 'example', planning_id: 'plan', conversation_message_id: null, active: true,
+      plan: [{ step: 'Review', status: 'completed' }], created_at: time, updated_at: time,
+    }]);
+    const last = messages.at(-1);
+    data.get('/api/conversations/example/messages/page').messages = [
+      ...messages.slice(0, -1),
+      { ...last, content: last.content + '\n\n```js\nconst value = "hello";\n```' },
+    ];
+    data.set('/api/agents', [{ ...agent, model_provider_id: 'local', model_id: 'demo' }]);
+    data.set('/api/model-providers', [{
+      id: 'local', name: 'Example', provider_type: 'openai_compatible',
+      models: ['demo'], model_configs: [], base_url: 'https://example.invalid',
+    }]);
+  }
+  const { page, errors, requests } = await mockPage(browser, url, width, data);
+  try {
+    for (const nav of pages) {
+      requests.length = 0;
+      const label = `${nav} at ${width}px`;
+      // Force a fresh document so styles left by another view cannot mask a missing import.
+      await page.goto(`${url}?smoke=${nav}#page=${nav}&agent=a&view=main`, { waitUntil: 'networkidle' });
+      await page.evaluate(() => globalThis.document.fonts.ready);
+      assert.deepEqual(errors, [], label);
+      assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('page'), nav, label);
+      if (nav !== 'chat' && nav !== 'groups') {
+        assert(!requests.some((path) => path.endsWith('/messages/page')), `Unexpected chat history in ${label}`);
+      }
+      assert.equal(await page.locator('.error-boundary-fallback, .panel-loading, .page-recovery[role="alert"]').count(), 0, label);
+      const panes = page.locator('.main-pane:visible, .context-pane:visible');
+      assert(await panes.count() > 0, label);
+      const visibleLayout = page.locator([
+        '.main-pane', '.context-pane', '.rail-nav-label', '.agent-config-tabs', '.task-view-tabs',
+        '.scheduling-list-tabs', '.composer-box', '.chat-main-header',
+      ].map((selector) => `${selector}:visible`).join(', '));
+      const overflow = await visibleLayout.evaluateAll((nodes) => nodes.filter((node) => node.scrollWidth > node.clientWidth + 2).map((node) => node.className));
+      assert.deepEqual(overflow, [], label);
+      if (nav === 'chat') {
+        const rows = await page.locator('.message-list-virtual-row').count();
+        assert(rows > 0 && rows < messages.length, 'Long chats should be virtualized');
+        await page.getByText('Hello', { exact: true }).last().waitFor();
+        if (width === 1440) {
+          await checkCodeTheme(page);
+          await checkPlanBackground(page);
+          await page.getByRole('button', { name: '切换到浅色外观' }).click();
+          await checkCodeTheme(page);
+          await checkPlanBackground(page);
+          await page.getByRole('button', { name: '切换到深色外观' }).click();
+          const filter = page.locator('.chat-list-pane .search-input input');
+          await page.locator('.rail-header .rail-avatar-button').click();
+          const picker = page.locator('.rail-header .avatar-popover-panel');
+          await picker.waitFor();
+          const bounds = await picker.boundingBox();
+          assert(bounds && bounds.y >= 0 && bounds.y + bounds.height <= 900, 'Avatar picker must fit below the header');
+          await page.keyboard.press('Escape');
+          await picker.waitFor({ state: 'hidden' });
+          await page.locator('.sidebar-footer .icon-button[aria-expanded]:last-child').click();
+          await filter.waitFor({ state: 'hidden' });
+          await page.keyboard.press('Control+k');
+          await page.locator('.chat-list-pane input:focus').waitFor();
+          await filter.fill('找不到的标题');
+          await page.locator('.chat-list-pane .search-input button').click();
+          assert.equal(await filter.inputValue(), '');
+          assert(await filter.evaluate((node) => node.matches(':focus')));
+          const draft = '未发送的草稿';
+          const editor = page.locator('.chat-area textarea');
+          await editor.fill(draft);
+          const navBar = page.locator('.sidebar-nav');
+          await navBar.getByRole('button', { name: '待办事项', exact: true }).click();
+          await page.locator('.tasks-main').waitFor();
+          await navBar.getByRole('button', { name: '聊天', exact: true }).click();
+          await editor.waitFor();
+          assert.equal(await editor.inputValue(), draft, 'Navigation must preserve the composer');
+          assert.equal(requests.filter((path) => path.endsWith('/messages/page')).length, 1, 'Navigation reloaded chat history');
+        }
+        if (mobile) {
+          const more = page.locator('.mobile-more-button');
+          const box = await more.boundingBox();
+          assert(box && box.y + box.height <= 900, 'More button must fit the navigation bar');
+          await more.click();
+          await page.getByRole('dialog').waitFor();
+          await page.keyboard.press('Escape');
+          await page.getByRole('dialog').waitFor({ state: 'hidden' });
+          assert(await more.evaluate((node) => node.matches(':focus')), 'Return focus to the More button');
+        }
+      }
+    }
+    assert.deepEqual(errors, [], `Errors at ${width}px`);
+    console.log(`Chrome ${width}px (${language}) passed ${pages.length} views`);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkPlanBackground(page) {
+  const summary = page.locator('.task-plan-panel__summary');
+  await summary.waitFor();
+  for (const expanded of [false, true]) {
+    assert.equal(await summary.getAttribute('aria-expanded'), String(expanded));
+    const backgrounds = await page.locator('.chat-area').evaluate((chat) =>
+      ['.messages', '.chat-composer-stack', '.composer'].map((selector) =>
+        globalThis.getComputedStyle(chat.querySelector(selector)).backgroundColor));
+    assert.equal(new Set(backgrounds).size, 1, 'Task plan margins must match the chat background');
+    await summary.click();
+  }
+}
+
+async function checkCodeTheme(page) {
+  const code = page.locator('.code-block-wrap');
+  await code.locator('.hljs-keyword').waitFor();
+  const mismatches = await code.evaluate((block) => {
+    const style = globalThis.getComputedStyle;
+    const probe = globalThis.document.createElement('span');
+    const checks = [
+      ['pre', 'backgroundColor', '--surface-code'],
+      ['code', 'color', '--text-code'],
+      ['.code-language-label', 'color', '--text-code'],
+      ['.hljs-keyword', 'color', '--syntax-keyword'],
+      ['.hljs-string', 'color', '--syntax-string'],
+    ];
+    return checks.filter(([selector, property, token]) => {
+      probe.style.color = style(block).getPropertyValue(token).trim();
+      return style(block.querySelector(selector))[property] !== probe.style.color;
+    });
+  });
+  assert.deepEqual(mismatches, [], 'Rendered code must follow the current theme');
+}
+
+// CSS tokens are opaque sRGB colors. Check the pairs used by labels, inputs and actions.
+async function checkThemeContrast(page) {
+  const failures = await page.evaluate(() => {
+    const style = globalThis.getComputedStyle(globalThis.document.documentElement);
+    const luminance = (name) => {
+      const hex = style.getPropertyValue('--' + name).trim();
+      if (!/^#[a-f0-9]{6}$/i.test(hex)) throw new Error('Expected opaque hex for ' + name);
+      const [r, g, b] = hex.slice(1).match(/../g).map((channel) => {
+        const value = parseInt(channel, 16) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const pairs = [
+      ['rail-text', 'surface-rail'], ['rail-dim', 'surface-rail'], ['rail-highlight', 'rail-active'],
+      ['color-on-primary', 'color-primary'], ['text-terminal', 'surface-terminal'],
+      ['text-terminal-error', 'surface-terminal-error'],
+      ...['text-code', 'syntax-keyword', 'syntax-title', 'syntax-value', 'syntax-string', 'syntax-builtin',
+        'color-muted', 'color-success'].map((color) => [color, 'surface-code']),
+      ...['success', 'warning', 'danger', 'info'].map((tone) => ['color-' + tone, 'color-' + tone + '-soft']),
+      ...['main', 'subtle', 'pane', 'input', 'context', 'active', 'message-user'].flatMap((surface) =>
+        ['text', 'text-soft', 'muted', 'placeholder', 'primary-deep'].map((color) => ['color-' + color, 'surface-' + surface])),
+    ];
+    return pairs.filter(([fg, bg]) => {
+      const a = luminance(fg);
+      const b = luminance(bg);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 4.5;
+    });
+  });
+  assert.deepEqual(failures, [], 'Insufficient text contrast');
+}
+
+async function checkSubpages(browser, url) {
+  const data = fixtures('zh');
+  const { page, errors } = await mockPage(browser, url, 390, data);
+  const open = (query) => page.goto(`${url}?${query}#page=${query}&agent=a`, { waitUntil: 'networkidle' });
+  async function checkTable(selector) {
+    const table = page.locator(selector);
+    await table.locator('tbody button').first().waitFor();
+    assert(await table.evaluate((node) => {
+      const bounds = node.getBoundingClientRect();
+      return node.scrollWidth <= node.clientWidth + 1 && [...node.querySelectorAll('tbody button')].every((button) => {
+        const rect = button.getBoundingClientRect();
+        return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right;
+      });
+    }), `Row actions must fit without horizontal scrolling in ${selector}`);
+  }
+
+  try {
+    await open('settings&section=runtime&view=main');
+    assert.equal(await page.locator('.runtime-address code').textContent(), 'http://127.0.0.1:18001');
+    await checkThemeContrast(page);
+    await page.locator('.mobile-more-button').click();
+    await page.getByRole('button', { name: '切换到浅色外观' }).click();
+    await page.reload();
+    await page.locator('html[data-theme="light"] #settings-port').fill('');
+    await page.locator('#settings-port-error').waitFor();
+    await checkThemeContrast(page);
+    assert.equal(await page.locator('.runtime-address button').count(), 0);
+    await page.locator('#settings-port').fill('18001');
+
+    await open('settings&section=proxies&view=main');
+    await page.getByRole('button', { name: '添加第一个代理' }).waitFor();
+    data.set('/api/ip-proxies', [{
+      id: 'proxy', name: '研发网络', url: 'http://127.0.0.1:7890', protocol: 'http',
+      enabled: true, is_pinned: false, status: 'unchecked', created_at: time, updated_at: time,
+    }]);
+    await page.reload();
+    await checkTable('.ip-proxy-table-wrap');
+    await page.getByRole('button', { name: '编辑代理' }).click();
+    assert.equal(await page.locator('#ip-proxy-name').inputValue(), '研发网络');
+    await page.keyboard.press('Escape');
+
+    const log = {
+      id: 'sample', agent_id: 'a', agent_name: agent.name, provider_name: 'Example',
+      model_id: 'demo', raw_status: 200, has_payload: true, created_at: time,
+    };
+    data.set('/api/llm-logs', { items: [log], total: 1 });
+    data.set('/api/llm-logs/sample', { ...log, raw_request: '{"query":"test input"}', raw_response: '{"result":"test output"}' });
+    await open('monitor&view=main');
+    await checkTable('.monitor-table-wrap');
+    await page.locator('.monitor-table-wrap tbody button').click();
+    await page.locator('.monitor-detail-code').filter({ hasText: 'test input' }).waitFor();
+    await page.locator('#monitor-detail-tab-response').click();
+    assert.match(await page.locator('.monitor-detail-code').textContent(), /test output/);
+    await page.keyboard.press('Escape');
+
+    await open('settings&section=providers&view=main');
+    await page.locator('#provider-api-mode').selectOption('openai_images');
+    await page.locator('#provider-models').fill('image-1');
+    const options = page.locator('.image-model-config-list');
+    await options.locator('.image-model-field').last().waitFor();
+    assert(await options.evaluate((node) => node.scrollWidth <= node.clientWidth + 1), 'Image options must fit the panel');
+    await options.locator('select').last().selectOption('high');
+    assert.equal(await options.locator('select').last().inputValue(), 'high');
+
+    await open('tools&view=list');
+    await page.locator('.tools-nav .list-item').filter({ hasText: '图片生成' }).click();
+    const setup = page.getByRole('button', { name: '打开模型提供商设置' });
+    await setup.click();
+    await page.locator('.workspace-return:visible').click();
+    await setup.waitFor();
+    data.set('/api/model-providers', [{ id: 'image', provider_type: 'openai_images', name: 'Image provider', models: ['image-1'], model_configs: [] }]);
+    await page.reload();
+    await page.locator('#image-generation-provider').waitFor();
+    assert.match(await page.locator('#image-generation-provider').textContent(), /Image provider/);
+    assert.deepEqual(errors, []);
+    console.log('Mobile theme, port validation, proxy editing, log details and image setup return passed');
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkFirstChat(browser, url) {
+  const data = fixtures('zh');
+  data.set('/api/agents/a/conversations', []);
+  const writes = [];
+  const { page, errors } = await mockPage(browser, url, 390, data, (method, path, body) => {
+    writes.push([method, path]);
+    if (method === 'POST' && path === '/api/model-providers') {
+      const provider = { ...body, id: 'local' };
+      data.set(path, [provider]);
+      return provider;
+    }
+    if (method === 'PUT' && path === '/api/agents/a') {
+      const updated = { ...agent, ...body };
+      data.set('/api/agents', [updated]);
+      return updated;
+    }
+  });
+  try {
+    await page.goto(`${url}#page=chat&agent=a&view=main`);
+    await page.getByRole('button', { name: '配置模型服务' }).click();
+    await page.getByRole('button', { name: '选择模板' }).click();
+    await page.getByRole('button', { name: /DeepSeek 官方 API/ }).click();
+    assert.equal(await page.locator('.provider-editor [aria-invalid="true"]').count(), 0);
+    const save = page.locator('.provider-form-actions button');
+    await save.click();
+    await page.locator('#provider-models[aria-invalid="true"]').waitFor();
+    assert.equal(writes.length, 0);
+    await page.locator('#provider-models').fill('demo');
+    await save.click();
+    await page.locator('#provider-picker').waitFor();
+    await page.locator('.workspace-return:visible').click();
+
+    const editor = page.locator('.chat-area textarea');
+    const starter = page.locator('.chat-starters button').first();
+    await starter.waitFor();
+    const prompt = await starter.getAttribute('title');
+    await editor.fill('草稿');
+    await starter.click();
+    assert.equal(await editor.inputValue(), `草稿\n${prompt}`);
+    assert(await editor.evaluate((node) => node.matches(':focus')));
+    await editor.press('Enter');
+    assert.equal(await editor.inputValue(), `草稿\n${prompt}\n`, 'Touch Enter inserts a line break');
+    await page.locator('.chat-model-toggle').click();
+    await page.locator('#chat-model-options select').waitFor();
+    await page.locator('.chat-area .main-back-button').click();
+    await page.locator('.conversation-pane-header').getByText(agent.name).waitFor();
+    assert.deepEqual(writes, [['POST', '/api/model-providers'], ['PUT', '/api/agents/a']]);
+    assert.equal(data.get('/api/agents')[0].model_id, 'demo');
+    assert.deepEqual(errors, []);
+    console.log('First provider, return to chat, draft starters and touch keyboard passed');
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkShortcuts(browser, url) {
+  const data = fixtures('en');
+  const { page, errors } = await mockPage(browser, url, 1280, data, (method, path, body) => {
+    if (method === 'POST' && path === '/api/tasks') {
+      const task = { ...body, status: 'open', seq: 1, notes: '', created_at: new Date().toISOString() };
+      data.set(path, [task]);
+      return task;
+    }
+  });
+  try {
+    await page.goto(`${url}#page=chat&agent=a&view=main`);
+    await page.locator('.rail-search').click();
+    const search = page.locator('[role="dialog"] input[type="search"]');
+    await search.fill('providers');
+    await search.press('Enter');
+    await page.locator('#provider-name').waitFor();
+    await search.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Control+/');
+    await search.waitFor();
+    assert(await search.evaluate((node) => node.matches(':focus')));
+    await search.fill('tasks');
+    await search.press('Enter');
+    const composer = page.locator('.task-composer input');
+    await composer.fill('Review release notes');
+    await composer.press('Enter');
+    await page.locator('.task-row-open').getByText('Review release notes').waitFor();
+    assert.equal(await composer.inputValue(), '');
+
+    const nav = page.locator('.sidebar-nav');
+    await nav.getByRole('button', { name: 'Skills', exact: true }).click();
+    await page.locator('.skills-start button').click();
+    await page.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await nav.getByRole('button', { name: 'Scheduled tasks', exact: true }).click();
+    await page.locator('.schedule-start button').click();
+    await page.locator('.editor-fieldset input').first().waitFor();
+    assert.deepEqual(errors, []);
+    console.log('Keyboard navigation, task creation, skill import dialog and schedule editor passed');
+  } finally {
+    await page.close();
+  }
+}
+
+// Do not start the development proxy or read local application settings.
+const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } });
+try {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const url = new URL(server.resolvedUrls.local[0]);
+    await Promise.all([
+      ...widths.map((width) => checkViewport(browser, url, width)),
+      checkSubpages(browser, url),
+      checkFirstChat(browser, url),
+      checkShortcuts(browser, url),
+    ]);
+  } finally {
+    await browser.close();
+  }
+} finally {
+  server.httpServer.close();
+}

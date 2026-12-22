@@ -1,3 +1,4 @@
+import '../../styles/features/channels.css';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, LoaderCircle, Plus, QrCode, RefreshCw } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -165,6 +166,7 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
     const original = channels.find((channel) => channel.id === editor?.id);
     return original ? form.name !== original.name || form.group_id !== original.group_id || form.conversation_id !== original.conversation_id : Boolean(form.group_id || form.conversation_id || newTitle || form.name !== t('channels.defaultName'));
   }, editorBusy, () => setEditor(null));
+  const needsGroup = !editor?.id && !loading && !loadError && groups.length === 0;
   const canSave = Boolean(form.name.trim() && form.group_id && form.conversation_id && !sessionsLoading && !sessionsError && !busy);
   return (
     <div className="channel-page">
@@ -175,10 +177,10 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
         <p className="channel-guide-note">{t('channels.guideNote')}</p>
       </details>
 
-      <div className="channel-section-heading">
+      {channels.length > 0 && <div className="channel-section-heading">
         <h3>{t('channels.listTitle')}</h3>
         <Button variant="primary" icon={<Plus size={16} />} onClick={() => setTypePickerOpen(true)} disabled={loading || Boolean(busy) || Boolean(loadError)}>{t('channels.add')}</Button>
-      </div>
+      </div>}
       {loading ? <div className="channel-loading" role="status"><LoaderCircle size={20} className="is-spinning" />{t('channels.loading')}</div>
         : loadError ? <div className="form-card channel-error" role="alert"><p>{loadError}</p><Button onClick={() => void refresh(true)}>{t('common.retry')}</Button></div>
           : channels.length === 0 ? <div className="form-card channel-empty"><EmptyState title={t('channels.emptyTitle')} description={t('channels.emptyDescription')} action={<Button variant="primary" icon={<Plus size={16} />} onClick={() => setTypePickerOpen(true)}>{t('channels.add')}</Button>} /></div>
@@ -232,16 +234,32 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
           <img className="channel-brand-icon" src={type.iconSrc} alt="" /><span className="channel-type-copy"><strong>{t(type.label)}</strong><span>{t(type.description)}</span></span>
         </label>)}</fieldset>
       </Dialog>
-      <Dialog open={editor !== null} title={t(editor?.id ? 'channels.editTitle' : 'channels.addWechat')} description={t('channels.editorDescription')} closeLabel={t('common.close')} onClose={editorBusy ? undefined : () => void requestEditorClose()} closeOnBackdrop={false} busy={editorBusy} footer={<><Button disabled={editorBusy} onClick={() => void requestEditorClose()}>{t('common.cancel')}</Button><Button variant="primary" form="channel-form" type="submit" disabled={!canSave} icon={editorBusy ? <LoaderCircle size={15} className="is-spinning" /> : null}>{t('common.save')}</Button></>}>
-        <form id="channel-form" className="form-grid" onSubmit={(event) => void save(event)}>
-          <FormField label={t('channels.name')} htmlFor="channel-name" required><input id="channel-name" value={form.name} maxLength={80} required disabled={editorBusy} onChange={(event) => setForm({ ...form, name: event.target.value })} /></FormField>
-          <FormField label={t('channels.group')} htmlFor="channel-group" required><select id="channel-group" value={form.group_id} required disabled={editorBusy} onChange={(event) => setForm({ ...form, group_id: event.target.value, conversation_id: '' })}><option value="">{t('channels.selectGroup')}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></FormField>
-          {groups.length === 0 ? <div className="inline-status"><p>{t('channels.noGroups')}</p>{onCreateGroup ? <Button onClick={onCreateGroup}>{t('group.create')}</Button> : null}</div> : null}
-          <FormField label={t('channels.session')} htmlFor="channel-session" required hint={t('channels.sessionHint')}><select id="channel-session" value={form.conversation_id} required disabled={!form.group_id || sessionsLoading || editorBusy} onChange={(event) => setForm({ ...form, conversation_id: event.target.value })}><option value="">{t(sessionsLoading ? 'channels.loading' : 'channels.selectSession')}</option>{sessions.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}<option value="__new__">{t('channels.newSession')}</option></select></FormField>
-          {sessionsError ? <div className="page-recovery" role="alert"><span>{sessionsError}</span><Button type="button" onClick={() => setSessionsRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
-          {form.conversation_id === '__new__' ? <FormField label={t('channels.sessionName')} htmlFor="channel-session-name"><input id="channel-session-name" value={newTitle} maxLength={80} placeholder={t('channels.defaultSession')} disabled={editorBusy} onChange={(event) => setNewTitle(event.target.value)} /></FormField> : null}
-          {formError ? <p className="channel-inline-error" role="alert">{formError}</p> : null}
-        </form>
+      <Dialog
+        open={editor !== null}
+        title={t(editor?.id ? 'channels.editTitle' : 'channels.addWechat')}
+        description={needsGroup ? undefined : t('channels.editorDescription')}
+        closeLabel={t('common.close')}
+        onClose={editorBusy ? undefined : () => void requestEditorClose()}
+        closeOnBackdrop={false}
+        busy={editorBusy}
+        footer={<>
+          <Button disabled={editorBusy} onClick={() => void requestEditorClose()}>{t('common.cancel')}</Button>
+          {needsGroup
+            ? onCreateGroup && <Button variant="primary" onClick={onCreateGroup}>{t('group.create')}</Button>
+            : <Button variant="primary" form="channel-form" type="submit" disabled={!canSave} icon={editorBusy ? <LoaderCircle size={15} className="is-spinning" /> : null}>{t('common.save')}</Button>}
+        </>}
+      >
+        {needsGroup ? <p>{t('channels.noGroups')}</p> : (
+          <form id="channel-form" className="form-grid" onSubmit={(event) => void save(event)}>
+            <FormField label={t('channels.name')} htmlFor="channel-name" required><input id="channel-name" value={form.name} maxLength={80} required disabled={editorBusy} onChange={(event) => setForm({ ...form, name: event.target.value })} /></FormField>
+            <FormField label={t('channels.group')} htmlFor="channel-group" required><select id="channel-group" value={form.group_id} required disabled={editorBusy} onChange={(event) => setForm({ ...form, group_id: event.target.value, conversation_id: '' })}><option value="">{t('channels.selectGroup')}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></FormField>
+            {groups.length === 0 ? <div className="inline-status"><p>{t('channels.noGroups')}</p>{onCreateGroup ? <Button onClick={onCreateGroup}>{t('group.create')}</Button> : null}</div> : null}
+            <FormField label={t('channels.session')} htmlFor="channel-session" required hint={t('channels.sessionHint')}><select id="channel-session" value={form.conversation_id} required disabled={!form.group_id || sessionsLoading || editorBusy} onChange={(event) => setForm({ ...form, conversation_id: event.target.value })}><option value="">{t(sessionsLoading ? 'channels.loading' : 'channels.selectSession')}</option>{sessions.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}<option value="__new__">{t('channels.newSession')}</option></select></FormField>
+            {sessionsError ? <div className="page-recovery" role="alert"><span>{sessionsError}</span><Button type="button" onClick={() => setSessionsRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
+            {form.conversation_id === '__new__' ? <FormField label={t('channels.sessionName')} htmlFor="channel-session-name"><input id="channel-session-name" value={newTitle} maxLength={80} placeholder={t('channels.defaultSession')} disabled={editorBusy} onChange={(event) => setNewTitle(event.target.value)} /></FormField> : null}
+            {formError ? <p className="channel-inline-error" role="alert">{formError}</p> : null}
+          </form>
+        )}
       </Dialog>
       <Dialog open={Boolean(loginId && loginChannel)} title={t('channels.loginTitle')} description={t('channels.loginDescription')} closeLabel={t('common.close')} onClose={() => setLoginId('')} size="sm">
         {loginChannel?.connected && loginStatus === 'connected' && !freshLogin ? <div className="channel-login-result" role="status"><h3>{t('channels.loginSuccess')}</h3><p>{t('channels.loginSuccessHint')}</p><Button variant="primary" onClick={() => setLoginId('')}>{t('common.close')}</Button></div>

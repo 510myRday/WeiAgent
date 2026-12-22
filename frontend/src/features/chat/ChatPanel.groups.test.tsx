@@ -40,7 +40,7 @@ const agents: Agent[] = [
 const settings: AppSettings = { host: '127.0.0.1', port: 18283, log_level: 'info', avatar_icon: 'bot', avatar_color: '#22c55e', language: 'en', request_timeout_seconds: 30, request_retry_attempts: 1, context_compress_threshold_percent: 80, goal_loop_iterations: 10000, llm_log_enabled: false, conversation_title_provider_id: null, conversation_title_model_id: null };
 
 function panel(overrides: Partial<ComponentProps<typeof ChatPanel>> = {}) {
-  return <I18nProvider><FeedbackProvider><ChatPanel agents={agents} providers={[]} activeAgentId="" isVisible onAgentChange={vi.fn()} onAgentEdit={vi.fn()} onProviderEdit={vi.fn()} onOpenAgentSettings={vi.fn()} onOpenMain={vi.fn()} onBackToList={vi.fn()} onCreateAgent={vi.fn()} settings={settings} latestConversationUpdatedAtByAgent={{}} onAgentActivity={vi.fn()} onUnreadCountChange={vi.fn()} {...overrides} /></FeedbackProvider></I18nProvider>;
+  return <I18nProvider><FeedbackProvider><ChatPanel agents={agents} providers={[]} activeAgentId="" isVisible onAgentChange={vi.fn()} onAgentEdit={vi.fn()} onOpenAgentSettings={vi.fn()} onOpenMain={vi.fn()} onBackToList={vi.fn()} onCreateAgent={vi.fn()} settings={settings} latestConversationUpdatedAtByAgent={{}} onAgentActivity={vi.fn()} onUnreadCountChange={vi.fn()} {...overrides} /></FeedbackProvider></I18nProvider>;
 }
 
 test('keeps the original chat list limited to agents without a create-group button', async () => {
@@ -224,7 +224,8 @@ test('reconciles messages received from WeChat even when group tasks do not chan
 test('an unselected chat has one central recovery action and hides the inactive composer', async () => {
   localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
   const onCreateAgent = vi.fn();
-  const { container, rerender } = render(panel({ onCreateAgent }));
+  const onAgentChange = vi.fn();
+  const { container, rerender } = render(panel({ agents: [], onCreateAgent }));
   const main = screen.getByRole('region', { name: 'Conversation' });
   await waitFor(() => expect(main.querySelector('.empty-state-action')).not.toBeNull());
   expect(main.querySelector('.configuration-required')).toBeNull();
@@ -232,6 +233,9 @@ test('an unselected chat has one central recovery action and hides the inactive 
   const action = main.querySelector<HTMLButtonElement>('.empty-state-action button')!;
   fireEvent.click(action);
   expect(onCreateAgent).toHaveBeenCalledOnce();
+  rerender(panel({ onAgentChange }));
+  fireEvent.click(main.querySelector<HTMLButtonElement>('.empty-state-action button')!);
+  expect(onAgentChange).toHaveBeenCalledWith('main');
   rerender(panel({ activeAgentId: 'member' }));
   expect(container.querySelector('.chat-composer-stack')).not.toHaveAttribute('hidden');
 });

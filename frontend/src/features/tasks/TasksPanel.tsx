@@ -1,3 +1,4 @@
+import '../../styles/features/tasks.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, CircleDashed, Clock3, ListChecks, LoaderCircle, RefreshCw, SearchX, Settings2 } from 'lucide-react';
 import type { Agent, AssistantTask, AssistantTaskView, ChatGroup } from '../../types';
@@ -126,9 +127,10 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
               <PaneHeader
                 className="tasks-page-header"
                 variant="page"
-                eyebrow={t('tasks.title')}
-                title={t('tasks.pageTitle')}
-                description={t('tasks.pageDescription')}
+                title={t('tasks.title')}
+                description={countsReady && summary.total > 0 ? t('workspace.taskSummary', {
+                  done: summary.completed_today, due: summary.due_today, late: summary.overdue,
+                }) : undefined}
                 actions={(
                   <>
                     <IconButton variant="ghost" label={t('tasks.refresh')} disabled={loading} onClick={() => void taskList.refreshAll()}><RefreshCw size={17} className={loading ? 'is-spinning' : ''} /></IconButton>
@@ -149,7 +151,7 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
                   <EmptyState
                     icon={search.trim() ? <SearchX size={26} /> : <ListChecks size={26} />}
                     title={search.trim() ? t('tasks.noSearchResults') : t(`tasks.empty.${view}`)}
-                    description={search.trim() ? t('tasks.searchHint') : undefined}
+                    description={search.trim() ? t('tasks.searchHint') : view === 'all' ? t('workspace.taskEmpty') : undefined}
                     action={search.trim() ? <Button onClick={() => setSearch('')}>{t('tasks.clearSearch')}</Button> : undefined}
                   />
                 ) : null}

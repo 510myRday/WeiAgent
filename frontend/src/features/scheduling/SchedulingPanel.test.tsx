@@ -45,12 +45,13 @@ test('the executor picker groups agents and group chats and saves only the selec
   mount();
   await screen.findByRole('button', { name: /Original task/ });
   fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }));
+  expect(screen.queryByRole('button', { name: 'Discard draft' })).toBeNull();
   const select = screen.getByRole('combobox', { name: /Executor/ });
   expect(within(select).getByRole('group', { name: 'Agents' })).toHaveTextContent(agent.name);
   expect(within(select).getByRole('group', { name: 'Group chats' })).toHaveTextContent(group.name);
   fireEvent.change(select, { target: { value: 'group:team' } });
   fireEvent.change(screen.getByLabelText(/What should it do/), { target: { value: 'Prepare review' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save unsaved changes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(api.createScheduledTask).toHaveBeenCalledWith({
     group_id: group.id, prompt: 'Prepare review', schedule: '0 9 * * *', timezone_offset: '+08:00',
   }));
@@ -70,8 +71,8 @@ test('changing a group schedule to an agent keeps history linked to the original
   const select = screen.getByRole('combobox', { name: /Executor/ });
   expect(select).toHaveValue('group:team');
   fireEvent.change(select, { target: { value: agent.id } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save unsaved changes' }));
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save unsaved changes' })).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
   expect(api.updateScheduledTask).toHaveBeenCalledWith(task.id, {
     agent_id: agent.id, prompt: task.prompt, schedule: task.schedule_expr, timezone_offset: task.timezone_offset,
   });
@@ -102,7 +103,7 @@ test('monthly dates share one time and save as a sorted list with at least one d
   fireEvent.click(day(1));
   fireEvent.change(screen.getByLabelText('Time'), { target: { value: '18:05' } });
   expect(screen.getByText('Monthly on 15, 31 at 18:05 · UTC+08:00')).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'Save unsaved changes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(api.updateScheduledTask).toHaveBeenCalledWith(task.id, expect.objectContaining({
     schedule: '5 18 15,31 * *', timezone_offset: '+08:00',
   })));

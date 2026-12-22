@@ -21,8 +21,8 @@ export function ListItem({
     <button className={['list-item', active ? 'is-active' : '', className].filter(Boolean).join(' ')} {...props}>
       {leading ? <span className="list-item-leading">{leading}</span> : null}
       <span className="list-item-body">
-        <strong>{title}</strong>
-        {subtitle ? <small>{subtitle}</small> : null}
+        <strong title={typeof title === 'string' ? title : undefined}>{title}</strong>
+        {subtitle ? <small title={typeof subtitle === 'string' ? subtitle : undefined}>{subtitle}</small> : null}
       </span>
       {trailing ? <span className="list-item-trailing">{trailing}</span> : null}
     </button>
