@@ -2,13 +2,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { FeedbackProvider } from '../../components/ui';
-import type { Agent, ChatGroup, ScheduledTask } from '../../types';
+import type { Agent, ChatChannel, ChatGroup, ScheduledTask } from '../../types';
 import * as api from '../../api';
 import { SchedulingPanel } from './SchedulingPanel';
 
 vi.mock('../../api', () => ({
   createScheduledTask: vi.fn(), deleteHeartbeat: vi.fn(), deleteScheduledTask: vi.fn(),
-  listConversations: vi.fn(), listGroups: vi.fn(), listHeartbeats: vi.fn(), listHeartbeatExecutions: vi.fn(),
+  listChannels: vi.fn(), listConversations: vi.fn(), listGroups: vi.fn(), listHeartbeats: vi.fn(), listHeartbeatExecutions: vi.fn(),
   listScheduledTaskExecutions: vi.fn(), listScheduledTasks: vi.fn(), runHeartbeat: vi.fn(),
   runScheduledTask: vi.fn(), setHeartbeat: vi.fn(), setHeartbeatEnabled: vi.fn(),
   setScheduledTaskEnabled: vi.fn(), updateScheduledTask: vi.fn(),
@@ -16,7 +16,7 @@ vi.mock('../../api', () => ({
 
 const task: ScheduledTask = {
   id: 'task-a', agent_id: 'agent-a', prompt: 'Original task', schedule_expr: '0 9 * * *', timezone_offset: '+08:00',
-  enabled: false, source_conversation_id: null, next_run_at: '2099-01-01T01:00:00Z',
+  enabled: false, notify_channel_id: null, source_conversation_id: null, next_run_at: '2099-01-01T01:00:00Z',
   last_run_at: null, last_status: null, last_error: null, active_execution_id: null,
   latest_execution_conversation_id: null, created_at: '', updated_at: '',
 };
@@ -28,6 +28,13 @@ const group: ChatGroup = {
   id: 'team', name: 'Review team', coordinator_agent_id: 'coordinator', member_ids: [agent.id],
   created_at: '', updated_at: '',
 };
+const channel: ChatChannel = {
+  id: 'channel-a', kind: 'weixin', name: 'Personal', group_id: group.id, conversation_id: 'chat',
+  enabled: true, status: 'connected', last_error: null, connected: true, binding_valid: true,
+  group_name: group.name, conversation_title: 'Chat', pending_messages: 0, failed_messages: 0,
+  inbound_queue: { total: 0, items: [] }, qr_content: null, login_status: null, login_expires_at: null,
+  binding_mode: null, auth_url: null, auth_status: null, verify_pin: false, last_received_at: null, last_sent_at: null,
+};
 function mount(onOpenConversation = vi.fn()) {
   return render(<I18nProvider><FeedbackProvider><SchedulingPanel agents={[agent]} providers={[]} onOpenMain={() => {}} onBackToList={() => {}} onOpenConversation={onOpenConversation} /></FeedbackProvider></I18nProvider>);
 }
@@ -35,6 +42,9 @@ beforeEach(() => {
   vi.clearAllMocks(); sessionStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
   vi.mocked(api.listScheduledTasks).mockResolvedValue([task]);
   vi.mocked(api.listGroups).mockResolvedValue([group]);
+  vi.mocked(api.listChannels).mockResolvedValue([
+    channel, { ...channel, id: 'channel-b', name: 'Work', enabled: false, status: 'paused' },
+  ]);
   vi.mocked(api.listHeartbeats).mockResolvedValue([]);
   vi.mocked(api.listScheduledTaskExecutions).mockResolvedValue([]);
   vi.mocked(api.runScheduledTask).mockResolvedValue(task);
@@ -171,4 +181,53 @@ test('execution history failures have a retry instead of an empty history claim'
   mount();
   fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible();
+});
+
+test('a new schedule can send results to one available channel', async () => {
+  vi.mocked(api.createScheduledTask).mockResolvedValue({ ...task, notify_channel_id: channel.id });
+  mount();
+  await screen.findByRole('button', { name: /Original task/ });
+  fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }));
+  const select = screen.getByLabelText('Notification channel');
+  expect(select).toHaveValue('');
+  expect(within(select).getByRole('option', { name: /Work/ })).toBeDisabled();
+  fireEvent.change(select, { target: { value: channel.id } });
+  fireEvent.change(screen.getByLabelText(/What should it do/), { target: { value: 'Prepare review' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(api.createScheduledTask).toHaveBeenCalledWith(expect.objectContaining({
+    agent_id: agent.id, notify_channel_id: channel.id,
+  })));
+  expect(screen.getByLabelText('Notification channel')).toHaveValue(channel.id);
+});
+
+test('changing just the channel is saved before running and can be cleared', async () => {
+  const saved = { ...task, notify_channel_id: channel.id };
+  vi.mocked(api.updateScheduledTask).mockResolvedValueOnce(saved).mockResolvedValueOnce(task);
+  vi.mocked(api.runScheduledTask).mockResolvedValue(saved);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  const select = screen.getByLabelText('Notification channel');
+  fireEvent.change(select, { target: { value: channel.id } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save and run' }));
+  await waitFor(() => expect(api.runScheduledTask).toHaveBeenCalledWith(task.id));
+  expect(api.updateScheduledTask).toHaveBeenCalledWith(task.id, expect.objectContaining({ notify_channel_id: channel.id }));
+  expect(api.updateScheduledTask).toHaveBeenCalledBefore(vi.mocked(api.runScheduledTask));
+  expect(select).toHaveValue(channel.id);
+  fireEvent.change(select, { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(api.updateScheduledTask).toHaveBeenLastCalledWith(task.id, expect.objectContaining({ notify_channel_id: null })));
+});
+
+test('channel load errors preserve a saved destination and allow unrelated edits', async () => {
+  const saved = { ...task, notify_channel_id: channel.id };
+  vi.mocked(api.listScheduledTasks).mockResolvedValue([saved]);
+  vi.mocked(api.listChannels).mockRejectedValue(new Error('offline'));
+  vi.mocked(api.updateScheduledTask).mockResolvedValue({ ...saved, prompt: 'Changed' });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  expect(screen.getByLabelText('Notification channel')).toHaveValue(channel.id);
+  fireEvent.change(screen.getByLabelText(/What should it do/), { target: { value: 'Changed' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(api.updateScheduledTask).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.updateScheduledTask).mock.calls[0][1]).not.toHaveProperty('notify_channel_id');
 });

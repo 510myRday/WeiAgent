@@ -8,6 +8,14 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 
+/// Borrow SQLite TEXT until the next row, so JSON and identifiers need no
+/// intermediate String allocation.
+pub(super) fn text_column<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> AppResult<&'a str> {
+    row.get_ref(index)?
+        .as_str()
+        .map_err(|err| AppError::Database(format!("column {index}: {err}")))
+}
+
 pub(crate) fn bool_to_i64(value: bool) -> i64 {
     if value { 1 } else { 0 }
 }

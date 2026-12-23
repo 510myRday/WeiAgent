@@ -9,6 +9,7 @@ pub struct ScheduledTask {
     pub agent_id: Uuid,
     pub group_id: Option<Uuid>,
     pub source_conversation_id: Option<Uuid>,
+    pub notify_channel_id: Option<Uuid>,
     pub schedule_expr: String,
     pub timezone_offset: String,
     pub prompt: String,
@@ -91,6 +92,7 @@ pub struct CreateScheduledTaskRequest {
     pub agent_id: Option<Uuid>,
     pub group_id: Option<Uuid>,
     pub source_conversation_id: Option<Uuid>,
+    pub notify_channel_id: Option<Uuid>,
     pub schedule: String,
     pub prompt: String,
     pub timezone_offset: Option<String>,
@@ -98,6 +100,8 @@ pub struct CreateScheduledTaskRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateScheduledTaskRequest {
+    #[serde(default, deserialize_with = "super::serde_defaults::deserialize_some")]
+    pub notify_channel_id: Option<Option<Uuid>>,
     pub agent_id: Option<Uuid>,
     pub group_id: Option<Uuid>,
     pub schedule: Option<String>,

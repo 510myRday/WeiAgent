@@ -18,6 +18,7 @@ import {
 
 import type {
   Agent,
+  ChatChannel,
   ChatGroup,
   Conversation,
   ConversationHeartbeat,
@@ -30,6 +31,7 @@ import {
   createScheduledTask,
   deleteHeartbeat,
   deleteScheduledTask,
+  listChannels,
   listConversations,
   listGroups,
   listHeartbeats,
@@ -67,7 +69,7 @@ interface SchedulingPanelProps {
 type Mode = 'cron' | 'heartbeat';
 
 // Keep the session draft key for existing agents. Group values use the group: prefix.
-const EMPTY_CRON = { agentId: '', schedule: '0 9 * * *', prompt: '', timezone: '+08:00' };
+const EMPTY_CRON = { agentId: '', notifyChannelId: '', schedule: '0 9 * * *', prompt: '', timezone: '+08:00' };
 const EMPTY_HEARTBEAT = { conversationId: '', interval: '10m', prompt: '' };
 type CronForm = typeof EMPTY_CRON;
 type HeartbeatForm = typeof EMPTY_HEARTBEAT;
@@ -76,6 +78,7 @@ type Translate = (path: string, params?: Record<string, string | number>) => str
 function cronDraft(task: ScheduledTask): CronForm {
   return {
     agentId: executorValue(task.agent_id, task.group_id),
+    notifyChannelId: task.notify_channel_id ?? '',
     schedule: task.schedule_expr,
     prompt: task.prompt,
     timezone: task.timezone_offset,
@@ -91,6 +94,7 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   const { toast, confirm } = useFeedback();
   const [mode, setMode] = useSessionState<Mode>('schedule-mode', 'cron');
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [channels, setChannels] = useState<ChatChannel[] | null>([]);
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [heartbeats, setHeartbeats] = useState<ConversationHeartbeat[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -100,7 +104,7 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   const [creating, setCreating] = useSessionState('schedule-creating', false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [cronForm, setCronForm] = useSessionState('schedule-cron-form', EMPTY_CRON);
+  const [cronDraftForm, setCronForm] = useSessionState('schedule-cron-form', EMPTY_CRON);
   const [heartbeatForm, setHeartbeatForm] = useSessionState('schedule-heartbeat-form', EMPTY_HEARTBEAT);
   const [drafts, setDrafts] = useSessionState<Record<string, CronForm | HeartbeatForm>>('schedule-drafts', {});
   const [loadError, setLoadError] = useState('');
@@ -140,13 +144,16 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   const newCron = { ...EMPTY_CRON, agentId: agents[0]?.id ?? '' };
   const newHeartbeat = { ...EMPTY_HEARTBEAT, conversationId: conversations[0]?.id ?? '' };
   const originalCron = creating ? newCron : selectedTask && cronDraft(selectedTask);
+  // Drafts saved before notification channels were added have no channel field.
+  const cronForm = { ...cronDraftForm, notifyChannelId: cronDraftForm.notifyChannelId ?? originalCron?.notifyChannelId ?? '' };
   const originalHeartbeat = creating ? newHeartbeat : selectedHeartbeat && {
     conversationId: selectedHeartbeat.conversation_id,
     interval: formatInterval(selectedHeartbeat.interval_seconds),
     prompt: selectedHeartbeat.prompt,
   };
   const cronDirty = Boolean(originalCron && (
-    cronForm.agentId !== originalCron.agentId || cronForm.schedule !== originalCron.schedule
+    cronForm.notifyChannelId !== originalCron.notifyChannelId
+    || cronForm.agentId !== originalCron.agentId || cronForm.schedule !== originalCron.schedule
     || cronForm.prompt !== originalCron.prompt || cronForm.timezone !== originalCron.timezone
   ));
   const heartbeatDirty = Boolean(originalHeartbeat && (
@@ -173,15 +180,17 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
     const requestId = ++refreshRequestIdRef.current;
     if (!options?.silent) setLoading(true);
     try {
-      const [nextTasks, nextHeartbeats, conversationGroups, nextGroups] = await Promise.all([
+      const [nextTasks, nextHeartbeats, conversationGroups, nextGroups, nextChannels] = await Promise.all([
         listScheduledTasks(),
         listHeartbeats(),
         selectionRef.current.mode === 'heartbeat' ? mapConcurrent(agents, 4, (agent) => listConversations(agent.id)) : Promise.resolve(null),
         listGroups().catch(() => null),
+        listChannels().catch(() => null),
       ]);
       if (requestId !== refreshRequestIdRef.current) return;
       setTasks(nextTasks);
       if (nextGroups) setGroups(nextGroups);
+      setChannels(nextChannels);
       setHeartbeats(nextHeartbeats);
       if (conversationGroups) setConversations(conversationGroups.flat());
       setLoadError('');
@@ -345,6 +354,8 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
     try {
       const payload = {
         ...(executor.kind === 'group' ? { group_id: executor.id } : { agent_id: executor.id }),
+        ...(cronForm.notifyChannelId !== originalCron?.notifyChannelId
+          ? { notify_channel_id: cronForm.notifyChannelId || null } : {}),
         schedule: cronForm.schedule, prompt: cronForm.prompt, timezone_offset: cronForm.timezone,
       };
       const saved = selectedTask && !creating
@@ -561,7 +572,7 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
               />
             </div>
           )}
-          {(creating || (mode === 'cron' && selectedTask)) && mode === 'cron' ? <CronEditor key={selectedId} showErrors={showErrors} form={cronForm} agents={agents} groups={groups} t={t} onChange={setCronForm} /> : null}
+          {(creating || (mode === 'cron' && selectedTask)) && mode === 'cron' ? <CronEditor key={selectedId} showErrors={showErrors} form={cronForm} agents={agents} groups={groups} channels={channels} t={t} onChange={setCronForm} /> : null}
           {(creating || (mode === 'heartbeat' && selectedHeartbeat)) && mode === 'heartbeat' ? <HeartbeatEditor showErrors={showErrors} agents={agents} form={heartbeatForm} conversations={conversations} t={t} onChange={setHeartbeatForm} /> : null}
           </fieldset>
           {(creating || isDirty) && (
@@ -649,6 +660,7 @@ function CronEditor({
   showErrors,
   agents,
   groups,
+  channels,
   t,
   onChange,
 }: {
@@ -656,9 +668,14 @@ function CronEditor({
   showErrors: boolean;
   agents: Agent[];
   groups: ChatGroup[];
+  channels: ChatChannel[] | null;
   t: Translate;
   onChange: (form: CronForm) => void;
 }) {
+  const selectedChannel = channels?.find((channel) => channel.id === form.notifyChannelId);
+  const channelHint = !channels ? t('channels.loadFailed')
+    : !channels.length ? t('scheduling.noChannels')
+    : selectedChannel?.connected && !selectedChannel.last_received_at ? t('scheduling.firstMessage') : undefined;
   return <div className="scheduling-editor entity-form">
     <section className="settings-card">
       <div className="card-header">
@@ -673,6 +690,26 @@ function CronEditor({
             <select id="scheduling-agent" value={form.agentId} onChange={(event) => onChange({ ...form, agentId: event.target.value })}>
               <option value="">{t('tasks.detail.executorNone')}</option>
               <ExecutorOptions agents={agents} groups={groups} value={form.agentId} />
+            </select>
+          </FormField>
+          <FormField label={t('scheduling.notifyChannel')} htmlFor="scheduling-channel" hint={channelHint}>
+            <select
+              id="scheduling-channel"
+              value={form.notifyChannelId}
+              onChange={(event) => onChange({ ...form, notifyChannelId: event.target.value })}
+            >
+              <option value="">{t('scheduling.notifyOff')}</option>
+              {form.notifyChannelId && !selectedChannel && (
+                <option value={form.notifyChannelId} disabled>{t('scheduling.unavailableChannel')}</option>
+              )}
+              {channels?.map((channel) => {
+                const available = channel.enabled && channel.connected && channel.binding_valid;
+                return (
+                  <option key={channel.id} value={channel.id} disabled={!available}>
+                    {available ? channel.name : `${channel.name} · ${t(`channels.states.${channel.status}`)}`}
+                  </option>
+                );
+              })}
             </select>
           </FormField>
           <ScheduleTimeFields schedule={form.schedule} timezone={form.timezone} onChange={(patch) => onChange({ ...form, ...patch })} />
@@ -718,7 +755,7 @@ function HeartbeatEditor({
       </div>
       <div className="card-body scheduling-card-body">
         <div className="form-grid two-column scheduling-fields-grid">
-          <FormField label={t('scheduling.conversation')} htmlFor="scheduling-conversation" hint={conversations.length === 0 ? t('scheduling.noConversations') : t('scheduling.conversationHint')}>
+          <FormField className="scheduling-conversation" label={t('scheduling.conversation')} htmlFor="scheduling-conversation" hint={conversations.length === 0 ? t('scheduling.noConversations') : t('scheduling.conversationHint')}>
             <select id="scheduling-conversation" value={form.conversationId} onChange={(event) => onChange({ ...form, conversationId: event.target.value })}>
               <option value="">{t('scheduling.conversation')}</option>
               {conversationsByAgent.map(([agentId, items]) => <optgroup key={agentId} label={agentName(agents, agentId, t)}>{items.map((conversation) => <option key={conversation.id} value={conversation.id}>{conversation.title}</option>)}</optgroup>)}

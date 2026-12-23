@@ -1,7 +1,7 @@
 use super::*;
 use chrono::Utc;
 
-async fn channel_test_state() -> (
+pub(super) async fn channel_test_state() -> (
     AppState,
     crate::domain::groups::ChatGroup,
     crate::domain::channels::Channel,
@@ -2303,4 +2303,155 @@ async fn invalid_image_content_is_reported_instead_of_sent() {
     assert!(notice.media.is_none());
     assert!(notice.text.contains("fake.png"));
     assert!(notice.text.contains("不是有效图片"));
+}
+
+#[tokio::test]
+async fn cron_manual_run_only_notifies_the_selected_channel_and_can_clear_it() {
+    let (state, group, channel) = channel_test_state().await;
+    let mut other = channel.clone();
+    other.id = Uuid::new_v4();
+    other.bot_id = "other".into();
+    let other = state.store.insert_channel(other).await.unwrap();
+    let app = build_router(state.clone());
+    let (status, task) = json_api_request(
+        &app, "POST", "/api/cron",
+        Some(json!({"agent_id": group.member_ids[0], "schedule": "0 8 * * *", "prompt": "private prompt"})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(task["notify_channel_id"].is_null());
+    let id = Uuid::parse_str(task["id"].as_str().unwrap()).unwrap();
+    let path = format!("/api/cron/{id}");
+    let (status, _) =
+        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": Uuid::new_v4()})))
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, saved) =
+        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": channel.id})))
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["notify_channel_id"], json!(channel.id));
+    let run = || async {
+        let (status, _) = json_api_request(&app, "POST", &format!("{path}/run"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let task = state.store.get_scheduled_task(id).await.unwrap();
+                if task.active_execution_id.is_none() {
+                    assert_eq!(task.last_status.as_deref(), Some("completed"));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    run().await;
+    let delivery = state.store.next_channel_delivery(channel.id).await.unwrap().unwrap();
+    assert!(delivery.text.contains("reply by"));
+    assert!(!delivery.text.contains("private prompt"));
+    assert_eq!(delivery.context_token, channel.context_token);
+    assert!(state.store.next_channel_delivery(other.id).await.unwrap().is_none());
+    state.store.finish_channel_delivery(channel.id, delivery.id, true).await.unwrap();
+
+    let (status, cleared) =
+        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": null}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cleared["notify_channel_id"].is_null());
+    run().await;
+    assert!(state.store.next_channel_delivery(channel.id).await.unwrap().is_none());
+    assert!(state.store.next_channel_delivery(other.id).await.unwrap().is_none());
+
+    let (status, _) =
+        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": other.id}))).await;
+    assert_eq!(status, StatusCode::OK);
+    state.store.delete_channel(other.id).await.unwrap();
+    let task = state.store.get_scheduled_task(id).await.unwrap();
+    assert_eq!(task.notify_channel_id, None);
+    assert!(task.enabled);
+}
+
+#[tokio::test]
+async fn cron_failures_respect_channel_changes_and_keep_diagnostics_private() {
+    let (state, group, channel) = channel_test_state().await;
+    let app = build_router(state.clone());
+    let (status, task) = json_api_request(
+        &app,
+        "POST",
+        "/api/cron",
+        Some(json!({
+            "agent_id": group.member_ids[0], "schedule": "0 8 * * *",
+            "prompt": "private prompt", "notify_channel_id": channel.id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = Uuid::parse_str(task["id"].as_str().unwrap()).unwrap();
+    let claim = || async {
+        let execution = Uuid::new_v4();
+        let task =
+            state.store.claim_scheduled_task_now(id, Utc::now(), execution).await.unwrap().unwrap();
+        (task, execution)
+    };
+    let fail = async |task: crate::domain::ScheduledTask, execution| {
+        state
+            .store
+            .fail_claimed_scheduled_task(
+                &task,
+                execution,
+                task.next_run_at,
+                "private diagnostic".into(),
+            )
+            .await
+            .unwrap();
+        let saved = state.store.get_scheduled_task(id).await.unwrap();
+        assert!(saved.active_execution_id.is_none());
+        assert_eq!(saved.last_error.as_deref(), Some("private diagnostic"));
+    };
+
+    let (task, execution) = claim().await;
+    state
+        .store
+        .update_channel(channel.id, |c| {
+            c.enabled = false;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    fail(task, execution).await;
+    assert!(state.store.next_channel_delivery(channel.id).await.unwrap().is_none());
+
+    state
+        .store
+        .update_channel(channel.id, |c| {
+            c.enabled = true;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (task, execution) = claim().await;
+    let (status, _) = json_api_request(
+        &app,
+        "PATCH",
+        &format!("/api/cron/{id}"),
+        Some(json!({"notify_channel_id": null})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    fail(task, execution).await;
+    assert!(state.store.next_channel_delivery(channel.id).await.unwrap().is_none());
+
+    let (status, _) = json_api_request(
+        &app,
+        "PATCH",
+        &format!("/api/cron/{id}"),
+        Some(json!({"notify_channel_id": channel.id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (task, execution) = claim().await;
+    fail(task, execution).await;
+    let delivery = state.store.next_channel_delivery(channel.id).await.unwrap().unwrap();
+    assert!(delivery.text.contains("执行失败"));
+    assert!(!delivery.text.contains("private"));
 }

@@ -14,6 +14,7 @@ type ScheduleExecutor = { agent_id: string; group_id?: never } | { group_id: str
 
 export function createScheduledTask(payload: ScheduleExecutor & {
   source_conversation_id?: string | null;
+  notify_channel_id?: string | null;
   schedule: string;
   prompt: string;
   timezone_offset?: string | null;
@@ -22,6 +23,7 @@ export function createScheduledTask(payload: ScheduleExecutor & {
 }
 
 export function updateScheduledTask(taskId: string, payload: Partial<ScheduleExecutor> & {
+  notify_channel_id?: string | null;
   schedule?: string;
   prompt?: string;
   timezone_offset?: string;

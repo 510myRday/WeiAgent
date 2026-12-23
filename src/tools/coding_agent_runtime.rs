@@ -257,9 +257,7 @@ impl CodingAgentRuntimeManager {
             *self.last_error.write().await = Some(error.to_string());
             return Err(error);
         }
-        if let Err(error) = self.wait_until_listening().await {
-            return Err(error);
-        }
+        self.wait_until_listening().await?;
         *self.last_error.write().await = None;
         self.refresh().await
     }
@@ -732,15 +730,14 @@ impl CodingAgentRuntimeManager {
         if let Some(home) = self.home_dir.as_ref() {
             candidates.push((home.join(".local").join("bin").join(vendor.command), "path"));
             candidates.push((home.join("bin").join(vendor.command), "path"));
-        }
-        if vendor.driver_kind == "claude" {
-            if let Some(home) = self.home_dir.as_ref() {
-                candidates.push((home.join(".claude").join("local").join("claude"), "path"));
-            }
-        }
-        if vendor.driver_kind == "opencode" {
-            if let Some(home) = self.home_dir.as_ref() {
-                candidates.push((home.join(".opencode").join("bin").join("opencode"), "path"));
+            match vendor.driver_kind {
+                "claude" => {
+                    candidates.push((home.join(".claude").join("local").join("claude"), "path"))
+                }
+                "opencode" => {
+                    candidates.push((home.join(".opencode").join("bin").join("opencode"), "path"))
+                }
+                _ => {}
             }
         }
         if vendor.driver_kind == "codex" {
@@ -840,9 +837,7 @@ impl CodingAgentRuntimeManager {
         if let Some(path) = self.find_on_path("t3") {
             return Some((path, "path"));
         }
-        let Some(home) = self.home_dir.as_ref() else {
-            return None;
-        };
+        let home = self.home_dir.as_ref()?;
         for bin_dir in [home.join(".local").join("bin"), home.join("bin")] {
             let candidate = bin_dir.join(executable_name("t3"));
             if candidate.is_file() {
@@ -1306,7 +1301,7 @@ impl CodingAgentRuntimeManager {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
-            return tokio::time::timeout(PROBE_TIMEOUT, command.output())
+            tokio::time::timeout(PROBE_TIMEOUT, command.output())
                 .await
                 .is_ok_and(|output| {
                     output.is_ok_and(|output| {
@@ -1316,7 +1311,7 @@ impl CodingAgentRuntimeManager {
                                 &process.executable,
                             )
                     })
-                });
+                })
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -1374,8 +1369,7 @@ async fn probe_t3_http(base_url: &str) -> bool {
         .get(reqwest::header::WWW_AUTHENTICATE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    challenge.contains("oauth-protected-resource")
-        && challenge.contains("/mcp")
+    challenge.contains("oauth-protected-resource") && challenge.contains("/mcp")
 }
 
 fn managed_command_matches(command: &str, executable: &str) -> bool {

@@ -13,15 +13,18 @@ use crate::{
     llm::{
         client::{ChatStream, RequestOptions},
         keys::ApiKeyCycle,
+        sse::SseLines,
         types::{MAX_LLM_RESPONSE_BYTES, StreamEvent},
     },
     storage::{
         LlmLogger,
-        llm_logs::{LlmLogIdentity, LlmLogMetrics, LlmLogPayload, LlmLogRequest, elapsed_ms},
+        llm_logs::{
+            LlmLogIdentity, LlmLogMetrics, LlmLogPayload, LlmLogRequest, MAX_LOG_FIELD_BYTES,
+            elapsed_ms,
+        },
     },
 };
 
-const MAX_SSE_LINE_BUFFER_BYTES: usize = MAX_LLM_RESPONSE_BYTES;
 pub(crate) const DEFAULT_MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_BASE_DELAY_MS: u64 = 1_000;
 const RETRY_MAX_DELAY_MS: u64 = 30_000;
@@ -439,7 +442,7 @@ pub struct StreamLogContext {
     pub is_compaction: bool,
     pub model_id: String,
     pub provider_name: String,
-    pub request_json: String,
+    pub request_json: Arc<str>,
     pub status: u16,
     pub started: Instant,
 }
@@ -483,42 +486,6 @@ pub(crate) fn stream_metrics(
     metrics
 }
 
-fn drain_sse_line(buffer: &mut Vec<u8>) -> Option<AppResult<String>> {
-    let index = buffer.iter().position(|byte| *byte == b'\n')?;
-    if index > MAX_SSE_LINE_BUFFER_BYTES {
-        return Some(Err(sse_line_size_error()));
-    }
-    let mut line = buffer.drain(..=index).collect::<Vec<_>>();
-    line.pop();
-    Some(decode_sse_line(&line))
-}
-
-fn decode_remaining_sse_line(buffer: &[u8]) -> AppResult<Option<String>> {
-    if buffer.len() > MAX_SSE_LINE_BUFFER_BYTES {
-        return Err(sse_line_size_error());
-    }
-    if buffer.iter().all(|byte| byte.is_ascii_whitespace()) {
-        return Ok(None);
-    }
-    decode_sse_line(buffer).map(Some)
-}
-
-fn decode_sse_line(line: &[u8]) -> AppResult<String> {
-    if line.len() > MAX_SSE_LINE_BUFFER_BYTES {
-        return Err(sse_line_size_error());
-    }
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
-    std::str::from_utf8(line)
-        .map(str::to_string)
-        .map_err(|error| AppError::Llm(format!("invalid SSE UTF-8: {error}")))
-}
-
-fn sse_line_size_error() -> AppError {
-    AppError::Llm(format!(
-        "SSE line exceeded {MAX_SSE_LINE_BUFFER_BYTES} bytes"
-    ))
-}
-
 #[derive(Default)]
 struct StreamLogToolCall {
     id: String,
@@ -533,6 +500,7 @@ fn build_stream_log_response(
     tool_calls: &BTreeMap<usize, StreamLogToolCall>,
     usage: Option<&TokenUsage>,
     error: Option<&str>,
+    truncated: bool,
 ) -> String {
     let mut message = serde_json::json!({
         "role": "assistant",
@@ -567,7 +535,7 @@ fn build_stream_log_response(
     } else {
         "tool_calls"
     };
-    let response = serde_json::json!({
+    let mut response = serde_json::json!({
         "object": "chat.completion",
         "model": model_id,
         "choices": [{
@@ -577,46 +545,10 @@ fn build_stream_log_response(
         }],
         "usage": usage,
     });
-    serde_json::to_string_pretty(&response).unwrap_or_else(|_| "{}".to_string())
-}
-
-/// Persist one stream-log record (metrics always; a final non-stream response
-/// when payload logging is enabled).
-fn log_stream_result(
-    context: &StreamLogContext,
-    content: &str,
-    reasoning: &str,
-    tool_calls: &BTreeMap<usize, StreamLogToolCall>,
-    first_token_ms: Option<u64>,
-    usage: Option<&TokenUsage>,
-    error: Option<&str>,
-) {
-    spawn_log(
-        &context.logger,
-        log_request(
-            LlmLogIdentity {
-                agent_name: context.agent_name.clone(),
-                agent_id: context.agent_id.clone(),
-                conversation_id: context.conversation_id.clone(),
-                is_compaction: context.is_compaction,
-                model_id: context.model_id.clone(),
-                provider_name: context.provider_name.clone(),
-            },
-            &context.request_json,
-            Some(&build_stream_log_response(
-                &context.model_id,
-                content,
-                reasoning,
-                tool_calls,
-                usage,
-                error,
-            )),
-            Some(context.status),
-            error,
-            stream_metrics(context.started, first_token_ms, usage),
-            context.enabled,
-        ),
-    );
+    if truncated {
+        response["truncated"] = serde_json::Value::Bool(true);
+    }
+    serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string())
 }
 
 /// Mutable per-stream logging state. Writes exactly one log record: either via
@@ -631,6 +563,8 @@ struct StreamLogState {
     first_token_ms: Option<u64>,
     usage: Option<TokenUsage>,
     completed: bool,
+    captured: usize,
+    truncated: bool,
 }
 
 impl StreamLogState {
@@ -643,50 +577,93 @@ impl StreamLogState {
             first_token_ms: None,
             usage: None,
             completed: false,
+            captured: 0,
+            truncated: false,
         }
     }
 
+    fn checked<T>(&mut self, result: AppResult<T>) -> AppResult<T> {
+        result.inspect_err(|error| self.finish(Some(&error.to_string())))
+    }
+
+    fn accept(&mut self, event: AppResult<StreamEvent>) -> AppResult<StreamEvent> {
+        let event = self.checked(event)?;
+        self.note_event(&event);
+        Ok(event)
+    }
+
     fn note_event(&mut self, event: &StreamEvent) {
-        if self.context.enabled {
-            match event {
-                StreamEvent::TextDelta(value) => self.content.push_str(value),
-                StreamEvent::ReasoningDelta(value) => self.reasoning.push_str(value),
-                StreamEvent::OpenAiResponseItem(_) => {}
-                StreamEvent::ToolCallStart { index, id, name } => {
-                    let call = self.tool_calls.entry(*index).or_default();
-                    call.id = id.clone();
-                    call.name = name.clone();
-                }
-                StreamEvent::ToolCallArgsDelta { index, arguments } => {
-                    self.tool_calls
-                        .entry(*index)
-                        .or_default()
-                        .arguments
-                        .push_str(arguments);
-                }
-                StreamEvent::Usage(_)
-                | StreamEvent::FinishedWithToolCalls
-                | StreamEvent::Finished => {}
-            }
-        }
         if let StreamEvent::Usage(value) = event {
             self.usage = Some(value.clone());
         }
         if self.first_token_ms.is_none() && is_first_token_event(event) {
             self.first_token_ms = Some(elapsed_ms(self.context.started));
         }
+        if !self.context.enabled || self.truncated {
+            return;
+        }
+        // Charge new entries too, so streams with many empty tool fragments
+        // cannot grow the map indefinitely. Metrics above remain independent.
+        let (target, text) = match event {
+            StreamEvent::TextDelta(value) => (&mut self.content, value),
+            StreamEvent::ReasoningDelta(value) => (&mut self.reasoning, value),
+            StreamEvent::ToolCallStart { index, id, name } => {
+                self.captured += size_of::<StreamLogToolCall>() + id.len() + name.len();
+                if self.captured > MAX_LOG_FIELD_BYTES {
+                    self.truncated = true;
+                    return;
+                }
+                let call = self.tool_calls.entry(*index).or_default();
+                call.id.clone_from(id);
+                call.name.clone_from(name);
+                return;
+            }
+            StreamEvent::ToolCallArgsDelta { index, arguments } => {
+                let call = self.tool_calls.entry(*index).or_insert_with(|| {
+                    self.captured += size_of::<StreamLogToolCall>();
+                    StreamLogToolCall::default()
+                });
+                (&mut call.arguments, arguments)
+            }
+            _ => return,
+        };
+        let available = MAX_LOG_FIELD_BYTES.saturating_sub(self.captured);
+        let take = text.floor_char_boundary(available.min(text.len()));
+        target.push_str(&text[..take]);
+        self.captured += take;
+        self.truncated = take < text.len() || self.captured >= MAX_LOG_FIELD_BYTES;
     }
 
     fn finish(&mut self, error: Option<&str>) {
         self.completed = true;
-        log_stream_result(
-            &self.context,
-            &self.content,
-            &self.reasoning,
-            &self.tool_calls,
-            self.first_token_ms,
-            self.usage.as_ref(),
-            error,
+        let context = &self.context;
+        if context.logger.is_none() {
+            return;
+        }
+        let response = context.enabled.then(|| {
+            build_stream_log_response(
+                &context.model_id,
+                &self.content,
+                &self.reasoning,
+                &self.tool_calls,
+                self.usage.as_ref(),
+                error,
+                self.truncated,
+            )
+        });
+        spawn_log(
+            &context.logger,
+            LlmLogRequest {
+                identity: context.identity(),
+                payload: LlmLogPayload {
+                    raw_request: context.request_json.to_string(),
+                    raw_response: response,
+                    raw_status: Some(context.status),
+                    error: error.map(str::to_owned),
+                },
+                metrics: stream_metrics(context.started, self.first_token_ms, self.usage.as_ref()),
+                include_payload: context.enabled,
+            },
         );
     }
 }
@@ -705,88 +682,28 @@ pub fn stream_response(
     options: RequestOptions,
     context: StreamLogContext,
 ) -> ChatStream {
-    let mut bytes = response.bytes_stream();
-    let stream = async_stream::stream! {
-        let mut buffer: Vec<u8> = Vec::new();
+    let stream = async_stream::try_stream! {
         let mut state = StreamLogState::new(context);
+        let mut bytes = response.bytes_stream();
+        let mut decoder = SseLines::default();
 
         loop {
-            let next = match tokio::time::timeout(options.timeout, bytes.next()).await {
-                Ok(next) => next,
-                Err(_) => {
-                    let error = AppError::Llm(format!(
-                        "LLM stream idle timeout after {}s",
-                        options.timeout.as_secs()
-                    ));
-                    state.finish(Some(&error.to_string()));
-                    yield Err(error);
-                    return;
-                }
-            };
-            let Some(chunk) = next else {
-                break;
-            };
-            match chunk {
-                Ok(chunk) => {
-                    buffer.extend_from_slice(&chunk);
-                    while let Some(line) = drain_sse_line(&mut buffer) {
-                        let line = match line {
-                            Ok(line) => line,
-                            Err(error) => {
-                                state.finish(Some(&error.to_string()));
-                                yield Err(error);
-                                return;
-                            }
-                        };
-                        for event in parser.parse_line(&line) {
-                            match event {
-                                Ok(event) => {
-                                    state.note_event(&event);
-                                    yield Ok(event);
-                                }
-                                Err(error) => {
-                                    state.finish(Some(&error.to_string()));
-                                    yield Err(error);
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    if buffer.len() > MAX_SSE_LINE_BUFFER_BYTES {
-                        let error = sse_line_size_error();
-                        state.finish(Some(&error.to_string()));
-                        yield Err(error);
-                        return;
-                    }
-                }
-                Err(error) => {
-                    let error = AppError::Llm(error.to_string());
-                    state.finish(Some(&error.to_string()));
-                    yield Err(error);
-                    return;
+            let next = tokio::time::timeout(options.timeout, bytes.next()).await
+                .map_err(|_| AppError::Llm(format!(
+                    "LLM stream idle timeout after {}s", options.timeout.as_secs()
+                )));
+            let Some(chunk) = state.checked(next)? else { break };
+            let chunk = state.checked(chunk.map_err(|error| AppError::Llm(error.to_string())))?;
+            for line in decoder.decode(&chunk) {
+                let line = state.checked(line)?;
+                for event in parser.parse_line(&line) {
+                    yield state.accept(event)?;
                 }
             }
         }
-        if let Some(line) = match decode_remaining_sse_line(&buffer) {
-            Ok(line) => line,
-            Err(error) => {
-                state.finish(Some(&error.to_string()));
-                yield Err(error);
-                return;
-            }
-        } {
-            for event in parser.parse_line(&line) {
-                match event {
-                    Ok(event) => {
-                        state.note_event(&event);
-                        yield Ok(event);
-                    }
-                    Err(error) => {
-                        state.finish(Some(&error.to_string()));
-                        yield Err(error);
-                        return;
-                    }
-                }
+        if let Some(line) = state.checked(decoder.finish())? {
+            for event in parser.parse_line(line) {
+                yield state.accept(event)?;
             }
         }
         state.finish(None);
@@ -812,19 +729,28 @@ mod tests {
             })
         );
         assert!(line.len() > 1024 * 1024);
-        let mut buffer = line.as_bytes().to_vec();
-        buffer.push(b'\n');
-        assert_eq!(drain_sse_line(&mut buffer).unwrap().unwrap(), line);
-        assert!(buffer.is_empty());
+        let bytes = format!("{line}\n");
+        let mut decoder = SseLines::default();
+        let decoded = decoder.decode(bytes.as_bytes()).next().unwrap().unwrap();
+        assert!(matches!(decoded, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(decoded, line);
     }
 
     #[test]
     fn sse_rejects_oversized_lines_even_when_newline_arrives_in_the_same_chunk() {
-        let mut buffer = vec![b'x'; MAX_SSE_LINE_BUFFER_BYTES + 1];
+        let mut buffer = vec![b'x'; MAX_LLM_RESPONSE_BYTES + 1];
         buffer.push(b'\n');
-        let error = drain_sse_line(&mut buffer).unwrap().unwrap_err();
+        let mut decoder = SseLines::default();
+        let error = decoder.decode(&buffer).next().unwrap().unwrap_err();
         assert!(error.to_string().contains("SSE line exceeded"));
-        assert!(decode_remaining_sse_line(&buffer[..buffer.len() - 1]).is_err());
+        assert!(decoder.decode(&buffer[..2]).next().is_none());
+        assert!(
+            decoder
+                .decode(&buffer[2..buffer.len() - 1])
+                .next()
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -962,6 +888,41 @@ mod tests {
     }
 
     #[test]
+    fn stream_log_capture_is_bounded_across_fields_without_losing_usage() {
+        let mut state = StreamLogState::new(StreamLogContext {
+            logger: None,
+            enabled: false,
+            agent_name: String::new(),
+            agent_id: None,
+            conversation_id: None,
+            is_compaction: false,
+            model_id: String::new(),
+            provider_name: String::new(),
+            request_json: "".into(),
+            status: 200,
+            started: Instant::now(),
+        });
+        state.note_event(&StreamEvent::TextDelta("not logged".into()));
+        assert!(state.content.is_empty());
+        state.context.enabled = true;
+        state.note_event(&StreamEvent::ReasoningDelta(
+            "a".repeat(MAX_LOG_FIELD_BYTES - 4),
+        ));
+        state.note_event(&StreamEvent::TextDelta("中文".into()));
+        state.note_event(&StreamEvent::ToolCallArgsDelta {
+            index: 1,
+            arguments: "ignored".into(),
+        });
+        state.note_event(&StreamEvent::Usage(TokenUsage {
+            output_tokens: 42,
+            ..Default::default()
+        }));
+        assert_eq!(state.content, "中");
+        assert!(state.truncated && state.tool_calls.is_empty());
+        assert_eq!(state.usage.as_ref().unwrap().output_tokens, 42);
+    }
+
+    #[test]
     fn stream_metrics_keep_usage_after_payload_capture_is_truncated() {
         let usage = TokenUsage {
             input_tokens: 120,
@@ -1000,6 +961,7 @@ mod tests {
                 ..TokenUsage::default()
             }),
             None,
+            false,
         );
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(value["object"], "chat.completion");

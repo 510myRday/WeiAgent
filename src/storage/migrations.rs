@@ -12,7 +12,7 @@ const QUERY_INDEXES_SCHEMA_VERSION: i64 = 12;
 const TASK_PLANNING_DEFAULT_SCHEMA_VERSION: i64 = 11;
 const LLM_STREAM_LOG_CLEANUP_SCHEMA_VERSION: i64 = 26;
 #[cfg(test)]
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 47;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 48;
 
 const STORAGE_INDEXES_SCHEMA_VERSION: i64 = 31;
 const STORAGE_INDEXES_MARKER: &str = "storage_query_indexes_v31";
@@ -38,10 +38,11 @@ pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     ensure_schema_marker(conn, 20, "skills_groups_v1_complete")?;
     super::scheduling::migrate(conn)?;
     super::groups::migrate(conn)?;
-    // The cron backfill reads the current task projection, including group_id.
-    super::scheduling::migrate_group_executor(conn)?;
-    super::scheduling::migrate_cron_semantics(conn)?;
     super::channels::migrate(conn)?;
+    // The cron backfill reads the current task projection, including optional IDs.
+    super::scheduling::migrate_group_executor(conn)?;
+    super::scheduling::migrate_notify_channel(conn)?;
+    super::scheduling::migrate_cron_semantics(conn)?;
     super::tasks::migrate(conn)?;
     super::tasks::migrate_reminder_channels(conn)?;
     super::tasks::migrate_group_executor(conn)?;

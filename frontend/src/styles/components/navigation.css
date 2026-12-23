@@ -123,12 +123,14 @@
   border-top: 1px solid var(--rail-divider);
 }
 
-.lang-switch {
+.sidebar-footer .icon-button-rail {
+  --icon-button-size: var(--control-height-touch);
   display: flex;
   flex-direction: column;
-  gap: 2px;
   justify-content: center;
+  gap: 3px;
   font-size: var(--font-size-micro);
+  line-height: var(--line-height-tight);
 }
 
 .rail-header .avatar-popover-panel {

@@ -273,10 +273,6 @@ pub async fn compress_conversation_context(
     let _conversation_lock = state.run_manager.try_start(conversation_id)?;
     let settings = state.store.read_settings().await?;
     let prepared = prepare_chat_context(&state, conversation_id, ThinkingLevel::Off).await?;
-    let history = state
-        .store
-        .read_conversation_messages(conversation_id)
-        .await?;
     let config = crate::app::context_compress::CompactionConfig::from_agent_provider_and_threshold(
         &prepared.agent,
         &prepared.provider,
@@ -293,8 +289,8 @@ pub async fn compress_conversation_context(
         &options,
         None,
         None,
-        history,
-        state.store.read_context_checkpoint(conversation_id).await?,
+        prepared.messages_for_llm,
+        prepared.checkpoint,
         None,
     )
     .await?;
@@ -606,63 +602,11 @@ pub(crate) async fn start_agent_run(
     let terminal_manager = state.terminal_manager.clone();
     let store = state.store.clone();
     let mut cancel = registration.cancel.clone();
-    let (event_sender, mut event_receiver) = mpsc::channel(256);
+    let (event_sender, event_receiver) = mpsc::channel(256);
     let event_manager = manager.clone();
-    let forwarding = tokio::spawn(async move {
-        let mut pending_delta = String::new();
-        let mut pending_reasoning_delta = String::new();
-        let flush_pending = |pending_delta: &mut String, pending_reasoning_delta: &mut String| {
-            if !pending_reasoning_delta.is_empty() {
-                event_manager.record_event(
-                    run_id,
-                    AgentRunEvent::ReasoningDelta(std::mem::take(pending_reasoning_delta)),
-                );
-            }
-            if !pending_delta.is_empty() {
-                event_manager
-                    .record_event(run_id, AgentRunEvent::Delta(std::mem::take(pending_delta)));
-            }
-        };
-        let mut flush_interval = tokio::time::interval(Duration::from_millis(32));
-        flush_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = flush_interval.tick(), if !pending_delta.is_empty() || !pending_reasoning_delta.is_empty() => {
-                    flush_pending(&mut pending_delta, &mut pending_reasoning_delta);
-                }
-                event = event_receiver.recv() => {
-                    let Some(event) = event else {
-                        flush_pending(&mut pending_delta, &mut pending_reasoning_delta);
-                        break;
-                    };
-                    match event {
-                        AgentRunEvent::Delta(delta) => {
-                            pending_delta.push_str(&delta);
-                            if pending_delta.len() >= 8 * 1024 {
-                                event_manager.record_event(
-                                    run_id,
-                                    AgentRunEvent::Delta(std::mem::take(&mut pending_delta)),
-                                );
-                            }
-                        }
-                        AgentRunEvent::ReasoningDelta(delta) => {
-                            pending_reasoning_delta.push_str(&delta);
-                            if pending_reasoning_delta.len() >= 8 * 1024 {
-                                event_manager.record_event(
-                                    run_id,
-                                    AgentRunEvent::ReasoningDelta(std::mem::take(&mut pending_reasoning_delta)),
-                                );
-                            }
-                        }
-                        event => {
-                            flush_pending(&mut pending_delta, &mut pending_reasoning_delta);
-                            event_manager.record_event(run_id, event);
-                        }
-                    }
-                }
-            }
-        }
-    });
+    let forwarding = tokio::spawn(forward_run_events(event_receiver, move |event| {
+        event_manager.record_event(run_id, event)
+    }));
 
     tokio::spawn(async move {
         let _registration = registration;
@@ -745,6 +689,43 @@ pub async fn read_run(
     Ok(Json(state.run_manager.get(run_id)?))
 }
 
+/// Batch only adjacent deltas of the same kind. Separate buffers for text
+/// and reasoning can reorder events that arrive in one flush interval.
+async fn forward_run_events(
+    mut receiver: mpsc::Receiver<AgentRunEvent>,
+    mut publish: impl FnMut(AgentRunEvent),
+) {
+    let mut pending = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(32));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = tick.tick(), if pending.is_some() => {
+                if let Some(event) = pending.take() { publish(event); }
+            }
+            event = receiver.recv() => {
+                let Some(event) = event else {
+                    if let Some(event) = pending { publish(event); }
+                    break;
+                };
+                match (&mut pending, &event) {
+                    (Some(AgentRunEvent::Delta(text)), AgentRunEvent::Delta(next))
+                    | (Some(AgentRunEvent::ReasoningDelta(text)), AgentRunEvent::ReasoningDelta(next)) => {
+                        text.push_str(next);
+                    }
+                    _ => {
+                        if let Some(previous) = pending.replace(event) { publish(previous); }
+                    }
+                }
+                match &pending {
+                    Some(AgentRunEvent::Delta(text) | AgentRunEvent::ReasoningDelta(text)) if text.len() < 8192 => {}
+                    _ => if let Some(event) = pending.take() { publish(event); }
+                }
+            }
+        }
+    }
+}
+
 pub async fn stream_run_events(
     State(state): State<AppState>,
     Path(run_id): Path<Uuid>,
@@ -764,7 +745,7 @@ pub async fn stream_run_events(
                 }
                 cursor = event.sequence;
                 let done = run_event_is_terminal(&event.event);
-                yield Ok(sequenced_event_to_sse(event));
+                yield Ok(sequenced_event_to_sse(&event));
                 if done {
                     return;
                 }
@@ -779,7 +760,7 @@ pub async fn stream_run_events(
                     }
                     cursor = event.sequence;
                     let done = run_event_is_terminal(&event.event);
-                    yield Ok(sequenced_event_to_sse(event));
+                    yield Ok(sequenced_event_to_sse(&event));
                     if done {
                         return;
                     }
@@ -805,12 +786,12 @@ pub async fn stream_run_events(
     ))
 }
 
-fn agent_event_to_sse(event: AgentRunEvent) -> Event {
+fn agent_event_to_sse(event: &AgentRunEvent) -> Event {
     match event {
-        AgentRunEvent::User(message) => json_event("user", &message),
-        AgentRunEvent::Assistant(message) => json_event("assistant", &message),
-        AgentRunEvent::Usage(usage) => json_event("usage", &usage),
-        AgentRunEvent::ContextCompacted(event) => json_event("context_compacted", &event),
+        AgentRunEvent::User(message) => json_event("user", message),
+        AgentRunEvent::Assistant(message) => json_event("assistant", message),
+        AgentRunEvent::Usage(usage) => json_event("usage", usage),
+        AgentRunEvent::ContextCompacted(event) => json_event("context_compacted", event),
         AgentRunEvent::Delta(delta) => json_event("delta", &serde_json::json!({ "text": delta })),
         AgentRunEvent::ReasoningDelta(delta) => {
             json_event("reasoning_delta", &serde_json::json!({ "text": delta }))
@@ -825,7 +806,7 @@ fn agent_event_to_sse(event: AgentRunEvent) -> Event {
                 "iteration": iteration,
             });
             if let Some(call_id) = call_id {
-                data["call_id"] = serde_json::Value::String(call_id);
+                data["call_id"] = serde_json::Value::String(call_id.clone());
             }
             json_event("phase", &data)
         }
@@ -878,7 +859,7 @@ fn agent_event_to_sse(event: AgentRunEvent) -> Event {
             "tool_result",
             &serde_json::json!({
                 "call_id": call_id,
-                "result": sanitize_tool_result_for_llm(&result),
+                "result": sanitize_tool_result_for_llm(result),
             }),
         ),
         AgentRunEvent::PlanModeInteraction { call_id, arguments } => json_event(
@@ -906,10 +887,10 @@ fn agent_event_to_sse(event: AgentRunEvent) -> Event {
                 "background": background,
             });
             if let Some(cwd) = cwd {
-                data["cwd"] = serde_json::Value::String(cwd);
+                data["cwd"] = serde_json::Value::String(cwd.clone());
             }
             if let Some(justification) = justification {
-                data["justification"] = serde_json::Value::String(justification);
+                data["justification"] = serde_json::Value::String(justification.clone());
             }
             json_event("approval_required", &data)
         }
@@ -926,8 +907,8 @@ fn run_event_is_terminal(event: &AgentRunEvent) -> bool {
     )
 }
 
-fn sequenced_event_to_sse(event: SequencedRunEvent) -> Event {
-    agent_event_to_sse(event.event).id(event.sequence.to_string())
+fn sequenced_event_to_sse(event: &SequencedRunEvent) -> Event {
+    agent_event_to_sse(&event.event).id(event.sequence.to_string())
 }
 
 fn json_event<T: serde::Serialize>(name: &'static str, value: &T) -> Event {
@@ -944,6 +925,23 @@ fn json_event<T: serde::Serialize>(name: &'static str, value: &T) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn forwarding_preserves_interleaved_text_and_reasoning() {
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(AgentRunEvent::Delta("one".into())).await.unwrap();
+        tx.send(AgentRunEvent::ReasoningDelta("two".into()))
+            .await
+            .unwrap();
+        tx.send(AgentRunEvent::Delta("three".into())).await.unwrap();
+        tx.send(AgentRunEvent::Done).await.unwrap();
+        drop(tx);
+        let mut events = Vec::new();
+        forward_run_events(rx, |event| events.push(event)).await;
+        assert!(
+            matches!(&events[..], [AgentRunEvent::Delta(a), AgentRunEvent::ReasoningDelta(b), AgentRunEvent::Delta(c), AgentRunEvent::Done] if a == "one" && b == "two" && c == "three")
+        );
+    }
 
     fn image_attachment() -> ImageAttachment {
         ImageAttachment {

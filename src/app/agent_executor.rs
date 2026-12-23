@@ -270,14 +270,14 @@ pub async fn run_agent(
 ) -> AppResult<()> {
     let client = state.llm_registry.client_for(&prepared.provider)?;
     let mut messages = std::mem::take(&mut prepared.messages_for_llm);
-    let user_message = prepared.user_message.clone();
+    let conversation_id = prepared.user_message.conversation_id;
     let mut tool_budget = ToolBudget::default();
     state
         .store
-        .upsert_conversation_message(user_message.conversation_id, user_message.clone())
+        .upsert_conversation_message(conversation_id, prepared.user_message.clone())
         .await?;
-    if user_message.role == ChatRole::User {
-        emit(&events, AgentRunEvent::User(user_message.clone())).await?;
+    if prepared.user_message.role == ChatRole::User {
+        emit(&events, AgentRunEvent::User(prepared.user_message.clone())).await?;
     }
     let mut options = options;
     if let Some(sender) = events.clone() {
@@ -298,13 +298,10 @@ pub async fn run_agent(
         prepared.tools_config.max_llm_iterations()
     };
     let mut compaction = init_compaction_state(
-        &state,
-        &prepared,
-        user_message.conversation_id,
+        &mut prepared,
         options.thinking_level,
         frozen_tools.definitions.as_deref(),
-    )
-    .await?;
+    );
 
     let runtime = AgentRuntime {
         state: &state,
@@ -323,11 +320,7 @@ pub async fn run_agent(
         }
         apply_pending_steers(&mut messages, &mut steer_receiver, &events).await?;
         let active_task_plan = if runtime.prepared.tools_config.task_planning.enabled {
-            runtime
-                .state
-                .store
-                .read_task_plan(user_message.conversation_id)
-                .await?
+            runtime.state.store.read_task_plan(conversation_id).await?
         } else {
             None
         };
@@ -359,7 +352,7 @@ pub async fn run_agent(
                 if events.as_ref().is_some_and(|sender| sender.is_closed()) {
                     state
                         .terminal_manager
-                        .stop_for_conversation(user_message.conversation_id)
+                        .stop_for_conversation(conversation_id)
                         .await;
                 }
                 persist_run_failure(&runtime, &error).await;
@@ -368,22 +361,21 @@ pub async fn run_agent(
         };
 
         let tool_calls = output.output.tool_calls;
-        let history_tool_calls = sanitize_tool_calls_for_history(&tool_calls);
         let usage = model_usage(runtime.prepared, &output.output.usage);
         let assistant_message = ChatMessage {
             id: output.message_id,
             agent_id: runtime.prepared.agent.id,
-            conversation_id: user_message.conversation_id,
+            conversation_id,
             role: ChatRole::Assistant,
-            content: output.output.content.clone(),
+            content: output.output.content,
             reasoning_content: (!output.output.reasoning_content.is_empty())
-                .then_some(output.output.reasoning_content.clone()),
-            openai_response_items: output.output.openai_response_items.clone(),
+                .then_some(output.output.reasoning_content),
+            openai_response_items: output.output.openai_response_items,
             status: ChatMessageStatus::Done,
             created_at: output.created_at,
             tool_calls: (!tool_calls.is_empty()).then(|| {
                 tool_calls_with_permission_mode(
-                    &history_tool_calls,
+                    &sanitize_tool_calls_for_history(&tool_calls),
                     &runtime.prepared.tools_config.terminal.permission_mode,
                 )
             }),
@@ -395,7 +387,7 @@ pub async fn run_agent(
         };
         state
             .store
-            .upsert_conversation_message(user_message.conversation_id, assistant_message.clone())
+            .upsert_conversation_message(conversation_id, assistant_message.clone())
             .await?;
         emit(&events, AgentRunEvent::Usage(usage)).await?;
 
@@ -566,23 +558,19 @@ async fn freeze_run_tools(state: &AppState, prepared: &PreparedChat) -> FrozenRu
     }
 }
 
-async fn init_compaction_state(
-    state: &AppState,
-    prepared: &PreparedChat,
-    conversation_id: uuid::Uuid,
+fn init_compaction_state(
+    prepared: &mut PreparedChat,
     thinking_level: Option<crate::domain::ThinkingLevel>,
     frozen_tools: Option<&[crate::llm::types::ToolDefinition]>,
-) -> AppResult<CompactionState> {
-    let settings = state.store.read_settings().await?;
-    let checkpoint = state.store.read_context_checkpoint(conversation_id).await?;
-    Ok(CompactionState {
+) -> CompactionState {
+    CompactionState {
         config: crate::app::context_compress::CompactionConfig::from_agent_provider_and_threshold(
             &prepared.agent,
             &prepared.provider,
-            settings.context_compress_threshold_percent,
+            prepared.context_compress_threshold_percent,
             thinking_level,
         ),
-        checkpoint,
+        checkpoint: prepared.checkpoint.take(),
         fixed_tokens_with_tools: crate::app::context_compress::fixed_request_tokens(
             &prepared.system_prompt,
             frozen_tools,
@@ -591,7 +579,7 @@ async fn init_compaction_state(
             &prepared.system_prompt,
             None,
         ),
-    })
+    }
 }
 
 async fn persist_run_failure(runtime: &AgentRuntime<'_>, error: &AppError) {
@@ -1494,7 +1482,7 @@ async fn stream_llm_iteration(
                     .iter()
                     .any(|existing| existing == &item)
                 {
-                    let bytes = serde_json::to_vec(&item)?.len();
+                    let bytes = crate::llm::types::json_bytes(&item);
                     if acc.openai_response_items.len() >= MAX_RESPONSE_ITEMS
                         || response_item_bytes.saturating_add(bytes) > MAX_STREAM_CONTENT_BYTES
                     {

@@ -671,8 +671,7 @@ fn parse_quote(item: &Value) -> Option<(ChannelQuote, Option<Value>)> {
         (false, true) => title.to_string(),
         (false, false) => format!("{title} | {selected_text}"),
     };
-    let media =
-        matches!(message_item["type"].as_u64(), Some(2 | 3 | 4 | 5)).then(|| message_item.clone());
+    let media = matches!(message_item["type"].as_u64(), Some(2..=5)).then(|| message_item.clone());
     Some((
         ChannelQuote {
             message_id,

@@ -27,6 +27,8 @@ pub struct PreparedChat {
     pub provider: ModelProvider,
     pub user_message: ChatMessage,
     pub messages_for_llm: Vec<ChatMessage>,
+    pub checkpoint: Option<crate::domain::ContextCheckpoint>,
+    pub context_compress_threshold_percent: u8,
     pub system_prompt: String,
     pub tools_config: AgentToolsConfig,
     pub skill_snapshot: Vec<SkillManifest>,
@@ -123,10 +125,10 @@ async fn prepare_chat_inner(
     restart_from_message_id: Option<Uuid>,
     mode: ChatPreparationMode,
 ) -> AppResult<PreparedChat> {
-    let allow_empty_message = matches!(mode, ChatPreparationMode::Context);
+    let context_only = matches!(mode, ChatPreparationMode::Context);
     let plan_mode = matches!(mode, ChatPreparationMode::Plan);
     let content = content.trim();
-    if !allow_empty_message && content.is_empty() && attachments.is_empty() {
+    if !context_only && content.is_empty() && attachments.is_empty() {
         return Err(AppError::BadRequest(
             "message content and attachments cannot both be empty".to_string(),
         ));
@@ -139,10 +141,8 @@ async fn prepare_chat_inner(
 
     let conversation = state.store.get_conversation(conversation_id).await?;
     let goal_mode = conversation.goal_mode && !plan_mode;
-    let goal_loop_iterations = state
-        .store
-        .read_settings()
-        .await?
+    let settings = state.store.read_settings().await?;
+    let goal_loop_iterations = settings
         .goal_loop_iterations
         .clamp(1, crate::domain::settings::MAX_GOAL_LOOP_ITERATIONS);
     let agent = state.store.get_agent(conversation.agent_id).await?;
@@ -294,11 +294,17 @@ async fn prepare_chat_inner(
         checkpoint.as_ref(),
         active_task_plan_context.as_ref(),
     );
-    let history_for_llm = normalize_history_for_llm(
-        history_for_llm,
-        model_config.is_some_and(|config| config.multimodal),
-    )
-    .await?;
+    // Compaction works on the existing context. It neither creates a new
+    // turn nor needs to load local images as inline data for a multimodal API.
+    let mut messages_for_llm = if context_only {
+        history_for_llm
+    } else {
+        normalize_history_for_llm(
+            history_for_llm,
+            model_config.is_some_and(|config| config.multimodal),
+        )
+        .await?
+    };
     let user_message = ChatMessage {
         id: Uuid::new_v4(),
         agent_id: agent.id,
@@ -316,16 +322,6 @@ async fn prepare_chat_inner(
         shortcut_actions: Vec::new(),
         system_event: None,
     };
-    let mut llm_attachments = attachments.to_vec();
-    normalize_attachments_for_llm(&mut llm_attachments).await?;
-    let mut llm_user_message = user_message.clone();
-    if model_config.is_some_and(|config| config.multimodal) {
-        llm_user_message.attachments = llm_attachments;
-    } else {
-        append_text_only_attachment_references(&mut llm_user_message.content, &llm_attachments);
-        llm_user_message.attachments.clear();
-    }
-    let mut messages_for_llm = history_for_llm;
     if let Some((skill_name, task)) = parse_skill_command(content)
         && skill_settings
             .defaults
@@ -364,7 +360,18 @@ async fn prepare_chat_inner(
             system_event: None,
         });
     }
-    messages_for_llm.push(llm_user_message);
+    if !context_only {
+        let mut llm_user_message = user_message.clone();
+        normalize_attachments_for_llm(&mut llm_user_message.attachments).await?;
+        if !model_config.is_some_and(|config| config.multimodal) {
+            append_text_only_attachment_references(
+                &mut llm_user_message.content,
+                &llm_user_message.attachments,
+            );
+            llm_user_message.attachments = Vec::new();
+        }
+        messages_for_llm.push(llm_user_message);
+    }
 
     Ok(PreparedChat {
         group_context,
@@ -372,6 +379,8 @@ async fn prepare_chat_inner(
         provider,
         user_message,
         messages_for_llm,
+        checkpoint,
+        context_compress_threshold_percent: settings.context_compress_threshold_percent,
         system_prompt,
         tools_config,
         skill_snapshot: skill_settings.effective,
@@ -434,10 +443,7 @@ async fn normalize_history_for_llm(
                     .as_deref()
                     .is_some_and(|value| !value.is_empty())
                 || !message.openai_response_items.is_empty();
-            if has_assistant_content {
-                normalized.push(message.clone());
-            }
-            normalized.push(ChatMessage {
+            let image_message = ChatMessage {
                 // Keep the persisted assistant id so context checkpoints remain stable
                 // across turns after the image is represented as a user input.
                 id: message.id,
@@ -455,7 +461,11 @@ async fn normalize_history_for_llm(
                 usage: None,
                 shortcut_actions: Vec::new(),
                 system_event: None,
-            });
+            };
+            if has_assistant_content {
+                normalized.push(message);
+            }
+            normalized.push(image_message);
         } else {
             normalized.push(message);
         }
@@ -513,7 +523,9 @@ pub(crate) fn append_text_only_attachment_references(
             attachment.id, attachment.name, attachment.media_type
         ));
     }
-    content.push_str("\nUse these attachment IDs only with tools that explicitly accept image references.");
+    content.push_str(
+        "\nUse these attachment IDs only with tools that explicitly accept image references.",
+    );
 }
 
 /// Normalize tool messages written by older runs before they enter a new
@@ -786,7 +798,10 @@ mod tests {
             created_at: Utc::now(),
             tool_calls: None,
             tool_call_id: Some("generate-image-call".to_string()),
-            attachments: vec![image_attachment(ImageSource::Base64 { data: png_data() }), svg],
+            attachments: vec![
+                image_attachment(ImageSource::Base64 { data: png_data() }),
+                svg,
+            ],
             usage: None,
             shortcut_actions: Vec::new(),
             system_event: None,

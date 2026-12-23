@@ -206,6 +206,7 @@ export type ScheduledTask = {
   agent_id: string;
   group_id?: string | null;
   source_conversation_id: string | null;
+  notify_channel_id: string | null;
   schedule_expr: string;
   timezone_offset: string;
   prompt: string;

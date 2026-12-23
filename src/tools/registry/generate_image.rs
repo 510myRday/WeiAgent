@@ -170,16 +170,21 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
         ));
     }
 
-    let history = context
-        .store
-        .read_conversation_messages(context.conversation_id)
-        .await?;
-    let available = history
+    let requested = args
+        .reference_images
         .iter()
-        .flat_map(|message| message.attachments.iter())
-        .cloned()
-        .collect::<Vec<_>>();
-    let roots = reference_roots(context).await?;
+        .chain(args.mask_image.iter())
+        .map(|raw| clean_reference(raw).to_owned())
+        .collect();
+    let available = context
+        .store
+        .matching_images(context.conversation_id, requested)
+        .await?;
+    let roots = if args.reference_images.is_empty() && args.mask_image.is_none() {
+        Vec::new()
+    } else {
+        reference_roots(context).await?
+    };
 
     let mut references =
         Vec::with_capacity(args.reference_images.len() + usize::from(args.mask_image.is_some()));
@@ -213,6 +218,7 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
         }
         references.push(mask);
     }
+    drop(available);
     if references.len() > MAX_REFERENCE_IMAGES + 1 {
         return Err(AppError::BadRequest(format!(
             "at most {MAX_REFERENCE_IMAGES} reference images plus one mask are supported"
@@ -287,7 +293,7 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
         let path = generated_dir.join(format!("{id}.{extension}"));
         if let Err(error) = crate::fsutil::write_atomic(&path, &image.bytes).await {
             cleanup_paths(&written).await;
-            return Err(error.into());
+            return Err(error);
         }
         written.push(path.clone());
         attachments.push(ImageAttachment {
@@ -364,16 +370,19 @@ async fn reference_roots(context: &ToolExecutionContext) -> AppResult<Vec<PathBu
     Ok(roots)
 }
 
+fn clean_reference(raw: &str) -> &str {
+    raw.trim()
+        .trim_matches(|ch| ch == '`' || ch == '"' || ch == '\'')
+        .trim()
+}
+
 async fn resolve_reference(
     raw: &str,
     available: &[ImageAttachment],
     roots: &[PathBuf],
     timeout: Duration,
 ) -> AppResult<ImageAttachment> {
-    let value = raw
-        .trim()
-        .trim_matches(|ch| ch == '`' || ch == '"' || ch == '\'')
-        .trim();
+    let value = clean_reference(raw);
     if value.is_empty() || value.len() > MAX_REFERENCE_PATH_BYTES {
         return Err(AppError::BadRequest(format!(
             "image reference must contain 1 to {MAX_REFERENCE_PATH_BYTES} bytes"

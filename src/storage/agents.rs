@@ -189,8 +189,8 @@ impl Store {
             .await
         {
             Ok(removed) => {
-                for (conversation_id, messages) in removed {
-                    self.cleanup_removed_generated_attachments(conversation_id, &messages)
+                for (conversation_id, paths) in removed {
+                    self.cleanup_removed_generated_attachments(conversation_id, &paths)
                         .await;
                 }
             }

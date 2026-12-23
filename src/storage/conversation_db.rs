@@ -7,7 +7,10 @@
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::sql_util::{column_exists, now_rfc3339, parse_datetime, parse_uuid};
+use super::{
+    conversation_attachments::local_attachment_paths,
+    sql_util::{column_exists, now_rfc3339, parse_datetime, parse_uuid, text_column, usize_to_i64},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -70,19 +73,16 @@ pub(super) fn is_generated_conversation_title(title: &str) -> bool {
 }
 
 fn title_from_content(content: &str) -> Option<String> {
-    let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title = normalized
-        .chars()
-        .take(CONVERSATION_TITLE_CHAR_LIMIT)
-        .collect::<String>();
-    (!title.is_empty()).then_some(title)
-}
-
-pub(super) fn title_from_first_user_message(messages: &[ChatMessage]) -> Option<String> {
-    messages
-        .iter()
-        .find(|message| message.role == ChatRole::User)
-        .and_then(|message| title_from_content(&message.content))
+    // A pasted document can be several megabytes. Stop at the title boundary.
+    let mut words = content.split_whitespace();
+    let first = words.next()?;
+    Some(
+        first
+            .chars()
+            .chain(words.flat_map(|word| std::iter::once(' ').chain(word.chars())))
+            .take(CONVERSATION_TITLE_CHAR_LIMIT)
+            .collect(),
+    )
 }
 
 /// Latest model call is a snapshot of current context-window occupancy.
@@ -320,7 +320,7 @@ fn role_to_str(role: &ChatRole) -> &'static str {
     role.as_openai_role()
 }
 
-fn role_from_str(value: &str) -> AppResult<ChatRole> {
+pub(super) fn role_from_str(value: &str) -> AppResult<ChatRole> {
     match value {
         "user" => Ok(ChatRole::User),
         "assistant" => Ok(ChatRole::Assistant),
@@ -421,78 +421,45 @@ fn insert_conversation(conn: &Connection, conversation: &Conversation) -> AppRes
     Ok(())
 }
 
-struct MessageRow {
-    id: String,
-    agent_id: String,
-    conversation_id: String,
-    role: String,
-    content: String,
-    reasoning_content: Option<String>,
-    openai_response_items_json: String,
-    status: String,
-    created_at: String,
-    tool_calls_json: Option<String>,
-    tool_call_id: Option<String>,
-    attachments_json: String,
-    usage_json: Option<String>,
-    shortcut_actions_json: String,
-    system_event_json: Option<String>,
-}
-
 const MESSAGE_COLUMNS: &str = "id, agent_id, conversation_id, role, content, reasoning_content,
     openai_response_items_json, status, created_at, tool_calls_json, tool_call_id,
     attachments_json, usage_json, shortcut_actions_json, system_event_json";
 
-fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
-    Ok(MessageRow {
-        id: row.get(0)?,
-        agent_id: row.get(1)?,
-        conversation_id: row.get(2)?,
-        role: row.get(3)?,
+fn row_to_message(row: &rusqlite::Row<'_>) -> AppResult<ChatMessage> {
+    fn optional_json<T: serde::de::DeserializeOwned>(
+        row: &rusqlite::Row<'_>,
+        index: usize,
+    ) -> AppResult<Option<T>> {
+        let json = row
+            .get_ref(index)?
+            .as_str_or_null()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(json.map(serde_json::from_str).transpose()?)
+    }
+    Ok(ChatMessage {
+        id: parse_uuid(text_column(row, 0)?, "id")?,
+        agent_id: parse_uuid(text_column(row, 1)?, "agent_id")?,
+        conversation_id: parse_uuid(text_column(row, 2)?, "conversation_id")?,
+        role: role_from_str(text_column(row, 3)?)?,
         content: row.get(4)?,
         reasoning_content: row.get(5)?,
-        openai_response_items_json: row.get(6)?,
-        status: row.get(7)?,
-        created_at: row.get(8)?,
-        tool_calls_json: row.get(9)?,
+        openai_response_items: serde_json::from_str(text_column(row, 6)?)?,
+        status: status_from_str(text_column(row, 7)?)?,
+        created_at: parse_datetime(text_column(row, 8)?, "created_at")?,
+        tool_calls: optional_json(row, 9)?,
         tool_call_id: row.get(10)?,
-        attachments_json: row.get(11)?,
-        usage_json: row.get(12)?,
-        shortcut_actions_json: row.get(13)?,
-        system_event_json: row.get(14)?,
+        attachments: serde_json::from_str(text_column(row, 11)?)?,
+        usage: optional_json(row, 12)?,
+        shortcut_actions: serde_json::from_str(text_column(row, 13)?)?,
+        system_event: optional_json(row, 14)?,
     })
 }
 
-fn row_to_message(row: MessageRow) -> AppResult<ChatMessage> {
-    Ok(ChatMessage {
-        id: parse_uuid(&row.id, "id")?,
-        agent_id: parse_uuid(&row.agent_id, "agent_id")?,
-        conversation_id: parse_uuid(&row.conversation_id, "conversation_id")?,
-        role: role_from_str(&row.role)?,
-        content: row.content,
-        reasoning_content: row.reasoning_content,
-        openai_response_items: serde_json::from_str(&row.openai_response_items_json)?,
-        status: status_from_str(&row.status)?,
-        created_at: parse_datetime(&row.created_at, "created_at")?,
-        tool_calls: row
-            .tool_calls_json
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?,
-        tool_call_id: row.tool_call_id,
-        attachments: serde_json::from_str(&row.attachments_json)?,
-        usage: row
-            .usage_json
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?,
-        shortcut_actions: serde_json::from_str(&row.shortcut_actions_json)?,
-        system_event: row
-            .system_event_json
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?,
-    })
+fn extend_messages(messages: &mut Vec<ChatMessage>, mut rows: rusqlite::Rows<'_>) -> AppResult<()> {
+    while let Some(row) = rows.next()? {
+        messages.push(row_to_message(row)?);
+    }
+    Ok(())
 }
 
 struct MessageValues {
@@ -537,61 +504,61 @@ fn insert_message(
     message: &ChatMessage,
 ) -> AppResult<()> {
     let values = message_values(message)?;
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO conversation_messages (
             id, agent_id, conversation_id, role, content, reasoning_content,
             openai_response_items_json, status, created_at, tool_calls_json,
             tool_call_id, attachments_json, usage_json
             , shortcut_actions_json, system_event_json
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-        params![
-            message.id.to_string(),
-            message.agent_id.to_string(),
-            conversation_id.to_string(),
-            values.role,
-            message.content,
-            message.reasoning_content,
-            values.openai_response_items_json,
-            values.status,
-            message.created_at.to_rfc3339(),
-            values.tool_calls_json,
-            message.tool_call_id,
-            values.attachments_json,
-            values.usage_json,
-            values.shortcut_actions_json,
-            values.system_event_json,
-        ],
-    )?;
+    )?
+    .execute(params![
+        message.id.to_string(),
+        message.agent_id.to_string(),
+        conversation_id.to_string(),
+        values.role,
+        message.content,
+        message.reasoning_content,
+        values.openai_response_items_json,
+        values.status,
+        message.created_at.to_rfc3339(),
+        values.tool_calls_json,
+        message.tool_call_id,
+        values.attachments_json,
+        values.usage_json,
+        values.shortcut_actions_json,
+        values.system_event_json,
+    ])?;
     Ok(())
 }
 
 /// Replaces the stored message in place (keeps its original ordering `seq`).
 fn update_message(conn: &Connection, message: &ChatMessage) -> AppResult<()> {
     let values = message_values(message)?;
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE conversation_messages SET
             agent_id = ?2, role = ?3, content = ?4, reasoning_content = ?5,
             openai_response_items_json = ?6, status = ?7, created_at = ?8,
             tool_calls_json = ?9, tool_call_id = ?10, attachments_json = ?11,
             usage_json = ?12, shortcut_actions_json = ?13, system_event_json = ?14
          WHERE id = ?1",
-        params![
-            message.id.to_string(),
-            message.agent_id.to_string(),
-            values.role,
-            message.content,
-            message.reasoning_content,
-            values.openai_response_items_json,
-            values.status,
-            message.created_at.to_rfc3339(),
-            values.tool_calls_json,
-            message.tool_call_id,
-            values.attachments_json,
-            values.usage_json,
-            values.shortcut_actions_json,
-            values.system_event_json,
-        ],
-    )?;
+    )?
+    .execute(params![
+        message.id.to_string(),
+        message.agent_id.to_string(),
+        values.role,
+        message.content,
+        message.reasoning_content,
+        values.openai_response_items_json,
+        values.status,
+        message.created_at.to_rfc3339(),
+        values.tool_calls_json,
+        message.tool_call_id,
+        values.attachments_json,
+        values.usage_json,
+        values.shortcut_actions_json,
+        values.system_event_json,
+    ])?;
     Ok(())
 }
 
@@ -612,51 +579,46 @@ fn load_messages(conn: &Connection, conversation_id: Uuid) -> AppResult<Vec<Chat
         "SELECT {MESSAGE_COLUMNS} FROM conversation_messages
          WHERE conversation_id = ?1 ORDER BY seq ASC"
     ))?;
-    let rows = stmt.query_map([conversation_id.to_string()], map_message_row)?;
     let mut messages = Vec::new();
-    for row in rows {
-        messages.push(row_to_message(row?)?);
-    }
+    extend_messages(&mut messages, stmt.query([conversation_id.to_string()])?)?;
     Ok(messages)
 }
 
-fn message_count(conn: &Connection, conversation_id: Uuid) -> AppResult<i64> {
-    Ok(conn.query_row(
-        "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
-        [conversation_id.to_string()],
-        |row| row.get(0),
-    )?)
+fn conversation_title(conn: &Connection, id: Uuid) -> AppResult<String> {
+    conn.prepare_cached("SELECT title FROM conversations WHERE id = ?1")?
+        .query_row([id.to_string()], |row| row.get(0))
+        .optional()?
+        .ok_or(AppError::NotFound)
 }
 
 fn first_user_message_title(conn: &Connection, conversation_id: Uuid) -> AppResult<Option<String>> {
-    let content: Option<String> = conn
-        .query_row(
-            "SELECT content FROM conversation_messages
-             WHERE conversation_id = ?1 AND role = 'user'
-             ORDER BY seq ASC LIMIT 1",
-            [conversation_id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(content.as_deref().and_then(title_from_content))
+    let mut query = conn.prepare_cached(
+        "SELECT content FROM conversation_messages
+         WHERE conversation_id = ?1 AND role = 'user' ORDER BY seq LIMIT 1",
+    )?;
+    let mut rows = query.query([conversation_id.to_string()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    Ok(title_from_content(text_column(row, 0)?))
 }
 
-/// Refreshes count/updated_at (and the derived title when it is still a
-/// generated placeholder) after any message mutation.
-fn refresh_conversation_after_write(
+/// The same transaction owns both inserts and the count. Editing a row
+/// (including every streaming update) must never rescan the conversation.
+fn refresh_after_insert_or_edit(
     tx: &Transaction<'_>,
-    conversation: &Conversation,
+    id: Uuid,
+    title: &str,
+    inserted: usize,
 ) -> AppResult<()> {
-    let count = message_count(tx, conversation.id)?;
-    let title = if is_generated_conversation_title(&conversation.title) {
-        first_user_message_title(tx, conversation.id)?.unwrap_or_else(|| conversation.title.clone())
+    let derived = if is_generated_conversation_title(title) {
+        first_user_message_title(tx, id)?
     } else {
-        conversation.title.clone()
+        None
     };
-    tx.execute(
-        "UPDATE conversations SET message_count = ?2, title = ?3, updated_at = ?4 WHERE id = ?1",
-        params![conversation.id.to_string(), count, title, now_rfc3339()],
-    )?;
+    tx.prepare_cached(
+        "UPDATE conversations SET message_count = message_count + ?2, title = ?3, updated_at = ?4 WHERE id = ?1",
+    )?.execute(params![id.to_string(), usize_to_i64(inserted)?, derived.as_deref().unwrap_or(title), now_rfc3339()])?;
     Ok(())
 }
 
@@ -776,33 +738,33 @@ pub(super) fn update_conversation_title_conn(
     Ok(conversation)
 }
 
-pub(super) fn delete_conversation_conn(
-    conn: &mut Connection,
-    id: Uuid,
-) -> AppResult<Vec<ChatMessage>> {
+pub(super) fn delete_conversation_conn(conn: &mut Connection, id: Uuid) -> AppResult<Vec<String>> {
     let tx = conn.transaction()?;
-    load_conversation(&tx, id)?;
-    let removed = load_messages(&tx, id)?;
+    let removed = local_attachment_paths(&tx, id, i64::MIN)?;
     tx.execute(
         "DELETE FROM conversation_messages WHERE conversation_id = ?1",
         [id.to_string()],
     )?;
     let deleted = tx.execute("DELETE FROM conversations WHERE id = ?1", [id.to_string()])?;
-    tx.commit()?;
     if deleted == 0 {
         return Err(AppError::NotFound);
     }
+    tx.commit()?;
     Ok(removed)
 }
 
 pub(super) fn delete_agent_conversations_conn(
     tx: &Transaction<'_>,
     agent_id: Uuid,
-) -> AppResult<Vec<(Uuid, Vec<ChatMessage>)>> {
-    let conversations = list_conversations_conn(tx, agent_id)?;
-    let mut removed = Vec::with_capacity(conversations.len());
-    for conversation in &conversations {
-        removed.push((conversation.id, load_messages(tx, conversation.id)?));
+) -> AppResult<Vec<(Uuid, Vec<String>)>> {
+    let mut removed = Vec::new();
+    {
+        let mut stmt = tx.prepare("SELECT id FROM conversations WHERE agent_id = ?1")?;
+        let mut rows = stmt.query([agent_id.to_string()])?;
+        while let Some(row) = rows.next()? {
+            let id = parse_uuid(&row.get::<_, String>(0)?, "conversation_id")?;
+            removed.push((id, local_attachment_paths(tx, id, i64::MIN)?));
+        }
     }
     tx.execute(
         "DELETE FROM conversation_messages WHERE conversation_id IN (
@@ -817,11 +779,19 @@ pub(super) fn delete_agent_conversations_conn(
     Ok(removed)
 }
 
+pub(super) fn ensure_conversation_exists(conn: &Connection, id: Uuid) -> AppResult<()> {
+    conn.prepare_cached("SELECT 1 FROM conversations WHERE id = ?1")?
+        .query_row([id.to_string()], |_| Ok(()))
+        .optional()?
+        .ok_or(AppError::NotFound)
+}
+
+#[cfg(test)]
 pub(super) fn read_messages_conn(
     conn: &Connection,
     conversation_id: Uuid,
 ) -> AppResult<Vec<ChatMessage>> {
-    load_conversation(conn, conversation_id)?;
+    ensure_conversation_exists(conn, conversation_id)?;
     load_messages(conn, conversation_id)
 }
 
@@ -869,12 +839,10 @@ pub(super) fn read_context_conn(
             let mut statement = conn.prepare(&format!(
                 "SELECT {MESSAGE_COLUMNS} FROM conversation_messages WHERE conversation_id = ?1 AND seq > ?2 ORDER BY seq"
             ))?;
-            for row in statement.query_map(
-                params![conversation_id.to_string(), boundary],
-                map_message_row,
-            )? {
-                messages.push(row_to_message(row?)?);
-            }
+            extend_messages(
+                &mut messages,
+                statement.query(params![conversation_id.to_string(), boundary])?,
+            )?;
             return Ok((messages, Some(checkpoint.clone())));
         }
     }
@@ -887,7 +855,7 @@ pub(super) fn read_message_page_conn(
     before: Option<Uuid>,
     limit: usize,
 ) -> AppResult<ConversationMessagePage> {
-    load_conversation(conn, conversation_id)?;
+    ensure_conversation_exists(conn, conversation_id)?;
     let conversation_key = conversation_id.to_string();
     let end_seq = match before {
         Some(cursor) => conn
@@ -940,11 +908,10 @@ pub(super) fn read_message_page_conn(
             "SELECT {MESSAGE_COLUMNS} FROM conversation_messages
              WHERE conversation_id = ?1 AND seq >= ?2 AND seq <= ?3 ORDER BY seq"
         ))?;
-        for row in
-            statement.query_map(params![conversation_key, start, end_seq], map_message_row)?
-        {
-            messages.push(row_to_message(row?)?);
-        }
+        extend_messages(
+            &mut messages,
+            statement.query(params![conversation_key, start, end_seq])?,
+        )?;
         has_more = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE conversation_id = ?1 AND seq < ?2)",
             params![conversation_key, start],
@@ -960,7 +927,7 @@ pub(super) fn read_message_page_conn(
         messages,
         next_cursor,
         has_more,
-        usage: read_usage_conn(conn, conversation_id)?,
+        usage: latest_usage(conn, conversation_id)?,
     })
 }
 
@@ -968,7 +935,11 @@ pub(super) fn read_usage_conn(
     conn: &Connection,
     conversation_id: Uuid,
 ) -> AppResult<ConversationUsage> {
-    load_conversation(conn, conversation_id)?;
+    ensure_conversation_exists(conn, conversation_id)?;
+    latest_usage(conn, conversation_id)
+}
+
+fn latest_usage(conn: &Connection, conversation_id: Uuid) -> AppResult<ConversationUsage> {
     // Walk newest-first so a compaction marker wins over the model usage that
     // preceded it, while any later model call still wins over the marker.
     let mut stmt = conn.prepare(
@@ -1006,11 +977,11 @@ pub(super) fn append_messages_conn(
     messages: &[ChatMessage],
 ) -> AppResult<()> {
     let tx = conn.transaction()?;
-    let conversation = load_conversation(&tx, conversation_id)?;
+    let title = conversation_title(&tx, conversation_id)?;
     for message in messages {
         insert_message(&tx, &conversation_id, message)?;
     }
-    refresh_conversation_after_write(&tx, &conversation)?;
+    refresh_after_insert_or_edit(&tx, conversation_id, &title, messages.len())?;
     tx.commit()?;
     Ok(())
 }
@@ -1058,7 +1029,12 @@ pub(super) fn upsert_message_conn(
     } else {
         insert_message(&tx, &conversation_id, message)?;
     }
-    refresh_conversation_after_write(&tx, &conversation)?;
+    refresh_after_insert_or_edit(
+        &tx,
+        conversation_id,
+        &conversation.title,
+        usize::from(existing_seq.is_none()),
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -1067,61 +1043,58 @@ pub(super) fn truncate_from_message_conn(
     conn: &mut Connection,
     conversation_id: Uuid,
     message_id: Uuid,
-) -> AppResult<Vec<ChatMessage>> {
+) -> AppResult<Vec<String>> {
     let tx = conn.transaction()?;
     let conversation = load_conversation(&tx, conversation_id)?;
-    let existing = load_messages(&tx, conversation_id)?;
-    let index = existing
-        .iter()
-        .position(|message| message.id == message_id)
+    let key = conversation_id.to_string();
+    let (boundary, role): (i64, String) = tx
+        .query_row(
+            "SELECT seq, role FROM conversation_messages WHERE conversation_id = ?1 AND id = ?2",
+            params![key, message_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
         .ok_or_else(|| {
             AppError::BadRequest("restart message does not belong to this conversation".to_string())
         })?;
-    if existing[index].role != ChatRole::User {
+    if role != "user" {
         return Err(AppError::BadRequest(
             "conversation can only restart from a user message".to_string(),
         ));
     }
 
-    let derived_title = title_from_first_user_message(&existing);
-    let title_tracks_first_message = is_generated_conversation_title(&conversation.title)
-        || derived_title.as_deref() == Some(conversation.title.as_str());
-    let checkpoint_survives = conversation
-        .context_checkpoint
-        .as_ref()
-        .is_some_and(|checkpoint| {
-            existing
-                .iter()
-                .position(|message| message.id == checkpoint.covers_until_message_id)
-                .is_some_and(|checkpoint_index| checkpoint_index < index)
-        });
-
-    let remaining = &existing[..index];
+    let tracks_first = is_generated_conversation_title(&conversation.title)
+        || first_user_message_title(&tx, conversation_id)?.as_deref()
+            == Some(conversation.title.as_str());
+    // Cleanup needs only local paths in the discarded suffix, never the
+    // full transcript, reasoning, tool payloads, or embedded image data.
+    let removed = local_attachment_paths(&tx, conversation_id, boundary)?;
     tx.execute(
-        "DELETE FROM conversation_messages WHERE conversation_id = ?1 AND seq >= (
-            SELECT seq FROM conversation_messages WHERE id = ?2 AND conversation_id = ?1
-         )",
-        params![conversation_id.to_string(), message_id.to_string()],
+        "DELETE FROM conversation_messages WHERE conversation_id = ?1 AND seq >= ?2",
+        params![key, boundary],
     )?;
-    if !checkpoint_survives {
-        clear_checkpoint(&tx, conversation_id)?;
+    if let Some(checkpoint) = conversation.context_checkpoint {
+        let survives: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE conversation_id = ?1 AND id = ?2)",
+            params![key, checkpoint.covers_until_message_id.to_string()], |row| row.get(0)
+        )?;
+        if !survives {
+            clear_checkpoint(&tx, conversation_id)?;
+        }
     }
-    let title = if title_tracks_first_message {
-        title_from_first_user_message(remaining).unwrap_or_else(|| "New Conversation".to_string())
+    let title = if tracks_first {
+        first_user_message_title(&tx, conversation_id)?.unwrap_or_else(|| "New Conversation".into())
     } else {
-        conversation.title.clone()
+        conversation.title
     };
     tx.execute(
-        "UPDATE conversations SET message_count = ?2, title = ?3, updated_at = ?4 WHERE id = ?1",
-        params![
-            conversation_id.to_string(),
-            remaining.len() as i64,
-            title,
-            now_rfc3339()
-        ],
+        "UPDATE conversations SET message_count = (
+            SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1
+         ), title = ?2, updated_at = ?3 WHERE id = ?1",
+        params![key, title, now_rfc3339()],
     )?;
     tx.commit()?;
-    Ok(existing[index..].to_vec())
+    Ok(removed)
 }
 
 pub(super) fn fail_streaming_messages_conn(
@@ -1129,14 +1102,14 @@ pub(super) fn fail_streaming_messages_conn(
     conversation_id: Uuid,
 ) -> AppResult<()> {
     let tx = conn.transaction()?;
-    let conversation = load_conversation(&tx, conversation_id)?;
-    let mut changed = tx.execute(
+    let title = conversation_title(&tx, conversation_id)?;
+    let changed = tx.execute(
         "UPDATE conversation_messages SET status = 'failed' WHERE conversation_id = ?1 AND status = 'streaming'",
         [conversation_id.to_string()],
     )? > 0;
-    changed |= append_interrupted_tool_outputs(&tx, conversation_id)?;
-    if changed {
-        refresh_conversation_after_write(&tx, &conversation)?;
+    let repaired = append_interrupted_tool_outputs(&tx, conversation_id)?;
+    if changed || repaired > 0 {
+        refresh_after_insert_or_edit(&tx, conversation_id, &title, repaired)?;
     }
     tx.commit()?;
     Ok(())
@@ -1147,15 +1120,19 @@ pub(super) fn repair_incomplete_tool_calls_conn(
     conversation_id: Uuid,
 ) -> AppResult<()> {
     let tx = conn.transaction()?;
-    let conversation = load_conversation(&tx, conversation_id)?;
-    if append_interrupted_tool_outputs(&tx, conversation_id)? {
-        refresh_conversation_after_write(&tx, &conversation)?;
+    let title = conversation_title(&tx, conversation_id)?;
+    let repaired = append_interrupted_tool_outputs(&tx, conversation_id)?;
+    if repaired > 0 {
+        refresh_after_insert_or_edit(&tx, conversation_id, &title, repaired)?;
     }
     tx.commit()?;
     Ok(())
 }
 
-fn append_interrupted_tool_outputs(tx: &Transaction<'_>, conversation_id: Uuid) -> AppResult<bool> {
+fn append_interrupted_tool_outputs(
+    tx: &Transaction<'_>,
+    conversation_id: Uuid,
+) -> AppResult<usize> {
     // Repair only needs protocol metadata. Loading full messages here would
     // undo checkpoint-tail reads and reparse every historical image payload.
     let completed_call_ids = {
@@ -1176,10 +1153,8 @@ fn append_interrupted_tool_outputs(tx: &Transaction<'_>, conversation_id: Uuid) 
         let mut rows = statement.query([conversation_id.to_string()])?;
         let mut incomplete = Vec::new();
         while let Some(row) = rows.next()? {
-            let agent: String = row.get(0)?;
-            let agent = parse_uuid(&agent, "agent_id")?;
-            let json: String = row.get(1)?;
-            let calls: serde_json::Value = serde_json::from_str(&json)?;
+            let agent = parse_uuid(text_column(row, 0)?, "agent_id")?;
+            let calls: serde_json::Value = serde_json::from_str(text_column(row, 1)?)?;
             for call in calls.as_array().into_iter().flatten() {
                 if let Some(id) = call.get("id").and_then(serde_json::Value::as_str)
                     && !completed_call_ids.contains(id)
@@ -1191,7 +1166,7 @@ fn append_interrupted_tool_outputs(tx: &Transaction<'_>, conversation_id: Uuid) 
         }
         incomplete
     };
-    let changed = !incomplete_calls.is_empty();
+    let repaired = incomplete_calls.len();
 
     for (agent_id, call_id) in incomplete_calls {
         let message = ChatMessage {
@@ -1207,7 +1182,7 @@ fn append_interrupted_tool_outputs(tx: &Transaction<'_>, conversation_id: Uuid) 
             status: ChatMessageStatus::Done,
             created_at: Utc::now(),
             tool_calls: None,
-            tool_call_id: Some(call_id.to_string()),
+            tool_call_id: Some(call_id),
             attachments: Vec::new(),
             usage: None,
             shortcut_actions: Vec::new(),
@@ -1215,7 +1190,7 @@ fn append_interrupted_tool_outputs(tx: &Transaction<'_>, conversation_id: Uuid) 
         };
         insert_message(tx, &conversation_id, &message)?;
     }
-    Ok(changed)
+    Ok(repaired)
 }
 
 pub(super) fn write_checkpoint_conn(
@@ -1289,7 +1264,7 @@ mod tests {
                 id: conversation_id,
                 agent_id,
                 title: "Page test".into(),
-                message_count: 0,
+                message_count: 12,
                 is_pinned: false,
                 goal_mode: false,
                 context_checkpoint: None,
@@ -1311,6 +1286,50 @@ mod tests {
             })
             .collect();
         (conversation_id, messages)
+    }
+
+    #[test]
+    fn counts_follow_committed_inserts_and_ignore_edits_and_rolled_back_batches() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let (id, messages) = message_fixture(&conn);
+        let mut new = messages[1].clone();
+        new.id = Uuid::new_v4();
+        assert!(append_messages_conn(&mut conn, id, &[new.clone(), messages[0].clone()]).is_err());
+        assert_eq!(load_conversation(&conn, id).unwrap().message_count, 12);
+        upsert_message_conn(&mut conn, id, &new).unwrap();
+        new.content = "updated".into();
+        upsert_message_conn(&mut conn, id, &new).unwrap();
+        assert_eq!(load_conversation(&conn, id).unwrap().message_count, 13);
+        assert_eq!(load_messages(&conn, id).unwrap().len(), 13);
+    }
+
+    #[test]
+    fn restart_reads_only_discarded_paths_and_preserves_custom_titles() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let (id, messages) = message_fixture(&conn);
+        conn.execute(
+            "UPDATE conversation_messages SET attachments_json='invalid' WHERE id=?1",
+            [messages[0].id.to_string()],
+        )
+        .unwrap();
+        conn.execute("UPDATE conversation_messages SET reasoning_content='irrelevant', usage_json='invalid', attachments_json=?1 WHERE id=?2",
+            params![r#"[{"source_type":"base64","data":"ignored"},{"source_type":"url","url":"ignored"},{"source_type":"local","path":"image.png"}]"#, messages[11].id.to_string()]).unwrap();
+        assert!(truncate_from_message_conn(&mut conn, id, messages[11].id).is_err());
+        assert_eq!(
+            truncate_from_message_conn(&mut conn, id, messages[10].id).unwrap(),
+            ["image.png"]
+        );
+        let conversation = load_conversation(&conn, id).unwrap();
+        assert_eq!(conversation.message_count, 10);
+        assert_eq!(conversation.title, "Page test");
+        assert_eq!(title_from_content("  甲  乙   ").as_deref(), Some("甲 乙"));
+        assert_eq!(
+            title_from_content(&"甲".repeat(100))
+                .unwrap()
+                .chars()
+                .count(),
+            CONVERSATION_TITLE_CHAR_LIMIT
+        );
     }
 
     #[test]

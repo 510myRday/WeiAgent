@@ -180,6 +180,24 @@ pub(super) fn migrate_group_executor(conn: &mut Connection) -> AppResult<()> {
     Ok(())
 }
 
+pub(super) fn migrate_notify_channel(conn: &mut Connection) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    if !super::sql_util::column_exists(&tx, "scheduled_tasks", "notify_channel_id")? {
+        tx.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN notify_channel_id TEXT
+             REFERENCES channels(id) ON DELETE SET NULL",
+            [],
+        )?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO app_schema_migrations(version, name, applied_at)
+         VALUES (48, 'cron_notify_channel_v48', ?1)",
+        [super::sql_util::now_rfc3339()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 // Rebuild the cached next occurrence once when switching from the cron crate's
 // weekday/intersection semantics to the public crontab semantics.
 pub(super) fn migrate_cron_semantics(conn: &mut Connection) -> AppResult<()> {
@@ -235,8 +253,8 @@ pub(crate) fn validate_heartbeat_interval(seconds: u64) -> AppResult<()> {
     Ok(())
 }
 
-fn group_id_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Uuid>> {
-    row.get::<_, Option<String>>("group_id")?
+fn optional_uuid(row: &rusqlite::Row<'_>, column: &str) -> rusqlite::Result<Option<Uuid>> {
+    row.get::<_, Option<String>>(column)?
         .map(|id| Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery))
         .transpose()
 }
@@ -267,7 +285,8 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask> {
                 Box::new(error),
             )
         })?,
-        group_id: group_id_from_row(row)?,
+        group_id: optional_uuid(row, "group_id")?,
+        notify_channel_id: optional_uuid(row, "notify_channel_id")?,
         source_conversation_id: source_conversation_id
             .and_then(|value| Uuid::parse_str(&value).ok()),
         schedule_expr: row.get("schedule_expr")?,
@@ -302,7 +321,7 @@ fn execution_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledTask
         task_id: Uuid::parse_str(&task_id).map_err(|_| rusqlite::Error::InvalidQuery)?,
         agent_id: Uuid::parse_str(&row.get::<_, String>("agent_id")?)
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
-        group_id: group_id_from_row(row)?,
+        group_id: optional_uuid(row, "group_id")?,
         conversation_id: Uuid::parse_str(&conversation_id)
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
         scheduled_at: crate::storage::sql_util::parse_datetime(&scheduled_at, "scheduled_at")
@@ -371,7 +390,7 @@ fn heartbeat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationH
     })
 }
 
-const TASK_COLUMNS: &str = "id, agent_id, group_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, last_run_at, last_status, last_error, active_execution_id, latest_execution_conversation_id, created_at, updated_at";
+const TASK_COLUMNS: &str = "id, agent_id, group_id, notify_channel_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, last_run_at, last_status, last_error, active_execution_id, latest_execution_conversation_id, created_at, updated_at";
 const EXECUTION_COLUMNS: &str = "e.id, e.task_id, c.agent_id, gc.group_id, e.conversation_id, e.scheduled_at, e.started_at, e.finished_at, e.status, e.error, e.trigger_type, e.agent_name, e.provider_name, e.model_id,
     (SELECT CASE WHEN length(cm.content) > 360
         THEN substr(cm.content, 1, 180) || '...' || substr(cm.content, -180)
@@ -416,14 +435,18 @@ fn ensure_group_available(conn: &Connection, group_id: Option<Uuid>) -> AppResul
 
 pub(crate) fn insert_task_conn(conn: &Connection, task: &ScheduledTask) -> AppResult<()> {
     ensure_group_available(conn, task.group_id)?;
+    if let Some(id) = task.notify_channel_id {
+        super::channels::notification_channel(conn, id)?;
+    }
     conn.execute(
-        "INSERT INTO scheduled_tasks (id, agent_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, created_at, updated_at, group_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO scheduled_tasks (id, agent_id, source_conversation_id, schedule_expr, timezone_offset, prompt, enabled, next_run_at, created_at, updated_at, group_id, notify_channel_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             task.id.to_string(), task.agent_id.to_string(), task.source_conversation_id.map(|id| id.to_string()),
             task.schedule_expr, task.timezone_offset, task.prompt, i64::from(task.enabled),
             task.next_run_at.to_rfc3339(), task.created_at.to_rfc3339(), task.updated_at.to_rfc3339(),
-            task.group_id.map(|id| id.to_string())
+            task.group_id.map(|id| id.to_string()),
+            task.notify_channel_id.map(|id| id.to_string())
         ],
     )?;
     Ok(())
@@ -437,19 +460,25 @@ pub(crate) fn update_task_conn(
     timezone_offset: Option<String>,
     prompt: Option<String>,
     next_run_at: Option<DateTime<Utc>>,
+    notify_channel_id: Option<Option<Uuid>>,
 ) -> AppResult<ScheduledTask> {
     let existing = get_task_conn(conn, task_id)?;
     let (agent_id, group_id) = executor.unwrap_or((existing.agent_id, existing.group_id));
     ensure_group_available(conn, group_id)?;
+    let channel_id = notify_channel_id.unwrap_or(existing.notify_channel_id);
+    if let Some(id) = channel_id && channel_id != existing.notify_channel_id {
+        super::channels::notification_channel(conn, id)?;
+    }
     let next = next_run_at.unwrap_or(existing.next_run_at);
     let updated_at = Utc::now();
     conn.execute(
-        "UPDATE scheduled_tasks SET agent_id = ?2, schedule_expr = ?3, timezone_offset = ?4, prompt = ?5, next_run_at = ?6, updated_at = ?7, group_id = ?8 WHERE id = ?1",
+        "UPDATE scheduled_tasks SET agent_id = ?2, schedule_expr = ?3, timezone_offset = ?4, prompt = ?5, next_run_at = ?6, updated_at = ?7, group_id = ?8, notify_channel_id = ?9 WHERE id = ?1",
         params![
             task_id.to_string(), agent_id.to_string(),
             schedule_expr.unwrap_or(existing.schedule_expr), timezone_offset.unwrap_or(existing.timezone_offset),
             prompt.unwrap_or(existing.prompt), next.to_rfc3339(), updated_at.to_rfc3339(),
-            group_id.map(|id| id.to_string())
+            group_id.map(|id| id.to_string()),
+            channel_id.map(|id| id.to_string())
         ],
     )?;
     get_task_conn(conn, task_id)
@@ -611,44 +640,6 @@ pub(crate) fn insert_execution_conn(
     conn.execute(
         "INSERT INTO scheduled_task_executions (id, task_id, conversation_id, scheduled_at, started_at, finished_at, status, error, trigger_type, agent_name, provider_name, model_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![execution.id.to_string(), execution.task_id.to_string(), execution.conversation_id.to_string(), execution.scheduled_at.to_rfc3339(), execution.started_at.map(|value| value.to_rfc3339()), execution.finished_at.map(|value| value.to_rfc3339()), execution.status, execution.error, execution.trigger_type, execution.agent_name, execution.provider_name, execution.model_id],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn finish_execution_conn(
-    conn: &mut Connection,
-    execution_id: Uuid,
-    task_id: Uuid,
-    conversation_id: Uuid,
-    next_run_at: DateTime<Utc>,
-    status: &str,
-    error: Option<String>,
-) -> AppResult<()> {
-    let now = Utc::now();
-    let tx = conn.transaction()?;
-    tx.execute(
-        "UPDATE scheduled_task_executions SET finished_at = ?2, status = ?3, error = ?4 WHERE id = ?1",
-        params![execution_id.to_string(), now.to_rfc3339(), status, error],
-    )?;
-    tx.execute(
-        "UPDATE scheduled_tasks SET active_execution_id = NULL, last_run_at = ?2, last_status = ?3, last_error = ?4, next_run_at = ?5, latest_execution_conversation_id = ?6, updated_at = ?2 WHERE id = ?1 AND active_execution_id = ?7",
-        params![task_id.to_string(), now.to_rfc3339(), status, error, next_run_at.to_rfc3339(), conversation_id.to_string(), execution_id.to_string()],
-    )?;
-    tx.commit()?;
-    Ok(())
-}
-
-pub(crate) fn fail_claimed_task_conn(
-    conn: &Connection,
-    task_id: Uuid,
-    execution_id: Uuid,
-    next_run_at: DateTime<Utc>,
-    error: String,
-) -> AppResult<()> {
-    let now = Utc::now();
-    conn.execute(
-        "UPDATE scheduled_tasks SET active_execution_id = NULL, last_run_at = ?2, last_status = 'failed', last_error = ?3, next_run_at = ?4, updated_at = ?2 WHERE id = ?1 AND active_execution_id = ?5",
-        params![task_id.to_string(), now.to_rfc3339(), error, next_run_at.to_rfc3339(), execution_id.to_string()],
     )?;
     Ok(())
 }
@@ -838,6 +829,7 @@ impl Store {
         timezone_offset: Option<String>,
         prompt: Option<String>,
         next_run_at: Option<DateTime<Utc>>,
+        notify_channel_id: Option<Option<Uuid>>,
     ) -> AppResult<ScheduledTask> {
         if let Some((agent_id, _)) = executor {
             self.get_agent(agent_id).await?;
@@ -852,6 +844,7 @@ impl Store {
                     timezone_offset,
                     prompt,
                     next_run_at,
+                    notify_channel_id,
                 )
             })
             .await
@@ -950,40 +943,66 @@ impl Store {
     pub async fn finish_scheduled_task_execution(
         &self,
         execution_id: Uuid,
-        task_id: Uuid,
-        conversation_id: Uuid,
+        task: &ScheduledTask,
+        conversation_id: Option<Uuid>,
         next_run_at: DateTime<Utc>,
         status: &str,
         error: Option<String>,
     ) -> AppResult<()> {
         let status = status.to_string();
+        let task_id = task.id;
+        let selected = task.notify_channel_id;
+        let workspace = self.terminal_workspace_dir.clone();
+        let attachments = self.attachments_dir.clone();
         self.database
             .call(move |conn| {
-                finish_execution_conn(
-                    conn,
-                    execution_id,
-                    task_id,
-                    conversation_id,
-                    next_run_at,
-                    &status,
-                    error,
-                )
+                let now = Utc::now().to_rfc3339();
+                let mut tx = conn.transaction()?;
+                if conversation_id.is_some() {
+                    tx.execute(
+                        "UPDATE scheduled_task_executions SET finished_at = ?2, status = ?3, error = ?4 WHERE id = ?1",
+                        params![execution_id.to_string(), now, status, error],
+                    )?;
+                }
+                // Keep the previous conversation when setup failed before creating an execution.
+                let current = tx.query_row(
+                    "UPDATE scheduled_tasks SET active_execution_id = NULL, last_run_at = ?2,
+                     last_status = ?3, last_error = ?4, next_run_at = ?5,
+                     latest_execution_conversation_id = COALESCE(?6, latest_execution_conversation_id),
+                     updated_at = ?2 WHERE id = ?1 AND active_execution_id = ?7
+                     RETURNING notify_channel_id",
+                    params![task_id.to_string(), now, status, error, next_run_at.to_rfc3339(),
+                            conversation_id.map(|id| id.to_string()), execution_id.to_string()],
+                    |row| optional_uuid(row, "notify_channel_id"),
+                ).optional()?.flatten();
+                // Never redirect in-flight output. Outbox failure must not leave the task claimed.
+                if let Some(channel_id) = selected.filter(|id| Some(*id) == current) {
+                    let savepoint = tx.savepoint()?;
+                    match super::channels::queue_cron_result(
+                        &savepoint, channel_id, execution_id, &status, &workspace, &attachments,
+                    ) {
+                        Ok(()) => savepoint.commit()?,
+                        Err(error) => {
+                            tracing::warn!(%error, %task_id, %channel_id, "failed to queue cron notification");
+                        }
+                    }
+                }
+                tx.commit()?;
+                Ok(())
             })
             .await
     }
 
     pub async fn fail_claimed_scheduled_task(
         &self,
-        task_id: Uuid,
+        task: &ScheduledTask,
         execution_id: Uuid,
         next_run_at: DateTime<Utc>,
         error: String,
     ) -> AppResult<()> {
-        self.database
-            .call(move |conn| {
-                fail_claimed_task_conn(conn, task_id, execution_id, next_run_at, error)
-            })
-            .await
+        self.finish_scheduled_task_execution(
+            execution_id, task, None, next_run_at, "failed", Some(error),
+        ).await
     }
 
     pub async fn get_conversation_heartbeat(

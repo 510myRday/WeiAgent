@@ -18,6 +18,7 @@ use crate::{
 const RUN_EVENT_BUFFER: usize = 512;
 const MAX_REPLAY_EVENTS: usize = 16_384;
 const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
+const FINISHED_REPLAY_BUDGET: usize = 64 * 1024 * 1024;
 const MAX_RETAINED_FINISHED_RUNS: usize = 64;
 const FINISHED_RUN_RETENTION_MINUTES: i64 = 10;
 const CANCEL_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,20 +28,43 @@ const STEER_QUEUE_CAPACITY: usize = 32;
 pub struct SequencedRunEvent {
     pub sequence: u64,
     pub event: AgentRunEvent,
+    payload_bytes: usize,
 }
 
 struct RunState {
     info: AgentRun,
-    events: VecDeque<SequencedRunEvent>,
+    events: VecDeque<Arc<SequencedRunEvent>>,
     event_bytes: usize,
 }
 
 struct RunRecord {
     state: Mutex<RunState>,
-    events: broadcast::Sender<SequencedRunEvent>,
+    events: broadcast::Sender<Arc<SequencedRunEvent>>,
     cancel: watch::Sender<bool>,
     steer: Arc<AsyncMutex<mpsc::Sender<SteerMessage>>>,
     finished: Notify,
+}
+
+impl RunRecord {
+    fn cancel(&self) {
+        if !self.state.lock().unwrap().info.status.is_terminal() {
+            let _ = self.cancel.send(true);
+        }
+    }
+
+    async fn wait_for_terminal(&self) -> AgentRun {
+        loop {
+            // Register before inspecting status so a concurrent finish cannot be missed.
+            let notified = self.finished.notified();
+            {
+                let state = self.state.lock().unwrap();
+                if state.info.status.is_terminal() {
+                    return state.info.clone();
+                }
+            }
+            notified.await;
+        }
+    }
 }
 
 pub struct RunRegistration {
@@ -84,8 +108,8 @@ impl SteerReceiver {
 }
 
 pub struct RunSubscription {
-    pub replay: Vec<SequencedRunEvent>,
-    pub receiver: broadcast::Receiver<SequencedRunEvent>,
+    pub replay: Vec<Arc<SequencedRunEvent>>,
+    pub receiver: broadcast::Receiver<Arc<SequencedRunEvent>>,
     pub terminal: bool,
 }
 
@@ -168,20 +192,22 @@ impl RunManager {
             .expect("run steer receiver can only be taken once")
     }
 
+    fn record(&self, run_id: Uuid) -> AppResult<Arc<RunRecord>> {
+        self.runs
+            .get(&run_id)
+            .map(|entry| entry.clone())
+            .ok_or(AppError::NotFound)
+    }
+
     pub async fn steer(
         &self,
         run_id: Uuid,
         message: SteerMessage,
         persist: impl std::future::Future<Output = AppResult<()>>,
     ) -> AppResult<()> {
-        let record = self
-            .runs
-            .get(&run_id)
-            .map(|entry| entry.clone())
-            .ok_or(AppError::NotFound)?;
+        let record = self.record(run_id)?;
         let sender = record.steer.lock().await;
-        let info = record.state.lock().unwrap().info.clone();
-        if info.status.is_terminal() {
+        if record.state.lock().unwrap().info.status.is_terminal() {
             return Err(AppError::Conflict(
                 "the run has already finished".to_string(),
             ));
@@ -211,32 +237,34 @@ impl RunManager {
         }
     }
 
-    pub fn record_event(&self, run_id: Uuid, event: AgentRunEvent) {
-        let Some(record) = self.runs.get(&run_id).map(|entry| entry.clone()) else {
+    pub fn record_event(&self, run_id: Uuid, mut event: AgentRunEvent) {
+        let Ok(record) = self.record(run_id) else {
             return;
         };
-        let sequenced = {
-            let mut state = record.state.lock().unwrap();
-            state.info.latest_sequence += 1;
-            if let AgentRunEvent::Phase { phase, .. } = &event {
-                state.info.phase = Some(phase_name(*phase).to_string());
-            }
-            let sequenced = SequencedRunEvent {
-                sequence: state.info.latest_sequence,
-                event,
-            };
-            state.event_bytes = state
-                .event_bytes
-                .saturating_add(run_event_size(&sequenced.event));
-            state.events.push_back(sequenced.clone());
-            trim_replay_events(&mut state);
-            sequenced
-        };
+        // The persisted message owns model-only state. It is never sent via SSE.
+        if let AgentRunEvent::User(message) | AgentRunEvent::Assistant(message) = &mut event {
+            message.openai_response_items = Vec::new();
+        }
+        let payload_bytes = run_event_size(&event);
+        let mut state = record.state.lock().unwrap();
+        state.info.latest_sequence += 1;
+        if let AgentRunEvent::Phase { phase, .. } = &event {
+            state.info.phase = Some(phase_name(*phase).to_string());
+        }
+        let sequenced = Arc::new(SequencedRunEvent {
+            sequence: state.info.latest_sequence,
+            event,
+            payload_bytes,
+        });
+        state.event_bytes += payload_bytes;
+        state.events.push_back(sequenced.clone());
+        trim_replay_events(&mut state);
+        // Assign sequence, publish and take subscription snapshots under the same lock.
         let _ = record.events.send(sequenced);
     }
 
     pub fn finish(&self, run_id: Uuid, status: AgentRunStatus, error: Option<String>) {
-        let Some(record) = self.runs.get(&run_id).map(|entry| entry.clone()) else {
+        let Ok(record) = self.record(run_id) else {
             return;
         };
         let conversation_id = {
@@ -273,73 +301,28 @@ impl RunManager {
     }
 
     pub fn subscribe(&self, run_id: Uuid, after: u64) -> AppResult<RunSubscription> {
-        let record = self
-            .runs
-            .get(&run_id)
-            .map(|entry| entry.clone())
-            .ok_or(AppError::NotFound)?;
-        let receiver = record.events.subscribe();
+        let record = self.record(run_id)?;
         let state = record.state.lock().unwrap();
+        let first = state
+            .events
+            .partition_point(|event| event.sequence <= after);
         Ok(RunSubscription {
-            replay: state
-                .events
-                .iter()
-                .filter(|event| event.sequence > after)
-                .cloned()
-                .collect(),
-            receiver,
+            replay: state.events.range(first..).cloned().collect(),
+            receiver: record.events.subscribe(),
             terminal: state.info.status.is_terminal(),
         })
     }
 
-    pub fn cancel(&self, run_id: Uuid) -> AppResult<AgentRun> {
-        let record = self
-            .runs
-            .get(&run_id)
-            .map(|entry| entry.clone())
-            .ok_or(AppError::NotFound)?;
-        let info = record.state.lock().unwrap().info.clone();
-        if !info.status.is_terminal() {
-            let _ = record.cancel.send(true);
-        }
-        Ok(info)
-    }
-
     pub async fn cancel_and_wait(&self, run_id: Uuid) -> AppResult<AgentRun> {
-        self.cancel(run_id)?;
-        tokio::time::timeout(CANCEL_WAIT_TIMEOUT, async {
-            loop {
-                let record = self
-                    .runs
-                    .get(&run_id)
-                    .map(|entry| entry.clone())
-                    .ok_or(AppError::NotFound)?;
-                let notified = record.finished.notified();
-                let info = record.state.lock().unwrap().info.clone();
-                if info.status.is_terminal() {
-                    return Ok(info);
-                }
-                notified.await;
-            }
-        })
-        .await
-        .map_err(|_| AppError::Process("timed out waiting for run cancellation".to_string()))?
+        let record = self.record(run_id)?;
+        record.cancel();
+        tokio::time::timeout(CANCEL_WAIT_TIMEOUT, record.wait_for_terminal())
+            .await
+            .map_err(|_| AppError::Process("timed out waiting for run cancellation".to_string()))
     }
 
     pub async fn wait_for_terminal(&self, run_id: Uuid) -> AppResult<AgentRun> {
-        let record = self
-            .runs
-            .get(&run_id)
-            .map(|entry| entry.clone())
-            .ok_or(AppError::NotFound)?;
-        loop {
-            let notified = record.finished.notified();
-            let info = record.state.lock().unwrap().info.clone();
-            if info.status.is_terminal() {
-                return Ok(info);
-            }
-            notified.await;
-        }
+        Ok(self.record(run_id)?.wait_for_terminal().await)
     }
 
     pub async fn cancel_conversation_and_wait(&self, conversation_id: Uuid) -> AppResult<()> {
@@ -355,18 +338,33 @@ impl RunManager {
     }
 
     pub async fn cancel_all_and_wait(&self) -> AppResult<()> {
-        let run_ids = self
+        // Signal everyone before waiting. Shutdown has one deadline, regardless
+        // of how many runs need to stop or whether one of them is stuck.
+        let records: Vec<_> = self
             .active_by_conversation
             .iter()
-            .map(|entry| *entry.value())
-            .collect::<Vec<_>>();
-        for run_id in run_ids {
-            self.cancel_and_wait(run_id).await?;
+            .filter_map(|entry| self.record(*entry.value()).ok())
+            .collect();
+        for record in &records {
+            record.cancel();
         }
-        Ok(())
+        tokio::time::timeout(CANCEL_WAIT_TIMEOUT, async {
+            for record in records {
+                record.wait_for_terminal().await;
+            }
+        })
+        .await
+        .map_err(|_| AppError::Process("timed out waiting for run cancellation".to_string()))
     }
 
     fn cleanup(&self) {
+        self.cleanup_finished_runs(FINISHED_REPLAY_BUDGET);
+        self.conversation_locks.retain(|conversation_id, lock| {
+            self.active_by_conversation.contains_key(conversation_id) || Arc::strong_count(lock) > 1
+        });
+    }
+
+    fn cleanup_finished_runs(&self, mut remaining: usize) {
         let cutoff = Utc::now() - chrono::Duration::minutes(FINISHED_RUN_RETENTION_MINUTES);
         let mut finished = self
             .runs
@@ -380,23 +378,34 @@ impl RunManager {
             })
             .collect::<Vec<_>>();
 
-        for (run_id, finished_at) in &finished {
-            if *finished_at < cutoff {
-                self.runs.remove(run_id);
+        finished.sort_unstable_by_key(|(_, time)| std::cmp::Reverse(*time));
+        for (index, (id, time)) in finished.into_iter().enumerate() {
+            if time < cutoff || index >= MAX_RETAINED_FINISHED_RUNS {
+                self.runs.remove(&id);
+                continue;
+            }
+            // Preserve terminal status for polling even after old payloads expire.
+            if let Some(record) = self.runs.get(&id) {
+                let mut state = record.state.lock().unwrap();
+                let bytes = state.event_bytes + state.events.len() * size_of::<SequencedRunEvent>();
+                if bytes <= remaining {
+                    remaining -= bytes;
+                } else {
+                    // A reconnect must still be able to observe completion.
+                    let terminal = state.events.pop_back().filter(|last| {
+                        matches!(
+                            last.event,
+                            AgentRunEvent::Done
+                                | AgentRunEvent::Cancelled
+                                | AgentRunEvent::Error(_)
+                        )
+                    });
+                    state.event_bytes = terminal.as_ref().map_or(0, |last| last.payload_bytes);
+                    state.events = terminal.into_iter().collect();
+                    remaining = 0;
+                }
             }
         }
-        finished.retain(|(run_id, _)| self.runs.contains_key(run_id));
-        if finished.len() > MAX_RETAINED_FINISHED_RUNS {
-            finished.sort_by_key(|(_, finished_at)| *finished_at);
-            let remove_count = finished.len() - MAX_RETAINED_FINISHED_RUNS;
-            for (run_id, _) in finished.into_iter().take(remove_count) {
-                self.runs.remove(&run_id);
-            }
-        }
-
-        self.conversation_locks.retain(|conversation_id, lock| {
-            self.active_by_conversation.contains_key(conversation_id) || Arc::strong_count(lock) > 1
-        });
     }
 }
 
@@ -405,21 +414,45 @@ fn trim_replay_events(state: &mut RunState) {
         let Some(event) = state.events.pop_front() else {
             break;
         };
-        state.event_bytes = state
-            .event_bytes
-            .saturating_sub(run_event_size(&event.event));
+        state.event_bytes -= event.payload_bytes;
     }
 }
 
 fn run_event_size(event: &AgentRunEvent) -> usize {
     match event {
         AgentRunEvent::User(message) | AgentRunEvent::Assistant(message) => {
-            message.content.len() + message.tool_calls.as_ref().map_or(0, estimate_json_bytes)
+            use crate::domain::ImageSource;
+            let attachments = message
+                .attachments
+                .iter()
+                .map(|image| {
+                    image.id.len()
+                        + image.name.len()
+                        + image.media_type.len()
+                        + match &image.source {
+                            ImageSource::Base64 { data } => data.len(),
+                            ImageSource::Local { path } => path.len(),
+                            ImageSource::Url { url } => url.len(),
+                        }
+                })
+                .sum::<usize>();
+            attachments
+                + message.content.len()
+                + message.reasoning_content.as_ref().map_or(0, String::len)
+                + message.tool_calls.as_ref().map_or(0, estimate_json_bytes)
+                + message.tool_call_id.as_ref().map_or(0, String::len)
+                + message
+                    .usage
+                    .as_ref()
+                    .map_or(0, |usage| usage.model_id.len())
+                + message
+                    .shortcut_actions
+                    .iter()
+                    .map(|action| action.name.len() + action.id.len())
+                    .sum::<usize>()
         }
-        AgentRunEvent::Usage(usage) => serde_json::to_vec(usage).map_or(0, |value| value.len()),
-        AgentRunEvent::ContextCompacted(event) => {
-            serde_json::to_vec(event).map_or(0, |value| value.len())
-        }
+        AgentRunEvent::Usage(usage) => usage.model_id.len(),
+        AgentRunEvent::ContextCompacted(_) => 0,
         AgentRunEvent::Delta(delta)
         | AgentRunEvent::ReasoningDelta(delta)
         | AgentRunEvent::Error(delta) => delta.len(),
@@ -438,9 +471,13 @@ fn run_event_size(event: &AgentRunEvent) -> usize {
             approval_id,
             cwd,
             justification,
+            runtime,
+            permission,
             ..
         } => {
             call_id.len()
+                + runtime.len()
+                + permission.len()
                 + command.len()
                 + approval_id.len()
                 + cwd.as_deref().map_or(0, str::len)
@@ -483,25 +520,42 @@ fn tool_result_size(result: &crate::domain::ToolResult) -> usize {
                 stdout,
                 stderr,
                 runtime,
+                cwd,
+                structured_content,
                 ..
-            } => stdout.len() + stderr.len() + runtime.as_deref().map_or(0, str::len),
+            } => {
+                stdout.len()
+                    + stderr.len()
+                    + runtime.as_deref().map_or(0, str::len)
+                    + cwd.as_ref().map_or(0, String::len)
+                    + structured_content.as_ref().map_or(0, estimate_json_bytes)
+            }
             ToolResult::Running {
                 process_id,
                 message,
                 stdout,
                 stderr,
                 runtime,
+                cwd,
                 ..
             } => {
                 process_id.len()
                     + message.len()
                     + stdout.len()
                     + stderr.len()
+                    + cwd.as_ref().map_or(0, String::len)
                     + runtime.as_deref().map_or(0, str::len)
             }
-            ToolResult::Blocked { reason, .. }
-            | ToolResult::Rejected { reason }
-            | ToolResult::Interrupted { reason } => reason.len(),
+            ToolResult::Blocked {
+                reason,
+                code,
+                details,
+            } => {
+                reason.len()
+                    + code.as_ref().map_or(0, String::len)
+                    + details.as_ref().map_or(0, estimate_json_bytes)
+            }
+            ToolResult::Rejected { reason } | ToolResult::Interrupted { reason } => reason.len(),
             ToolResult::PendingApproval {
                 command,
                 approval_id,
@@ -639,6 +693,70 @@ mod tests {
     }
 
     #[test]
+    fn subscribers_share_payloads_and_receive_each_sequence_once() {
+        let manager = RunManager::new();
+        let run = manager.create(Uuid::new_v4()).unwrap();
+        let mut live = manager.subscribe(run.info.id, 0).unwrap();
+        manager.record_event(run.info.id, AgentRunEvent::Delta("hello".into()));
+        let mut resumed = manager.subscribe(run.info.id, 0).unwrap();
+        assert!(Arc::ptr_eq(
+            &live.receiver.try_recv().unwrap(),
+            &resumed.replay[0]
+        ));
+        manager.record_event(run.info.id, AgentRunEvent::Done);
+        assert_eq!(resumed.receiver.try_recv().unwrap().sequence, 2);
+    }
+
+    #[tokio::test]
+    async fn shutdown_signals_every_run_before_waiting() {
+        let manager = RunManager::new();
+        let mut first = manager.create(Uuid::new_v4()).unwrap();
+        let mut second = manager.create(Uuid::new_v4()).unwrap();
+        let shutdown = async {
+            first.cancel.changed().await.unwrap();
+            second.cancel.changed().await.unwrap();
+            manager.finish(first.info.id, AgentRunStatus::Cancelled, None);
+            manager.finish(second.info.id, AgentRunStatus::Cancelled, None);
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(manager.cancel_all_and_wait(), shutdown)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn replay_budget_includes_images_and_keeps_finished_status() {
+        let manager = RunManager::new();
+        let run = manager.create(Uuid::new_v4()).unwrap();
+        let id = run.info.id;
+        let mut message = guidance().message;
+        message.reasoning_content = Some("r".repeat(100));
+        message.attachments.push(crate::domain::ImageAttachment {
+            id: "img".into(),
+            name: "test.png".into(),
+            media_type: "image/png".into(),
+            is_mask: false,
+            source: crate::domain::ImageSource::Base64 {
+                data: "a".repeat(4096),
+            },
+        });
+        manager.record_event(id, AgentRunEvent::User(message));
+        manager.cleanup_finished_runs(1);
+        let snapshot = manager.subscribe(id, 0).unwrap();
+        assert!(snapshot.replay[0].payload_bytes >= 4196);
+        manager.record_event(id, AgentRunEvent::Done);
+        manager.finish(id, AgentRunStatus::Completed, None);
+        manager.cleanup_finished_runs(1);
+        assert_eq!(manager.get(id).unwrap().status, AgentRunStatus::Completed);
+        let after = manager.subscribe(id, 0).unwrap();
+        assert!(after.terminal);
+        assert_eq!(after.replay.len(), 1);
+        assert_eq!(after.replay[0].sequence, 2);
+    }
+
+    #[test]
     fn bounds_replay_history() {
         let manager = RunManager::new();
         let registration = manager.create(Uuid::new_v4()).unwrap();
@@ -684,7 +802,7 @@ mod tests {
     async fn cancellation_notifies_the_background_run() {
         let manager = RunManager::new();
         let mut registration = manager.create(Uuid::new_v4()).unwrap();
-        manager.cancel(registration.info.id).unwrap();
+        manager.record(registration.info.id).unwrap().cancel();
         registration.cancel.changed().await.unwrap();
         assert!(*registration.cancel.borrow());
     }

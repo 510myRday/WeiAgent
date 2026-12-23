@@ -20,7 +20,7 @@ use crate::{
     storage::Database,
 };
 
-const MAX_LOG_FIELD_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_LOG_FIELD_BYTES: usize = 256 * 1024;
 const MAX_LOG_ERROR_BYTES: usize = 64 * 1024;
 const MAX_RETAINED_LOGS: usize = 20_000;
 const MAX_RETAINED_DAYS: usize = 30;
@@ -587,25 +587,28 @@ fn get_log_conn(conn: &Connection, log_id: &str) -> AppResult<LlmLogDetail> {
 }
 
 fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<String> {
-    let finalized_response = request
-        .payload
-        .raw_response
-        .as_deref()
-        .map(finalize_response_for_log);
     let mut metrics = request.metrics.clone();
-    metrics.merge_missing(&extract_metrics_from_raw(
-        finalized_response
-            .as_deref()
-            .or(request.payload.raw_response.as_deref()),
-    ));
-
-    let (stored_request, stored_response) = if request.include_payload {
-        (
-            truncate_log_field(&request.payload.raw_request),
-            finalized_response.map(|value| truncate_log_field(&value)),
-        )
+    let stored_response = request.payload.raw_response.as_deref().and_then(|raw| {
+        // Native responses and assembled stream logs are already one JSON object.
+        // Parse them once for both usage and display. Legacy SSE still needs aggregation.
+        if let Ok(value) = serde_json::from_str::<Value>(raw) {
+            metrics.merge_missing(&metrics_from_payloads(std::slice::from_ref(&value)));
+            return request.include_payload.then(|| {
+                let pretty =
+                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw.to_owned());
+                truncate_log_field(&pretty)
+            });
+        }
+        let finalized = finalize_response_for_log(raw);
+        metrics.merge_missing(&metrics_from_payloads(&collect_json_payloads(&finalized)));
+        request
+            .include_payload
+            .then(|| truncate_log_field(&finalized))
+    });
+    let stored_request = if request.include_payload {
+        truncate_log_field(&request.payload.raw_request)
     } else {
-        (String::new(), None)
+        String::new()
     };
     let mut has_payload = request.include_payload
         && (!stored_request.trim().is_empty()
@@ -622,10 +625,11 @@ fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<S
         .saturating_add(stored_response.as_deref().map(str::len).unwrap_or(0))
         .saturating_add(stored_error.as_deref().map(str::len).unwrap_or(0))
         .saturating_add(8 * 1024) as u64;
-    if log_budget_used_bytes(conn)?.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
+    let mut used_bytes = log_budget_used_bytes(conn)?;
+    if used_bytes.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
         cleanup_logs_conn(conn)?;
+        used_bytes = log_budget_used_bytes(conn)?;
     }
-    let used_bytes = log_budget_used_bytes(conn)?;
     if used_bytes.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
         has_payload = false;
     }
@@ -921,7 +925,7 @@ fn build_filter_clause(filter: &LlmLogListFilter) -> (String, Vec<String>) {
     }
 }
 
-fn truncate_log_field(value: &str) -> String {
+pub(crate) fn truncate_log_field(value: &str) -> String {
     truncate_log_field_to(value, MAX_LOG_FIELD_BYTES)
 }
 
@@ -1353,13 +1357,8 @@ fn aggregate_openai_responses(payloads: &[Value]) -> Option<Value> {
     }))
 }
 
-pub fn extract_metrics_from_raw(raw_response: Option<&str>) -> LlmLogMetrics {
+pub(crate) fn metrics_from_payloads(payloads: &[Value]) -> LlmLogMetrics {
     let mut metrics = LlmLogMetrics::default();
-    let Some(raw) = raw_response else {
-        return metrics;
-    };
-
-    let payloads = collect_json_payloads(raw);
     for value in payloads.iter().rev() {
         if let Some(usage) = value.get("usage") {
             apply_usage_value(&mut metrics, usage);

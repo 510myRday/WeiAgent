@@ -20,7 +20,7 @@ use crate::{
     },
     storage::{
         LlmLogger,
-        llm_logs::{LlmLogIdentity, LlmLogMetrics},
+        llm_logs::{LlmLogIdentity, LlmLogMetrics, metrics_from_payloads, truncate_log_field},
     },
 };
 
@@ -252,76 +252,39 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
             return Err(AppError::Llm(error));
         }
 
+        let mut metrics = LlmLogMetrics::timed(started);
         let parsed = serde_json::from_str::<Value>(&body)
             .map_err(|error| AppError::Llm(format!("invalid upstream JSON: {error}")))
-            .and_then(|value| self.adapter.parse_response(&value));
-        match parsed {
-            Ok(output)
-                if !output.content.is_empty()
-                    || !output.reasoning_content.is_empty()
-                    || !output.tool_calls.is_empty() =>
-            {
-                spawn_log(
-                    &self.http.logger(),
-                    log_request(
-                        request_log_identity(
-                            agent,
-                            provider,
-                            conversation_id.clone(),
-                            options.is_compaction,
-                        ),
-                        &request_json,
-                        Some(&body),
-                        Some(status.as_u16()),
-                        None,
-                        LlmLogMetrics::timed(started),
-                        log_enabled,
-                    ),
-                );
-                Ok(output)
-            }
-            Ok(_) => {
-                let error = AppError::Llm("empty model response".to_string());
-                spawn_log(
-                    &self.http.logger(),
-                    log_request(
-                        request_log_identity(
-                            agent,
-                            provider,
-                            conversation_id.clone(),
-                            options.is_compaction,
-                        ),
-                        &request_json,
-                        Some(&body),
-                        Some(status.as_u16()),
-                        Some(&error.to_string()),
-                        LlmLogMetrics::timed(started),
-                        log_enabled,
-                    ),
-                );
-                Err(error)
-            }
-            Err(error) => {
-                spawn_log(
-                    &self.http.logger(),
-                    log_request(
-                        request_log_identity(
-                            agent,
-                            provider,
-                            conversation_id.clone(),
-                            options.is_compaction,
-                        ),
-                        &request_json,
-                        Some(&body),
-                        Some(status.as_u16()),
-                        Some(&error.to_string()),
-                        LlmLogMetrics::timed(started),
-                        log_enabled,
-                    ),
-                );
-                Err(error)
-            }
+            .and_then(|value| {
+                metrics.merge_missing(&metrics_from_payloads(std::slice::from_ref(&value)));
+                self.adapter.parse_response(&value)
+            })
+            .and_then(|output| {
+                if output.content.is_empty()
+                    && output.reasoning_content.is_empty()
+                    && output.tool_calls.is_empty()
+                {
+                    Err(AppError::Llm("empty model response".to_string()))
+                } else {
+                    Ok(output)
+                }
+            });
+        let error = parsed.as_ref().err().map(ToString::to_string);
+        let mut log = log_request(
+            request_log_identity(agent, provider, conversation_id, options.is_compaction),
+            &request_json,
+            None,
+            Some(status.as_u16()),
+            error.as_deref(),
+            metrics,
+            log_enabled,
+        );
+        // Preserve malformed SSE diagnostics for the legacy response normalizer.
+        if log_enabled || parsed.is_err() {
+            log.payload.raw_response = Some(body);
         }
+        spawn_log(&self.http.logger(), log);
+        parsed
     }
 
     async fn stream(
@@ -365,7 +328,6 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
         let provider = provider.clone();
         let agent_name = agent.name.clone();
         let model_id = agent.model_id.clone();
-        let request_json = request_json.clone();
         let logger = self.http.logger();
         let stream_options = options.clone();
         let stream_context = StreamLogContext {
@@ -377,13 +339,14 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
             is_compaction: options.is_compaction,
             model_id,
             provider_name: provider.name.clone(),
-            request_json,
+            request_json: request_json.into(),
             status: 200,
             started,
         };
 
         let stream = async_stream::stream! {
             let mut api_keys = api_keys;
+            let mut request = request;
             for request_number in 1..=max_requests {
                 let response = match http.send_once(&stream_options, &mut api_keys, |api_key| {
                     add_openrouter_attribution(
@@ -439,7 +402,12 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
                 while let Some(event) = upstream.next().await {
                     match event {
                         Ok(event) => {
-                            saw_event = true;
+                            if !saw_event {
+                                // A stream is never retried once the first event is delivered.
+                                // Release large multimodal inputs while generation continues.
+                                request = Value::Null;
+                                saw_event = true;
+                            }
                             yield Ok(event);
                         }
                         Err(error) => {
@@ -673,43 +641,65 @@ pub(crate) fn bearer_get(http: &reqwest::Client, url: &str, api_key: &str) -> Re
 }
 
 pub(crate) fn request_json_for_log(request: &Value) -> String {
-    let mut redacted = request.clone();
-    redact_log_payloads(&mut redacted);
-    serde_json::to_string_pretty(&redacted).unwrap_or_else(|_| redacted.to_string())
+    let json = serde_json::to_string_pretty(&LogValue(request)).unwrap_or_default();
+    if json.len() > crate::storage::llm_logs::MAX_LOG_FIELD_BYTES {
+        truncate_log_field(&json)
+    } else {
+        json
+    }
 }
 
-fn redact_log_payloads(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                if key == "encrypted_content" && value.as_str().is_some() {
-                    let length = value.as_str().map_or(0, str::len);
-                    *value =
-                        Value::String(format!("[encrypted reasoning omitted: {length} chars]"));
-                } else if key == "data" && value.as_str().is_some_and(|data| data.len() > 256) {
-                    let length = value.as_str().map_or(0, str::len);
-                    *value = Value::String(format!("[base64 image omitted: {length} chars]"));
-                } else {
-                    redact_log_payloads(value);
+/// Redact during serialization, without cloning the request or its inline images.
+struct LogValue<'a>(&'a Value);
+
+impl serde::Serialize for LogValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self.0 {
+            Value::Object(map) => {
+                let mut output = serializer.serialize_map(Some(map.len()))?;
+                for (key, value) in map {
+                    match (key.as_str(), value.as_str()) {
+                        ("encrypted_content", Some(text)) => output.serialize_entry(
+                            key,
+                            &format!("[encrypted reasoning omitted: {} chars]", text.len()),
+                        )?,
+                        ("data", Some(text)) if text.len() > 256 => output.serialize_entry(
+                            key,
+                            &format!("[base64 image omitted: {} chars]", text.len()),
+                        )?,
+                        _ => output.serialize_entry(key, &LogValue(value))?,
+                    }
                 }
+                output.end()
             }
-        }
-        Value::Array(values) => {
-            for value in values {
-                redact_log_payloads(value);
+            Value::Array(values) => serializer.collect_seq(values.iter().map(LogValue)),
+            Value::String(text) if text.starts_with("data:image/") && text.len() > 256 => {
+                serializer.serialize_str(&format!("[data URL image omitted: {} chars]", text.len()))
             }
+            value => value.serialize(serializer),
         }
-        Value::String(text) if text.starts_with("data:image/") && text.len() > 256 => {
-            let length = text.len();
-            *text = format!("[data URL image omitted: {length} chars]");
-        }
-        _ => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_log_omits_nested_images_and_caps_multibyte_text() {
+        let data = "a".repeat(512);
+        let input = serde_json::json!({"items": [{"data": data}, format!("data:image/png;base64,{data}"), {"data":"short"}]});
+        let log = request_json_for_log(&input);
+        assert!(!log.contains(&data));
+        assert!(log.contains("short"));
+        assert!(log.contains("base64 image omitted"));
+        assert!(log.contains("data URL image omitted"));
+        assert_eq!(input["items"][0]["data"], data);
+        let log = request_json_for_log(&serde_json::json!({"text": "字".repeat(100_000)}));
+        assert!(log.len() <= crate::storage::llm_logs::MAX_LOG_FIELD_BYTES);
+        assert!(log.contains("middle truncated"));
+    }
 
     #[test]
     fn request_logs_redact_encrypted_reasoning() {

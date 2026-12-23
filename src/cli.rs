@@ -2464,7 +2464,10 @@ pub enum TaskCommand {
         offset: u64,
     },
     /// Show a task by its positive sequence number (for example 3 or #3).
-    Show { #[arg(value_parser = parse_task_seq)] id: String },
+    Show {
+        #[arg(value_parser = parse_task_seq)]
+        id: String,
+    },
     /// Create a task with a required title and optional notes and times.
     Create {
         #[arg(long)]
@@ -2475,7 +2478,8 @@ pub enum TaskCommand {
     /// Update supplied fields only. Use clear flags to remove times or the executor.
     /// Use --status open to reopen a task.
     Update {
-        #[arg(value_parser = parse_task_seq)] id: String,
+        #[arg(value_parser = parse_task_seq)]
+        id: String,
         #[arg(long)]
         title: Option<String>,
         #[arg(long, value_parser = ["open", "done"], hide_possible_values = true)]
@@ -2491,17 +2495,22 @@ pub enum TaskCommand {
     },
     /// Start a managed Agent run for a task and return the run record.
     Run {
-        #[arg(value_parser = parse_task_seq)] id: String,
+        #[arg(value_parser = parse_task_seq)]
+        id: String,
         #[arg(long)]
         agent: Option<Uuid>,
         #[arg(long)]
         instruction: Option<String>,
     },
     /// List the recent managed executions for a task.
-    Runs { #[arg(value_parser = parse_task_seq)] id: String },
+    Runs {
+        #[arg(value_parser = parse_task_seq)]
+        id: String,
+    },
     /// Cancel a task's running execution, or a specific run with --run.
     Cancel {
-        #[arg(value_parser = parse_task_seq)] id: String,
+        #[arg(value_parser = parse_task_seq)]
+        id: String,
         #[arg(long)]
         run: Option<Uuid>,
     },
@@ -2541,7 +2550,12 @@ pub enum TaskSettingsCommand {
         #[arg(long)]
         daily_digest_time: Option<String>,
         /// Replace the reminder channels; repeat or separate multiple UUIDs with commas.
-        #[arg(long = "reminder-channel", value_name = "CHANNEL_ID", value_delimiter = ',', conflicts_with = "clear_reminder_channels")]
+        #[arg(
+            long = "reminder-channel",
+            value_name = "CHANNEL_ID",
+            value_delimiter = ',',
+            conflicts_with = "clear_reminder_channels"
+        )]
         reminder_channels: Vec<Uuid>,
         /// Clear all reminder channels, which turns due reminders off.
         #[arg(long)]
@@ -2598,7 +2612,10 @@ fn parse_task_time(
 }
 
 fn parse_task_seq(value: &str) -> Result<String, String> {
-    let normalized = value.trim().trim_start_matches('#').trim_start_matches('＃');
+    let normalized = value
+        .trim()
+        .trim_start_matches('#')
+        .trim_start_matches('＃');
     match normalized.parse::<u64>() {
         Ok(number) if number > 0 => Ok(number.to_string()),
         _ => Err("task sequence must be a positive integer, for example 3 or #3".to_string()),
@@ -2739,12 +2756,12 @@ fn validate_task_settings_edit(edit: &TaskSettingsEdit<'_>) -> AppResult<()> {
             "nothing to update: pass at least one settings option".into(),
         ));
     }
-    if let Some(time) = edit.daily_digest_time {
-        if time.len() != 5 || chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err() {
-            return Err(AppError::BadRequest(
-                "invalid --daily-digest-time value (expected HH:MM)".into(),
-            ));
-        }
+    if let Some(time) = edit.daily_digest_time
+        && (time.len() != 5 || chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err())
+    {
+        return Err(AppError::BadRequest(
+            "invalid --daily-digest-time value (expected HH:MM)".into(),
+        ));
     }
     Ok(())
 }
@@ -2917,16 +2934,17 @@ fn retain_writable_task_settings(settings: &mut Value) {
         fields.retain(|key, _| {
             matches!(
                 key.as_str(),
-                "daily_digest_enabled"
-                    | "daily_digest_time"
-                    | "reminder_channel_ids"
+                "daily_digest_enabled" | "daily_digest_time" | "reminder_channel_ids"
             )
         });
     }
 }
 
 fn task_path_id(id: &str) -> String {
-    id.trim().trim_start_matches('#').trim_start_matches('＃').to_string()
+    id.trim()
+        .trim_start_matches('#')
+        .trim_start_matches('＃')
+        .to_string()
 }
 
 async fn run_cron(cli: &Cli, command: CronCommand) -> AppResult<()> {
@@ -3464,12 +3482,7 @@ mod tests {
                 "--reminder-channel",
                 "00000000-0000-0000-0000-000000000002",
             ],
-            vec![
-                "task",
-                "settings",
-                "edit",
-                "--clear-reminder-channels",
-            ],
+            vec!["task", "settings", "edit", "--clear-reminder-channels"],
         ] {
             assert!(matches!(
                 Cli::try_parse_from(std::iter::once("weiagent").chain(args))
@@ -3513,8 +3526,8 @@ mod tests {
         assert!(
             Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "doing"]).is_err()
         );
-        let cli = Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "done"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "done"]).unwrap();
         let Some(Command::Task {
             command: TaskCommand::Update { status, fields, .. },
         }) = cli.command

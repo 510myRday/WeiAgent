@@ -487,7 +487,7 @@ async fn execute_cron_task(
         Err(error) => {
             state
                 .store
-                .fail_claimed_scheduled_task(task.id, execution_id, next_run_at, error.to_string())
+                .fail_claimed_scheduled_task(&task, execution_id, next_run_at, error.to_string())
                 .await?;
             return Err(error);
         }
@@ -501,7 +501,7 @@ async fn execute_cron_task(
         Err(error) => {
             state
                 .store
-                .fail_claimed_scheduled_task(task.id, execution_id, next_run_at, error.to_string())
+                .fail_claimed_scheduled_task(&task, execution_id, next_run_at, error.to_string())
                 .await?;
             return Err(error);
         }
@@ -520,7 +520,7 @@ async fn execute_cron_task(
         Err(error) => {
             state
                 .store
-                .fail_claimed_scheduled_task(task.id, execution_id, next_run_at, error.to_string())
+                .fail_claimed_scheduled_task(&task, execution_id, next_run_at, error.to_string())
                 .await?;
             return Err(error);
         }
@@ -545,7 +545,7 @@ async fn execute_cron_task(
     if let Err(error) = state.store.insert_scheduled_task_execution(execution).await {
         state
             .store
-            .fail_claimed_scheduled_task(task.id, execution_id, next_run_at, error.to_string())
+            .fail_claimed_scheduled_task(&task, execution_id, next_run_at, error.to_string())
             .await?;
         return Err(error);
     }
@@ -568,8 +568,8 @@ async fn execute_cron_task(
                 .store
                 .finish_scheduled_task_execution(
                     execution_id,
-                    task.id,
-                    conversation.id,
+                    &task,
+                    Some(conversation.id),
                     next_run_at,
                     "failed",
                     Some(error.to_string()),
@@ -585,8 +585,8 @@ async fn execute_cron_task(
         .store
         .finish_scheduled_task_execution(
             execution_id,
-            task.id,
-            conversation.id,
+            &task,
+            Some(conversation.id),
             next_run_at,
             &status,
             error,

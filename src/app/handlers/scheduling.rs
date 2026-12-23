@@ -65,6 +65,7 @@ pub async fn create_cron_task(
         agent_id,
         group_id,
         source_conversation_id: request.source_conversation_id,
+        notify_channel_id: request.notify_channel_id,
         schedule_expr: schedule,
         timezone_offset,
         prompt,
@@ -140,7 +141,9 @@ pub async fn update_cron_task(
     Ok(Json(
         state
             .store
-            .update_scheduled_task(task_id, executor, schedule, timezone, prompt, next)
+            .update_scheduled_task(
+                task_id, executor, schedule, timezone, prompt, next, request.notify_channel_id,
+            )
             .await?,
     ))
 }

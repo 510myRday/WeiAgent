@@ -81,7 +81,7 @@ pub(super) fn encrypt(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
 }
 
 pub(super) fn decrypt(data: &[u8], key: &[u8; 16]) -> AppResult<Vec<u8>> {
-    if data.is_empty() || data.len() % 16 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
         return Err(AppError::Process("微信媒体密文长度无效".into()));
     }
     let cipher = aes::Aes128::new(GenericArray::from_slice(key));
@@ -143,7 +143,7 @@ fn parse_aes_key(raw: &str) -> AppResult<[u8; 16]> {
 }
 
 fn hex_decode(value: &str) -> AppResult<Vec<u8>> {
-    if value.len() % 2 != 0 {
+    if !value.len().is_multiple_of(2) {
         return Err(AppError::Process("微信媒体密钥格式无效".into()));
     }
     (0..value.len())
@@ -358,8 +358,10 @@ fn wav_pcm_mono_16(bytes: &[u8]) -> Option<(Vec<i16>, u32)> {
         .chunks_exact(frame_bytes)
         .map(|frame| {
             let sum: i32 = frame
-                .chunks_exact(2)
-                .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as i32)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|sample| i16::from_le_bytes(*sample) as i32)
                 .sum();
             (sum / channels as i32) as i16
         })

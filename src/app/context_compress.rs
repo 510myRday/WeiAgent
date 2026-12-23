@@ -189,8 +189,8 @@ pub fn build_llm_messages(
         });
     if let Some((checkpoint, index)) = boundary {
         let summary = summary_anchor_message(&history[..=index], checkpoint, active_task_plan);
-        history.drain(..=index);
-        history.insert(0, summary);
+        history[index] = summary;
+        history.drain(..index);
     }
     let history = history
         .into_iter()
@@ -219,82 +219,53 @@ fn normalize_tool_protocol(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
     }) {
         return messages;
     }
-    let mut messages: Vec<Option<ChatMessage>> = messages.into_iter().map(Some).collect();
-
+    // Index tool results newest first so a pop always returns the earliest
+    // remaining match, even if a provider reuses an id across turns.
     let mut results_by_call: std::collections::HashMap<String, Vec<usize>> =
         std::collections::HashMap::new();
-    for (index, message) in messages.iter().enumerate() {
-        let Some(message) = message else { continue };
+    for (index, message) in messages.iter().enumerate().rev() {
         if message.role == ChatRole::Tool
-            && let Some(call_id) = message
-                .tool_call_id
-                .as_deref()
-                .filter(|call_id| !call_id.is_empty())
+            && let Some(id) = message.tool_call_id.as_ref().filter(|id| !id.is_empty())
         {
-            results_by_call
-                .entry(call_id.to_string())
-                .or_default()
-                .push(index);
+            results_by_call.entry(id.clone()).or_default().push(index);
         }
     }
 
-    enum ProtocolEntry {
-        Existing(usize),
-        Synthetic(ChatMessage),
-    }
-
-    let mut consumed = vec![false; messages.len()];
-    let mut entries = Vec::with_capacity(messages.len());
-    for (index, message) in messages.iter().enumerate() {
-        let Some(message) = message else { continue };
-        if consumed[index] {
+    let mut messages: Vec<Option<ChatMessage>> = messages.into_iter().map(Some).collect();
+    let mut normalized = Vec::with_capacity(messages.len());
+    for index in 0..messages.len() {
+        let Some(message) = messages[index].take() else {
             continue;
-        }
+        };
         if message.role == ChatRole::Tool {
-            // A tool result without a preceding assistant tool call is not
-            // valid protocol history. It cannot be attached to anything later.
-            consumed[index] = true;
             continue;
         }
-        entries.push(ProtocolEntry::Existing(index));
+        let owner = normalized.len();
         if message.role == ChatRole::Assistant
             && let Some(calls) = message
                 .tool_calls
                 .as_ref()
-                .and_then(|calls| calls.as_array())
+                .and_then(serde_json::Value::as_array)
         {
             for call in calls {
-                let Some(call_id) = call.get("id").and_then(|value| value.as_str()) else {
+                let Some(id) = call.get("id").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
-                let result_index = results_by_call.get(call_id).and_then(|candidates| {
-                    candidates
-                        .iter()
-                        .copied()
-                        .find(|candidate| !consumed[*candidate])
+                let result = results_by_call.get_mut(id).and_then(|indices| {
+                    while let Some(position) = indices.pop() {
+                        if let Some(tool) = messages[position].take() {
+                            return Some(tool);
+                        }
+                    }
+                    None
                 });
-                if let Some(result_index) = result_index {
-                    consumed[result_index] = true;
-                    entries.push(ProtocolEntry::Existing(result_index));
-                } else {
-                    entries.push(ProtocolEntry::Synthetic(interrupted_tool_message(
-                        message, call_id,
-                    )));
-                }
+                normalized.push(result.unwrap_or_else(|| interrupted_tool_message(&message, id)));
             }
         }
-        consumed[index] = true;
+        // Insert before only this owner's replies. Each reply moves at most once.
+        normalized.insert(owner, message);
     }
-
-    entries
-        .into_iter()
-        .map(|entry| match entry {
-            ProtocolEntry::Existing(index) => messages[index]
-                .take()
-                .expect("protocol history entry is consumed exactly once"),
-            ProtocolEntry::Synthetic(message) => message,
-        })
-        .collect()
+    normalized
 }
 
 fn interrupted_tool_message(assistant: &ChatMessage, call_id: &str) -> ChatMessage {
@@ -971,29 +942,38 @@ fn build_summarizer_messages(
 }
 
 fn truncate_message_for_summary(message: &ChatMessage) -> ChatMessage {
-    let mut cloned = message.clone();
-    let limit = if cloned.role == ChatRole::Tool {
+    let limit = if message.role == ChatRole::Tool {
         MAX_SUMMARY_TOOL_CHARS
     } else {
         MAX_SUMMARY_MESSAGE_CHARS
     };
-    cloned.content = truncate_chars(&cloned.content, limit);
-    if let Some(reasoning) = cloned.reasoning_content.as_mut() {
-        *reasoning = truncate_chars(reasoning, MAX_SUMMARY_TOOL_CHARS);
+    let mut content = truncate_chars(&message.content, limit);
+    let count = message.attachments.len();
+    if count > 0 && !content.contains("[attachments omitted") {
+        content.push_str(&format!("\n[attachments omitted: {count} image(s)]"));
     }
-    cloned.openai_response_items.clear();
-    // Drop bulky attachments from the summarizer request; note presence only.
-    if !cloned.attachments.is_empty() {
-        let count = cloned.attachments.len();
-        cloned.attachments.clear();
-        if !cloned.content.contains("[attachments omitted") {
-            cloned
-                .content
-                .push_str(&format!("\n[attachments omitted: {count} image(s)]"));
-        }
+    // Project directly: cloning first would duplicate every image, provider
+    // response item and untruncated tool output only to discard it.
+    ChatMessage {
+        id: message.id,
+        agent_id: message.agent_id,
+        conversation_id: message.conversation_id,
+        role: message.role.clone(),
+        content,
+        reasoning_content: message
+            .reasoning_content
+            .as_deref()
+            .map(|text| truncate_chars(text, MAX_SUMMARY_TOOL_CHARS)),
+        openai_response_items: Vec::new(),
+        status: message.status.clone(),
+        created_at: message.created_at,
+        tool_calls: message.tool_calls.clone(),
+        tool_call_id: message.tool_call_id.clone(),
+        attachments: Vec::new(),
+        usage: None,
+        shortcut_actions: message.shortcut_actions.clone(),
+        system_event: message.system_event.clone(),
     }
-    cloned.usage = None;
-    cloned
 }
 
 fn trim_messages_to_token_budget(
@@ -1294,6 +1274,27 @@ mod tests {
         let mut message = msg(ChatRole::Tool, content);
         message.tool_call_id = Some(call_id.to_string());
         message
+    }
+
+    #[test]
+    fn reused_call_ids_consume_each_following_result_once() {
+        let history = vec![
+            tool_result_message("id", "orphan"),
+            tool_call_message(&["id"]),
+            tool_result_message("id", "first"),
+            tool_call_message(&["id"]),
+            tool_result_message("id", "second"),
+            tool_call_message(&["id"]),
+        ];
+        let normalized = normalize_tool_protocol(history);
+        assert_eq!(normalized.len(), 6);
+        assert_eq!(normalized[1].content, "first");
+        assert_eq!(normalized[3].content, "second");
+        assert!(
+            normalized[5]
+                .content
+                .contains(PROTOCOL_INTERRUPTED_TOOL_REASON)
+        );
     }
 
     #[test]

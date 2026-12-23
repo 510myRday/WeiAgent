@@ -155,16 +155,18 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
 
       <div className="sidebar-spacer" />
       <div className="sidebar-footer">
-        <IconButton variant="rail" label={themeLabel} onClick={switchTheme}><ThemeIcon size={18} /></IconButton>
+        <IconButton variant="rail" label={themeLabel} onClick={switchTheme}>
+          <ThemeIcon size={18} />
+          <span>{t(light ? 'workspace.shortDark' : 'workspace.shortLight')}</span>
+        </IconButton>
         <IconButton
-          className="lang-switch"
           disabled={localeSaving}
           variant="rail"
           type="button"
           onClick={() => void handleLocaleToggle()}
           label={locale === 'zh' ? t('lang.switchTo') : t('lang.switchToZh')}
         >
-          <Globe size={17} />
+          <Globe size={18} />
           <span>{locale === 'zh' ? 'EN' : '中'}</span>
         </IconButton>
         {onToggleContext ? (
@@ -174,7 +176,8 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
             aria-expanded={!contextCollapsed}
             onClick={onToggleContext}
           >
-            {contextCollapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}
+            {contextCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+            <span>{t(contextCollapsed ? 'workspace.shortShowList' : 'workspace.shortHideList')}</span>
           </IconButton>
         ) : null}
       </div>

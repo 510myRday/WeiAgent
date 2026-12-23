@@ -1418,6 +1418,63 @@ async fn history_restart_only_invalidates_intersected_checkpoint() {
 }
 
 #[tokio::test]
+async fn image_queries_keep_order_ambiguity_and_child_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path()).await.unwrap();
+    let agent_id = store.list_agents().await.unwrap()[0].id;
+    let id = store
+        .create_conversation(agent_id, CreateConversationRequest { title: None })
+        .await
+        .unwrap()
+        .id;
+    let message = |role, key: &str| -> ChatMessage {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "agent_id": agent_id, "conversation_id": id,
+            "created_at": Utc::now(), "content": key, "role": role,
+            "attachments": [{"id":key, "name":"same.png","media_type":"image/png","source_type":"base64","data":"aGVsbG8="}]
+        })).unwrap()
+    };
+    let user = message(ChatRole::User, "start");
+    let start = Some(user.id);
+    let mut last = message(ChatRole::Assistant, "tool");
+    last.tool_calls = Some(serde_json::json!([{"id":"call"}]));
+    let reported_at = last.created_at;
+    store
+        .append_conversation_messages(
+            id,
+            &[
+                message(ChatRole::Assistant, "old"),
+                user,
+                message(ChatRole::Assistant, "new"),
+                last,
+            ],
+        )
+        .await
+        .unwrap();
+    let recent = store
+        .recent_images(id, ["tool".into()].into(), 2)
+        .await
+        .unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].1.id, "new");
+    let named = store
+        .matching_images(id, ["same.png".into()].into())
+        .await
+        .unwrap();
+    assert_eq!(named.len(), 4);
+    let matched = store
+        .matching_images(id, ["new".into()].into())
+        .await
+        .unwrap();
+    assert_eq!(matched, named[2..3]);
+    assert_eq!(store.dispatch_images(id, start).await.unwrap(), named[2..]);
+    assert_eq!(
+        store.dispatch_reply(id, start).await.unwrap(),
+        (Some("new".into()), Some(reported_at))
+    );
+}
+
+#[tokio::test]
 async fn history_restart_removes_deleted_generated_images() {
     let temp_dir = tempfile::tempdir().unwrap();
     let store = Store::new(temp_dir.path()).await.unwrap();

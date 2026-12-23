@@ -139,6 +139,22 @@ fn read(conn: &Connection, id: Uuid) -> AppResult<Channel> {
     Ok(serde_json::from_str(&payload)?)
 }
 
+pub(super) fn notification_channel(conn: &Connection, id: Uuid) -> AppResult<Channel> {
+    let channel = match read(conn, id) {
+        Err(AppError::NotFound) => return Err(AppError::BadRequest("提醒渠道不存在".into())),
+        result => result?,
+    };
+    let valid: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM group_conversations WHERE conversation_id=?1 AND group_id=?2)",
+        params![channel.conversation_id.to_string(), channel.group_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if !channel.enabled || channel.token.is_empty() || !valid {
+        return Err(AppError::BadRequest("提醒渠道未连接、已暂停或绑定已失效".into()));
+    }
+    Ok(channel)
+}
+
 fn write(conn: &Connection, channel: &Channel) -> AppResult<()> {
     conn.execute("INSERT INTO channels(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", params![channel.id.to_string(), serde_json::to_string(channel)?])?;
     Ok(())
@@ -560,55 +576,13 @@ impl Store {
                                 "SELECT name FROM agents WHERE id=?1", [&message.agent_id], |row| row.get(0),
                             ).optional()?.unwrap_or_else(|| "智能体".into());
                             let key = format!("reply:{}", message.id);
-                            let extraction = crate::domain::channels::attachments::extract(&message.content);
-                            let mut reply_quote = if quote_available && message.seq > quote_after_seq {
-                                Some(quote_key.as_str())
-                            } else {
-                                None
-                            };
-                            let mut queued = 0usize;
-                            if !extraction.text.trim().is_empty() {
-                                let quote = reply_quote.take().unwrap_or("");
-                                quote_available &= quote.is_empty();
-                                quote_used |= !quote.is_empty();
-                                queue_text(&tx, id, &key,
-                                    &crate::domain::channels::text::reply(&title, &name, &extraction.text),
-                                    context_token, quote)?;
-                                queued += 1;
-                            }
-                            let mut skipped: Vec<String> = Vec::new();
-                            let dropped = extraction.dropped;
-                            for media in extraction.media {
-                                let path = match outbox_media_path(&workspace, &attachments, &media.path, media.kind) {
-                                    Ok(path) => path,
-                                    Err(reason) => {
-                                        skipped.push(reason.describe(&media.path));
-                                        continue;
-                                    }
-                                };
-                                let media = ChannelMedia {
-                                    path: path.to_string_lossy().into_owned(),
-                                    kind: media.kind,
-                                };
-                                let quote = reply_quote.take().unwrap_or("");
-                                quote_available &= quote.is_empty();
-                                quote_used |= !quote.is_empty();
-                                queue_media(&tx, id, &key, queued, &media, context_token, quote)?;
-                                queued += 1;
-                            }
-                            if dropped > 0 {
-                                skipped.push(format!(
-                                    "另有 {dropped} 个附件超过单条最多 {} 个的上限，未发送",
-                                    crate::domain::channels::attachments::MAX_MEDIA
-                                ));
-                            }
-                            if !skipped.is_empty() {
-                                let notice = crate::domain::channels::attachments::skipped_notice(&skipped);
-                                let quote = reply_quote.take().unwrap_or("");
-                                quote_available &= quote.is_empty();
-                                quote_used |= !quote.is_empty();
-                                queue_text(&tx, id, &format!("{key}:skipped"), &notice, context_token, quote)?;
-                            }
+                            let quote = (quote_available && message.seq > quote_after_seq)
+                                .then_some(quote_key.as_str());
+                            let used = ReplyOutbox {
+                                conn: &tx, id, context_token, workspace: &workspace, attachments: &attachments,
+                            }.queue(&key, &title, &name, &message.content, quote)?;
+                            quote_available &= !used;
+                            quote_used |= used;
                         }
                         tx.execute(
                             "UPDATE channel_subscriptions SET cursor=?3 WHERE channel_id=?1 AND conversation_id=?2",
@@ -721,6 +695,123 @@ impl Store {
             conn.execute("UPDATE channel_inbox SET status='interrupted',payload='{}' WHERE status IN ('processing','running')",[])?;
             Ok(())
         }).await
+    }
+}
+
+/// Cron results use the normal outbox without subscribing the channel to the new chat.
+pub(super) fn queue_cron_result(
+    conn: &Connection,
+    channel_id: Uuid,
+    execution_id: Uuid,
+    status: &str,
+    workspace: &std::path::Path,
+    attachments: &std::path::Path,
+) -> AppResult<()> {
+    let channel = notification_channel(conn, channel_id)?;
+    let key = format!("cron:{execution_id}");
+    let context = &channel.context_token;
+    if status == "completed" {
+        // Only the final public reply, after any group delegation has settled.
+        let reply: Option<(String, String)> = conn
+            .query_row(
+                "SELECT COALESCE(a.name, e.agent_name, '智能体'), m.content
+             FROM scheduled_task_executions e
+             JOIN conversation_messages m ON m.conversation_id = e.conversation_id
+             LEFT JOIN agents a ON a.id = m.agent_id
+             WHERE e.id = ?1 AND m.role = 'assistant' AND m.status = 'done'
+               AND m.system_event_json IS NULL AND trim(m.content) != ''
+               AND (m.tool_calls_json IS NULL OR m.tool_calls_json IN ('[]', 'null'))
+             ORDER BY m.seq DESC LIMIT 1",
+                [execution_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((name, content)) = reply {
+            ReplyOutbox { conn, id: channel_id, context_token: context, workspace, attachments }
+                .queue(&key, "定时任务执行完成", &name, &content, None)?;
+            return Ok(());
+        }
+    }
+    // Provider errors and internal tool output stay in the local execution history.
+    let notice = match status {
+        "completed" => "定时任务已完成，没有可发送的回复。",
+        "cancelled" => "定时任务已取消。",
+        _ => "定时任务执行失败，请在 WeiAgent 中查看详情。",
+    };
+    queue_text(conn, channel_id, &key, notice, context, "")
+}
+
+struct ReplyOutbox<'a> {
+    conn: &'a Connection,
+    id: Uuid,
+    context_token: &'a str,
+    workspace: &'a std::path::Path,
+    attachments: &'a std::path::Path,
+}
+
+impl ReplyOutbox<'_> {
+    /// Returns whether the inbound quote was attached to an outgoing item.
+    fn queue(
+        &self,
+        key: &str,
+        title: &str,
+        name: &str,
+        content: &str,
+        mut quote: Option<&str>,
+    ) -> AppResult<bool> {
+        let had_quote = quote.is_some();
+        let extraction = crate::domain::channels::attachments::extract(content);
+        let mut queued = 0;
+        if !extraction.text.trim().is_empty() {
+            queue_text(
+                self.conn,
+                self.id,
+                key,
+                &crate::domain::channels::text::reply(title, name, &extraction.text),
+                self.context_token,
+                quote.take().unwrap_or(""),
+            )?;
+            queued += 1;
+        }
+        let mut skipped = Vec::new();
+        for mut media in extraction.media {
+            match outbox_media_path(self.workspace, self.attachments, &media.path, media.kind) {
+                Ok(path) => media.path = path.to_string_lossy().into_owned(),
+                Err(reason) => {
+                    skipped.push(reason.describe(&media.path));
+                    continue;
+                }
+            }
+            queue_media(
+                self.conn,
+                self.id,
+                key,
+                queued,
+                &media,
+                self.context_token,
+                quote.take().unwrap_or(""),
+            )?;
+            queued += 1;
+        }
+        if extraction.dropped > 0 {
+            skipped.push(format!(
+                "另有 {} 个附件超过单条最多 {} 个的上限，未发送",
+                extraction.dropped,
+                crate::domain::channels::attachments::MAX_MEDIA
+            ));
+        }
+        if !skipped.is_empty() {
+            let notice = crate::domain::channels::attachments::skipped_notice(&skipped);
+            queue_text(
+                self.conn,
+                self.id,
+                &format!("{key}:skipped"),
+                &notice,
+                self.context_token,
+                quote.take().unwrap_or(""),
+            )?;
+        }
+        Ok(had_quote && quote.is_none())
     }
 }
 

@@ -10,7 +10,7 @@ use crate::{
         CreateConversationRequest, UpdateConversationRequest,
     },
     error::{AppError, AppResult},
-    storage::{conversation_db, store::Store},
+    storage::{conversation_attachments::local_attachment_paths, conversation_db, store::Store},
 };
 
 impl Store {
@@ -125,6 +125,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn read_conversation_messages(
         &self,
         conversation_id: Uuid,
@@ -197,7 +198,7 @@ impl Store {
     pub(crate) async fn cleanup_removed_generated_attachments(
         &self,
         conversation_id: Uuid,
-        removed_messages: &[ChatMessage],
+        removed_files: &[String],
     ) {
         let generated_dir = self
             .attachments_dir
@@ -216,37 +217,27 @@ impl Store {
             }
         };
 
-        let retained_paths: HashSet<String> =
-            match self.read_conversation_messages(conversation_id).await {
-                Ok(messages) => messages
-                    .iter()
-                    .flat_map(|message| message.attachments.iter())
-                    .filter_map(|attachment| match &attachment.source {
-                        crate::domain::ImageSource::Local { path } => {
-                            Some(crate::fsutil::path_identity_key(&PathBuf::from(path)))
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-                Err(AppError::NotFound) => HashSet::new(),
-                Err(error) => {
-                    tracing::warn!(
-                        conversation_id = %conversation_id,
-                        error = %error,
-                        "failed to inspect remaining messages before generated image cleanup"
-                    );
-                    return;
-                }
-            };
+        let retained_paths: HashSet<String> = match self
+            .database
+            .read(move |conn| local_attachment_paths(conn, conversation_id, i64::MIN))
+            .await
+        {
+            Ok(paths) => paths
+                .iter()
+                .map(|path| crate::fsutil::path_identity_key(std::path::Path::new(path)))
+                .collect(),
+            Err(error) => {
+                tracing::warn!(
+                    conversation_id = %conversation_id,
+                    error = %error,
+                    "failed to inspect remaining messages before generated image cleanup"
+                );
+                return;
+            }
+        };
 
         let mut removed_paths = HashSet::new();
-        for attachment in removed_messages
-            .iter()
-            .flat_map(|message| message.attachments.iter())
-        {
-            let crate::domain::ImageSource::Local { path } = &attachment.source else {
-                continue;
-            };
+        for path in removed_files {
             let candidate = PathBuf::from(path);
             let resolved = match fs::canonicalize(&candidate).await {
                 Ok(path) => path,
@@ -316,6 +307,7 @@ impl Store {
             .await
     }
 
+    #[cfg(test)]
     pub async fn read_context_checkpoint(
         &self,
         conversation_id: Uuid,

@@ -203,7 +203,7 @@
   min-width: 0;
 }
 
-.scheduling-fields-grid > .form-field:first-child {
+.scheduling-conversation {
   grid-column: 1 / -1;
 }
 
@@ -506,10 +506,6 @@
 
   .scheduling-fields-grid {
     grid-template-columns: 1fr;
-  }
-
-  .scheduling-fields-grid > .form-field:first-child {
-    grid-column: auto;
   }
 
   .scheduling-editor {

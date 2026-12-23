@@ -249,62 +249,62 @@ pub(crate) fn openai_image_url(attachment: &ImageAttachment) -> String {
 }
 
 pub(crate) fn select_context_messages(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
-    let groups = context_message_groups(messages);
-    let mut selected_groups = Vec::new();
-    let mut bytes = 0_usize;
-    let mut count = 0_usize;
-
-    for group in groups.iter().rev() {
-        let group_len = group.len();
-        let group_bytes = group
-            .iter()
-            .map(|message| context_message_bytes(message))
-            .sum();
-        if count.saturating_add(group_len) > MAX_CONTEXT_MESSAGES
-            || bytes.saturating_add(group_bytes) > MAX_CONTEXT_MESSAGE_BYTES
-        {
+    // Walk only the active suffix, pairing each tool batch with its owner.
+    let mut selected = Vec::with_capacity(messages.len().min(MAX_CONTEXT_MESSAGES));
+    let mut bytes = 0;
+    let mut end = messages.len();
+    while end > 0 && selected.len() < MAX_CONTEXT_MESSAGES {
+        let mut start = end - 1;
+        while messages[start].role == ChatRole::Tool && start > 0 {
+            start -= 1;
+        }
+        let owner = &messages[start];
+        if owner.role == ChatRole::Tool {
             break;
         }
-        bytes += group_bytes;
-        count += group_len;
-        selected_groups.push(group);
+        let group = if owner.role == ChatRole::Assistant && owner.tool_calls.is_some() {
+            &messages[start..end]
+        } else {
+            // Ignore orphaned tool replies, as required by the model protocol.
+            std::slice::from_ref(owner)
+        };
+        if selected.len() + group.len() > MAX_CONTEXT_MESSAGES {
+            break;
+        }
+        bytes += group.iter().map(context_message_bytes).sum::<usize>();
+        if bytes > MAX_CONTEXT_MESSAGE_BYTES {
+            break;
+        }
+        selected.extend(group.iter().rev());
+        end = start;
     }
-
-    let mut selected = Vec::new();
-    for group in selected_groups.into_iter().rev() {
-        selected.extend(group.iter().copied());
-    }
-
     if let Some(first_user) = selected
         .iter()
-        .position(|message| message.role.as_openai_role() == "user")
+        .rposition(|message| message.role == ChatRole::User)
     {
-        selected.drain(..first_user);
+        selected.truncate(first_user + 1);
     }
+    selected.reverse();
     selected
 }
 
-fn context_message_groups(messages: &[ChatMessage]) -> Vec<Vec<&ChatMessage>> {
-    let mut groups = Vec::new();
-    let mut index = 0;
-    while index < messages.len() {
-        let message = &messages[index];
-        if message.role.as_openai_role() == "assistant" && message.tool_calls.is_some() {
-            let mut group = vec![message];
-            index += 1;
-            while index < messages.len() && messages[index].role.as_openai_role() == "tool" {
-                group.push(&messages[index]);
-                index += 1;
-            }
-            groups.push(group);
-        } else if message.role.as_openai_role() == "tool" {
-            index += 1;
-        } else {
-            groups.push(vec![message]);
-            index += 1;
+/// Count escaped JSON bytes without materializing another copy of potentially
+/// multi-megabyte tool arguments or response items.
+pub(crate) fn json_bytes(value: &serde_json::Value) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
-    groups
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)
+        .expect("writing JSON values to a byte counter cannot fail");
+    counter.0
 }
 
 fn context_message_bytes(message: &ChatMessage) -> usize {
@@ -312,7 +312,7 @@ fn context_message_bytes(message: &ChatMessage) -> usize {
         + message
             .openai_response_items
             .iter()
-            .map(|item| item.to_string().len())
+            .map(json_bytes)
             .sum::<usize>()
         + message
             .attachments
@@ -327,10 +327,7 @@ fn context_message_bytes(message: &ChatMessage) -> usize {
             .tool_call_id
             .as_ref()
             .map_or(0, |tool_call_id| tool_call_id.len())
-        + message
-            .tool_calls
-            .as_ref()
-            .map_or(0, |tool_calls| tool_calls.to_string().len())
+        + message.tool_calls.as_ref().map_or(0, json_bytes)
 }
 
 #[derive(Debug, Deserialize)]
@@ -583,6 +580,20 @@ mod tests {
             shortcut_actions: Vec::new(),
             system_event: None,
         }
+    }
+
+    #[test]
+    fn context_skips_orphans_and_does_not_split_a_group_at_the_count_limit() {
+        let mut owner = message(ChatRole::Assistant, "");
+        owner.tool_calls = Some(json!([{"id":"1"}]));
+        let mut messages = vec![owner, message(ChatRole::Tool, "answer")];
+        messages.extend((0..MAX_CONTEXT_MESSAGES - 1).map(|_| message(ChatRole::User, "newer")));
+        messages.push(message(ChatRole::Tool, "orphan"));
+        let selected = select_context_messages(&messages);
+        assert_eq!(selected.len(), MAX_CONTEXT_MESSAGES - 1);
+        assert_eq!(selected[0].id, messages[2].id);
+        let escaped = json!({"键":["\n", "\"", "\\"]});
+        assert_eq!(json_bytes(&escaped), escaped.to_string().len());
     }
 
     #[test]

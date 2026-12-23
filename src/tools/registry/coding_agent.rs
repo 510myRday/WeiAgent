@@ -764,7 +764,7 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
         }
     }
 
-    match args.action {
+    let target = match args.action {
         CodingAgentAction::Cancel => {
             let Some(binding) = binding else {
                 return Ok(missing_thread_blocked(
@@ -813,142 +813,79 @@ async fn execute_inner(arguments: Value, context: &ToolExecutionContext) -> AppR
             };
             return wait_for_binding(context, server_id, &mut binding, timeout_seconds, true).await;
         }
-        CodingAgentAction::Continue => {
-            let Some(mut binding) = binding else {
-                return Ok(missing_thread_blocked(
-                    "This conversation has no T3 thread to continue for the selected project",
-                    &project.id,
-                ));
-            };
+        CodingAgentAction::New => Some(CodingAgentThreadTarget::New),
+        CodingAgentAction::Continue => Some(CodingAgentThreadTarget::Continue),
+        CodingAgentAction::Auto => thread,
+    };
+
+    let task = task.expect("validated above");
+    match target {
+        Some(CodingAgentThreadTarget::New) => binding = None,
+        Some(CodingAgentThreadTarget::Continue) if binding.is_none() => {
+            return Ok(missing_thread_blocked(
+                "This conversation has no T3 thread to continue for the selected project",
+                &project.id,
+            ));
+        }
+        Some(CodingAgentThreadTarget::Id(thread_id)) => {
             reject_thread_config_override(&args)?;
-            let task = task.expect("validated above");
-            return send_and_wait(
-                context,
+            let title = inspect_thread_for_send(context, server_id, &project.id, &thread_id)
+                .await?
+                .unwrap_or_else(|| "T3 Code thread".to_string());
+            let explicit = explicit_thread_binding(
+                context.conversation_id,
                 server_id,
-                &mut binding,
-                task,
-                timeout_seconds,
-                true,
-            )
-            .await;
+                &project.id,
+                &thread_id,
+                title,
+            );
+            context.store.upsert_coding_agent_thread(&explicit).await?;
+            binding = Some(explicit);
         }
-        CodingAgentAction::New => {
-            let task = task.expect("validated above");
-            return launch_new_delegate(
-                context,
-                server_id,
-                &project,
-                &task,
-                &args,
-                &config,
-                &capabilities,
-                &runtime_mode,
-                timeout_seconds,
-            )
-            .await;
-        }
-        CodingAgentAction::Auto => match thread {
-            Some(CodingAgentThreadTarget::New) => {
-                let task = task.expect("validated above");
-                return launch_new_delegate(
-                    context,
-                    server_id,
-                    &project,
-                    &task,
-                    &args,
-                    &config,
-                    &capabilities,
-                    &runtime_mode,
-                    timeout_seconds,
-                )
-                .await;
-            }
-            Some(CodingAgentThreadTarget::Continue) => {
-                let Some(mut binding) = binding else {
-                    return Ok(missing_thread_blocked(
-                        "This conversation has no T3 thread to continue for the selected project",
-                        &project.id,
-                    ));
-                };
-                reject_thread_config_override(&args)?;
-                let task = task.expect("validated above");
-                return send_and_wait(
-                    context,
-                    server_id,
-                    &mut binding,
-                    task,
-                    timeout_seconds,
-                    true,
-                )
-                .await;
-            }
-            Some(CodingAgentThreadTarget::Id(thread_id)) => {
-                reject_thread_config_override(&args)?;
-                let title = inspect_thread_for_send(context, server_id, &project.id, &thread_id)
-                    .await?
-                    .unwrap_or_else(|| "T3 Code thread".to_string());
-                let mut binding = explicit_thread_binding(
-                    context.conversation_id,
-                    server_id,
-                    &project.id,
-                    &thread_id,
-                    title,
-                );
-                context.store.upsert_coding_agent_thread(&binding).await?;
-                let task = task.expect("validated above");
-                return send_and_wait(
-                    context,
-                    server_id,
-                    &mut binding,
-                    task,
-                    timeout_seconds,
-                    true,
-                )
-                .await;
-            }
-            None => {
-                if let Some(mut binding) = binding {
-                    reject_thread_config_override(&args)?;
-                    let task = task.expect("validated above");
-                    return send_and_wait(
-                        context,
-                        server_id,
-                        &mut binding,
-                        task,
-                        timeout_seconds,
-                        true,
-                    )
-                    .await;
-                }
-                let task = task.expect("validated above");
-                return launch_new_delegate(
-                    context,
-                    server_id,
-                    &project,
-                    &task,
-                    &args,
-                    &config,
-                    &capabilities,
-                    &runtime_mode,
-                    timeout_seconds,
-                )
-                .await;
-            }
-        },
+        _ if binding.is_some() => reject_thread_config_override(&args)?,
+        _ => {}
     }
+    if let Some(mut binding) = binding {
+        return send_and_wait(
+            context,
+            server_id,
+            &mut binding,
+            task,
+            timeout_seconds,
+            true,
+        )
+        .await;
+    }
+    let launch = DelegateLaunch {
+        project,
+        task,
+        runtime_mode,
+        timeout_seconds,
+    };
+    launch_new_delegate(context, server_id, launch, &args, &config, &capabilities).await
+}
+
+struct DelegateLaunch {
+    project: CodingAgentProject,
+    task: String,
+    runtime_mode: CodingAgentRuntimeMode,
+    timeout_seconds: u64,
 }
 
 async fn launch_new_delegate(
     context: &ToolExecutionContext,
     server_id: Uuid,
-    project: &CodingAgentProject,
-    task: &str,
+    launch: DelegateLaunch,
     args: &CodingAgentArgs,
     config: &CodingAgentToolConfig,
     capabilities: &CodingAgentCapabilities,
-    runtime_mode: &CodingAgentRuntimeMode,
-    timeout_seconds: u64,
 ) -> AppResult<ToolResult> {
+    let DelegateLaunch {
+        ref project,
+        ref task,
+        ref runtime_mode,
+        timeout_seconds,
+    } = launch;
     let live_config = context
         .store
         .read_agent_tools_settings(context.agent_id)
@@ -1090,12 +1027,12 @@ fn validate_thread_project_response(
             "T3 returned a different thread id".to_string(),
         ));
     }
-    if let Some(actual_project_id) = thread.get("projectId").and_then(Value::as_str) {
-        if actual_project_id != project_id {
-            return Err(AppError::BadRequest(format!(
-                "T3 thread '{thread_id}' belongs to project '{actual_project_id}', not '{project_id}'"
-            )));
-        }
+    if let Some(actual_project_id) = thread.get("projectId").and_then(Value::as_str)
+        && actual_project_id != project_id
+    {
+        return Err(AppError::BadRequest(format!(
+            "T3 thread '{thread_id}' belongs to project '{actual_project_id}', not '{project_id}'"
+        )));
     }
     Ok(thread
         .get("title")
@@ -1645,10 +1582,9 @@ async fn finish_thread(
         .get("activeRunId")
         .and_then(Value::as_str)
         .or_else(|| thread.get("latestRunId").and_then(Value::as_str))
+        && binding.last_run_id.is_none()
     {
-        if binding.last_run_id.is_none() {
-            binding.last_run_id = Some(run_id.to_string());
-        }
+        binding.last_run_id = Some(run_id.to_string());
     }
     context.store.upsert_coding_agent_thread(binding).await?;
 

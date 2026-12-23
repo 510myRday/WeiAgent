@@ -1,13 +1,16 @@
 use std::collections::HashSet;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{Store, conversation_db};
+use super::{
+    Store, conversation_db,
+    sql_util::{parse_datetime, text_column},
+};
 use crate::{
     domain::{
-        Conversation, CreateConversationRequest,
+        Conversation, CreateConversationRequest, ImageAttachment,
         groups::{ChatGroup, GroupDispatch, GroupRunContext, SaveGroupRequest},
     },
     error::{AppError, AppResult},
@@ -147,7 +150,77 @@ fn read_dispatch(conn: &Connection, id: Uuid) -> AppResult<GroupDispatch> {
     Ok(serde_json::from_str(&json)?)
 }
 
+/// Older dispatches may lack a user message id. Preserve their original
+/// whole-session fallback, but never use a boundary from a different session.
+fn dispatch_start(conn: &Connection, id: Uuid, start: Option<Uuid>) -> AppResult<i64> {
+    conversation_db::ensure_conversation_exists(conn, id)?;
+    let Some(start) = start else {
+        return Ok(i64::MIN);
+    };
+    Ok(conn
+        .query_row(
+            "SELECT seq FROM conversation_messages WHERE conversation_id = ?1 AND id = ?2",
+            params![id.to_string(), start.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(i64::MIN))
+}
+
 impl Store {
+    pub(crate) async fn dispatch_images(
+        &self,
+        id: Uuid,
+        start: Option<Uuid>,
+    ) -> AppResult<Vec<ImageAttachment>> {
+        self.database
+            .read(move |conn| {
+                let start = dispatch_start(conn, id, start)?;
+                let mut stmt = conn.prepare_cached(
+                    "SELECT attachments_json FROM conversation_messages WHERE conversation_id = ?1
+                 AND seq >= ?2 AND role = 'assistant' AND attachments_json <> '[]' ORDER BY seq",
+                )?;
+                let mut rows = stmt.query(params![id.to_string(), start])?;
+                let mut images = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let json = text_column(row, 0)?;
+                    images.extend(serde_json::from_str::<Vec<ImageAttachment>>(json)?);
+                }
+                Ok(images)
+            })
+            .await
+    }
+
+    pub(crate) async fn dispatch_reply(
+        &self,
+        id: Uuid,
+        start: Option<Uuid>,
+    ) -> AppResult<(Option<String>, Option<DateTime<Utc>>)> {
+        self.database
+            .read(move |conn| {
+                let start = dispatch_start(conn, id, start)?;
+                let mut stmt = conn.prepare_cached(
+                    "SELECT created_at, CASE WHEN tool_calls_json IS NULL THEN content END
+                 FROM conversation_messages WHERE conversation_id = ?1 AND seq >= ?2
+                 AND role = 'assistant' ORDER BY seq DESC",
+                )?;
+                let mut rows = stmt.query(params![id.to_string(), start])?;
+                let mut timestamp = None;
+                while let Some(row) = rows.next()? {
+                    if timestamp.is_none() {
+                        timestamp = Some(parse_datetime(text_column(row, 0)?, "created_at")?);
+                    }
+                    if let Some(content) = row.get::<_, Option<String>>(1)?
+                        && !content.trim().is_empty()
+                    {
+                        return Ok((Some(content), timestamp));
+                    }
+                }
+                Ok((None, timestamp))
+            })
+            .await
+    }
+
     pub async fn list_groups(&self) -> AppResult<Vec<ChatGroup>> {
         self.database.read(|conn| {
             let mut stmt = conn.prepare("SELECT payload FROM chat_groups ORDER BY json_extract(payload, '$.updated_at') DESC")?;
@@ -377,7 +450,10 @@ impl Store {
                          WHERE conversation_id = ?1 AND child_conversation_id = ?2
                          ORDER BY rowid DESC
                          LIMIT 1",
-                        params![conversation_id.to_string(), child_conversation_id.to_string()],
+                        params![
+                            conversation_id.to_string(),
+                            child_conversation_id.to_string()
+                        ],
                         |row| row.get(0),
                     )
                     .optional()?;

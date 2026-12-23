@@ -4,7 +4,6 @@ use crate::{
     domain::channels::Channel,
     error::{AppError, AppResult},
 };
-use async_trait::async_trait;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -13,13 +12,11 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(10);
 const TICKET_LIFETIME: Duration = Duration::from_secs(300);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[async_trait]
 trait Transport {
     async fn ticket(&self, channel: &Channel) -> AppResult<Option<String>>;
     async fn send(&self, channel: &Channel, ticket: &str, typing: bool) -> AppResult<()>;
 }
 
-#[async_trait]
 impl Transport for reqwest::Client {
     async fn ticket(&self, channel: &Channel) -> AppResult<Option<String>> {
         tokio::time::timeout(REQUEST_TIMEOUT, weixin::typing_ticket(self, channel))
@@ -200,7 +197,6 @@ mod tests {
         missing_ticket: AtomicBool,
     }
 
-    #[async_trait]
     impl Transport for MockTransport {
         async fn ticket(&self, channel: &Channel) -> AppResult<Option<String>> {
             self.events

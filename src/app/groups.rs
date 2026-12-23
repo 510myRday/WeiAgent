@@ -147,44 +147,34 @@ async fn available_image_inputs(
     state: &AppState,
     conversation_id: Uuid,
     current_attachments: &[ImageAttachment],
-) -> AppResult<Vec<(ImageAttachment, &'static str)>> {
-    let history = state
-        .store
-        .read_conversation_messages(conversation_id)
-        .await?;
+) -> AppResult<Vec<(crate::storage::ImageSummary, &'static str)>> {
     let mut seen = HashSet::new();
     let mut inputs = Vec::new();
     for attachment in current_attachments {
         if seen.insert(attachment.id.clone()) {
-            inputs.push((attachment.clone(), "current user message"));
+            inputs.push((attachment.into(), "current user message"));
         }
     }
-    for message in history.iter().rev() {
-        for attachment in message.attachments.iter().rev() {
-            if inputs.len() >= MAX_AVAILABLE_IMAGE_INPUTS {
-                break;
-            }
-            if seen.insert(attachment.id.clone()) {
-                let origin = match message.role {
-                    ChatRole::User => "conversation user message",
-                    ChatRole::Assistant => "conversation output",
-                    ChatRole::Tool => "tool output",
-                };
-                inputs.push((attachment.clone(), origin));
-            }
-        }
-        if inputs.len() >= MAX_AVAILABLE_IMAGE_INPUTS {
-            break;
-        }
+    let recent = state
+        .store
+        .recent_images(conversation_id, seen, MAX_AVAILABLE_IMAGE_INPUTS)
+        .await?;
+    for (role, image) in recent {
+        let origin = match role {
+            ChatRole::User => "conversation user message",
+            ChatRole::Assistant => "conversation output",
+            ChatRole::Tool => "tool output",
+        };
+        inputs.push((image, origin));
     }
     Ok(inputs)
 }
 
-fn describe_image_input(image: &ImageAttachment, origin: &str) -> String {
-    let source = match &image.source {
-        ImageSource::Base64 { .. } => "source=inline attachment".to_string(),
-        ImageSource::Url { url } => format!("url={url}"),
-        ImageSource::Local { path } => format!("path={path}"),
+fn describe_image_input(image: &crate::storage::ImageSummary, origin: &str) -> String {
+    let source = match (&image.path, &image.url) {
+        (Some(path), _) => format!("path={path}"),
+        (_, Some(url)) => format!("url={url}"),
+        _ => "source=inline attachment".to_string(),
     };
     let name = serde_json::to_string(&image.name).unwrap_or_else(|_| "\"?\"".into());
     format!(
@@ -278,7 +268,13 @@ async fn delegate_attachments(
     }
     let history = state
         .store
-        .read_conversation_messages(conversation_id)
+        .matching_images(
+            conversation_id,
+            requested
+                .iter()
+                .map(|v| clean_image_reference(v).to_owned())
+                .collect(),
+        )
         .await?;
     let workspace_root = tokio::fs::canonicalize(&state.store.terminal_workspace_dir)
         .await
@@ -289,16 +285,12 @@ async fn delegate_attachments(
 async fn resolve_image_values(
     requested: &[String],
     current_attachments: &[ImageAttachment],
-    history: &[ChatMessage],
+    history: &[ImageAttachment],
     workspace_root: &Path,
 ) -> AppResult<Vec<ImageAttachment>> {
     let mut by_id = HashMap::new();
     let mut by_name: HashMap<&str, Vec<&ImageAttachment>> = HashMap::new();
-    for attachment in current_attachments.iter().chain(
-        history
-            .iter()
-            .flat_map(|message| message.attachments.iter()),
-    ) {
+    for attachment in current_attachments.iter().chain(history) {
         by_id.entry(attachment.id.as_str()).or_insert(attachment);
         by_name
             .entry(attachment.name.as_str())
@@ -811,22 +803,14 @@ async fn projection(state: &AppState, d: &GroupDispatch) -> AppResult<ChatMessag
     } else {
         ChatMessageStatus::Failed
     };
-    if let Ok(history) = state
+    // Keep the child's original artifact paths without copying tool protocol.
+    match state
         .store
-        .read_conversation_messages(d.child_conversation_id)
+        .dispatch_images(d.child_conversation_id, d.child_user_message_id)
         .await
     {
-        // Generated artifacts belong to the child session. Keep their original
-        // source paths; do not duplicate tool protocol or token accounting.
-        let start = d
-            .child_user_message_id
-            .and_then(|id| history.iter().position(|m| m.id == id))
-            .unwrap_or(0);
-        result.attachments = history[start..]
-            .iter()
-            .filter(|m| m.role == ChatRole::Assistant)
-            .flat_map(|m| m.attachments.clone())
-            .collect();
+        Ok(images) => result.attachments = images,
+        Err(error) => tracing::warn!(%error, dispatch_id = %d.id, "failed to load child artifacts"),
     }
     state
         .store
@@ -841,27 +825,11 @@ async fn finish_child(
     status: AgentRunStatus,
     error: Option<String>,
 ) -> AppResult<GroupDispatch> {
-    let history = state
+    let (fallback, reported_at) = state
         .store
-        .read_conversation_messages(d.child_conversation_id)
+        .dispatch_reply(d.child_conversation_id, d.child_user_message_id)
         .await?;
-    let start = d
-        .child_user_message_id
-        .and_then(|id| history.iter().position(|m| m.id == id))
-        .unwrap_or(0);
-    let fallback = history[start..]
-        .iter()
-        .rev()
-        .find(|m| {
-            m.role == ChatRole::Assistant && m.tool_calls.is_none() && !m.content.trim().is_empty()
-        })
-        .map(|m| m.content.clone());
-    let reported_at = history[start..]
-        .iter()
-        .rev()
-        .find(|m| m.role == ChatRole::Assistant)
-        .map(|m| m.created_at)
-        .unwrap_or_else(Utc::now);
+    let reported_at = reported_at.unwrap_or_else(Utc::now);
     state
         .store
         .update_group_dispatch(d.id, move |d| {
@@ -1550,13 +1518,7 @@ mod tests {
                 data: STANDARD.encode(png_bytes()),
             },
         );
-        let mut history_message = message(
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            ChatRole::User,
-            "previous".into(),
-        );
-        history_message.attachments = vec![attachment(
+        let history = vec![attachment(
             "historical",
             "historical.png",
             ImageSource::Url {
@@ -1572,7 +1534,7 @@ mod tests {
                 "source-poster.png".into(),
             ],
             std::slice::from_ref(&current),
-            &[history_message],
+            &history,
             &workspace_root,
         )
         .await
@@ -1684,9 +1646,7 @@ mod tests {
         );
         assert!(parse_group_session(&json!({"session": "not-a-uuid"})).is_err());
         assert!(parse_group_session(&json!({"session": 42})).is_err());
-        assert!(
-            parse_group_session(&json!({"dispatch_id": "x", "session": "new"})).is_err()
-        );
+        assert!(parse_group_session(&json!({"dispatch_id": "x", "session": "new"})).is_err());
     }
 
     async fn group_fixture() -> (tempfile::TempDir, Store, ChatGroup, Uuid, Uuid) {
@@ -1740,7 +1700,14 @@ mod tests {
         child_id: Uuid,
         direct: bool,
     ) {
-        let dispatch = new_dispatch(context, agent_id, child_id, "past task".into(), direct, vec![]);
+        let dispatch = new_dispatch(
+            context,
+            agent_id,
+            child_id,
+            "past task".into(),
+            direct,
+            vec![],
+        );
         store.insert_group_dispatch(dispatch).await.unwrap();
     }
 
@@ -1757,17 +1724,15 @@ mod tests {
             dispatch_id: None,
         };
 
-        let (new_child, new_reused) = resolve_group_child(
-            &store,
-            &context,
-            agent_a,
-            "new task",
-            GroupSession::New,
-        )
-        .await
-        .unwrap();
+        let (new_child, new_reused) =
+            resolve_group_child(&store, &context, agent_a, "new task", GroupSession::New)
+                .await
+                .unwrap();
         assert!(!new_reused);
-        assert_eq!(store.get_conversation(new_child).await.unwrap().id, new_child);
+        assert_eq!(
+            store.get_conversation(new_child).await.unwrap().id,
+            new_child
+        );
 
         let (_no_history_child, no_history_reused) = resolve_group_child(
             &store,

@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use super::serde_defaults::deserialize_some;
 
 pub const DEFAULT_DAILY_DIGEST_TIME: &str = "21:30";
 pub const MAX_TASK_TITLE_CHARS: usize = 200;
@@ -186,15 +188,6 @@ pub struct NewAssistantTask {
     pub executor_agent_id: Option<Uuid>,
     pub executor_group_id: Option<Uuid>,
     pub default_instruction: String,
-}
-
-/// Distinguishes an omitted field from an explicit JSON `null`.
-fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
