@@ -16,6 +16,7 @@ import {
 import type {
   Agent,
   AppSettings,
+  AssistantTaskView,
   Conversation,
   ChatGroup,
   GroupDispatch,
@@ -41,7 +42,7 @@ import { DEFAULT_CONTEXT_SIZE } from '../../modelDefaults';
 import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { AgentListItem, useAgentList, agentDisplayName } from '../../components/AgentListItem';
-import { Button, IconButton, ListItem, PaneHeader, SearchInput, useDismissiblePopover, useFeedback } from '../../components/ui';
+import { Button, IconButton, ListItem, PaneHeader, SearchInput, Tabs, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { Menu } from '../../components/ui/Menu';
 import {
   ChatComposer,
@@ -70,6 +71,9 @@ interface ChatPanelProps {
   providers: ModelProvider[];
   isVisible: boolean;
   mode?: 'agents' | 'groups';
+  onModeChange?: (mode: 'chat' | 'groups') => void;
+  chatUnreadCount?: number;
+  groupUnreadCount?: number;
   activeAgentId: string;
   onAgentChange: (id: string) => void;
   onAgentEdit: (id: string, payload: UpdateAgentPayload) => Promise<Agent>;
@@ -90,7 +94,7 @@ interface ChatPanelProps {
   onUnreadCountChange: (count: number) => void;
   onGroupUnreadCountChange?: (count: number) => void;
   onOpenConversation?: (agentId: string, conversationId: string) => void;
-  onOpenTasks?: (view?: 'today' | 'inbox' | 'done' | 'all') => void;
+  onOpenTasks?: (view?: AssistantTaskView) => void;
 }
 
 type ModelOption = {
@@ -166,6 +170,7 @@ export function ChatPanel({
   onUnreadCountChange,
   onGroupUnreadCountChange,
   onOpenConversation,
+  onModeChange, chatUnreadCount, groupUnreadCount,
   onOpenTasks,
 }: ChatPanelProps) {
   const { t, locale } = useI18n();
@@ -867,14 +872,11 @@ export function ChatPanel({
     const taskSeq = args.replace(/^[#＃]+/, '').trim();
     if (command === '/tasks' || command === '/任务列表' || command === '/任务清单') {
       const requested = args.toLowerCase();
-      const view = requested === 'today' || requested === '今日' || requested === '今天'
-        ? 'today'
-        : requested === 'done' || requested === '已完成'
-          ? 'done'
-          : !requested || requested === 'all' || requested === '全部'
-            ? 'all'
-            : 'inbox';
-      onOpenTasks?.(view);
+      if (['today', '今日', '今天'].includes(requested)) onOpenTasks?.('today');
+      else if (['automatic', '自动执行'].includes(requested)) onOpenTasks?.('automatic');
+      else if (['done', '已完成'].includes(requested)) onOpenTasks?.('done');
+      else if (['', 'all', '全部'].includes(requested)) onOpenTasks?.('all');
+      else onOpenTasks?.('inbox');
       return true;
     }
     if (command === '/task' || command === '/任务') {
@@ -882,7 +884,7 @@ export function ChatPanel({
         toast.error(t('tasks.commandUsage'));
         return true;
       }
-      void createTaskRequest({ title: args })
+      void createTaskRequest({ title: args, source_conversation_id: activeConversationId || undefined })
         .then((task) => toast.success(t('tasks.commandCreated', { id: task.seq })))
         .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.createFailed')));
       return true;
@@ -911,7 +913,7 @@ export function ChatPanel({
       return true;
     }
     return false;
-  }, [activeAgent, onOpenTasks, t, toast]);
+  }, [activeAgent, activeConversationId, onOpenTasks, t, toast]);
 
   const handleSendMessage = useCallback((
     content: string,
@@ -1195,6 +1197,18 @@ export function ChatPanel({
   return (
     <>
       <section hidden={!isVisible} className="context-pane chat-list-pane" aria-label={t(isGroupMode ? 'group.selectGroup' : 'chat.selectAgent')}>
+        {onModeChange && (
+          <Tabs<'chat' | 'groups'>
+            className="conversation-mode-tabs"
+            label={t('nav.sessions')}
+            value={isGroupMode ? 'groups' : 'chat'}
+            onChange={onModeChange}
+            items={[
+              { key: 'chat', label: t('nav.chat'), count: chatUnreadCount || undefined },
+              { key: 'groups', label: t('nav.groups'), count: groupUnreadCount || undefined },
+            ]}
+          />
+        )}
         {!activeAgent ? (
           <>
             <PaneHeader

@@ -134,13 +134,38 @@ test('does not carry a group transcript into an agent chat after switching modes
 test('groups everyday work before capability management', () => {
   localStorage.setItem('weiagent-locale', 'en');
   const navigate = vi.fn();
-  const { container } = render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
-  expect([...container.querySelectorAll('nav button')].slice(0, 3).map((button) => button.getAttribute('aria-label'))).toEqual(['Chat', 'Group chats', 'To-dos']);
-  const group = screen.getByRole('button', { name: 'Group chats' });
+  const { container } = render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" conversationTab="groups" groupUnreadCount={2} settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
+  expect([...container.querySelectorAll('nav button')].slice(0, 7).map((button) => button.getAttribute('aria-label'))).toEqual(['Chats', 'Tasks', 'Agents', 'Tools', 'Skills', 'Monitor', 'Settings']);
+  const group = screen.getByRole('button', { name: 'Chats' });
   expect(group).toHaveAttribute('aria-current', 'page');
-  expect(screen.getByRole('button', { name: 'Chat' })).not.toHaveAttribute('aria-current');
+  expect(group.querySelector('.nav-unread-dot')).toBeInTheDocument();
   fireEvent.click(group);
   expect(navigate).toHaveBeenCalledWith('groups');
+});
+
+test('quick navigation mirrors the rail and keeps nested chat and task views searchable', async () => {
+  localStorage.setItem('weiagent-locale', 'zh');
+  const navigate = vi.fn();
+  render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" conversationTab="groups" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
+  const open = screen.getByRole('button', { name: '快速前往' });
+  fireEvent.click(open);
+  const dialog = await screen.findByRole('dialog');
+  expect([...dialog.querySelectorAll('.jump-list button')].map(button => button.textContent))
+    .toEqual(['会话', '任务', '智能体', '工具', '技能', '监控', '设置']);
+  const sessions = within(dialog).getByRole('button', { name: '会话' });
+  expect(sessions).toHaveAttribute('aria-current', 'page');
+  fireEvent.click(sessions);
+  expect(navigate).toHaveBeenLastCalledWith('groups');
+  for (const [term, target] of [
+    ['单聊', ['chat']], ['群聊', ['groups']], ['定时任务', ['tasks', 'automatic']],
+    ['待办事项', ['tasks']], ['未完成', ['tasks', 'inbox']], ['已完成', ['tasks', 'done']],
+  ] as const) {
+    fireEvent.click(open);
+    const input = await screen.findByRole('searchbox');
+    fireEvent.change(input, { target: { value: term } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(navigate).toHaveBeenLastCalledWith(...target);
+  }
 });
 
 test('the more menu keeps every management destination and preferences reachable', async () => {
@@ -324,4 +349,15 @@ test('opens the requested group conversation when navigated from a group task ru
   await waitFor(() => expect(onConversationOpened).toHaveBeenCalled());
   expect(api.listConversations).toHaveBeenCalledWith('group:team');
   expect(api.readConversationMessages).toHaveBeenCalledWith('topic-b', undefined, expect.any(Number));
+});
+
+test('switches direct and group conversations with separate unread counts', async () => {
+  localStorage.clear();
+  localStorage.setItem('weiagent-locale', 'en');
+  const onModeChange = vi.fn();
+  render(panel({ mode: 'agents', onModeChange, chatUnreadCount: 2, groupUnreadCount: 3 }));
+  const tabs = within(await screen.findByRole('tablist', { name: 'Chats' }));
+  expect(tabs.getByRole('tab', { name: /Direct\s*2/ })).toHaveAttribute('aria-selected', 'true');
+  fireEvent.click(tabs.getByRole('tab', { name: /Group chats\s*3/ }));
+  expect(onModeChange).toHaveBeenCalledWith('groups');
 });

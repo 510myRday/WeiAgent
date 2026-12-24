@@ -1,13 +1,11 @@
 import type {
   AssistantTask,
   AssistantTaskRun,
-  AssistantTaskSettings,
   AssistantTaskSummary,
   AssistantTaskView,
   CreateTaskPayload,
   UpdateTaskPayload,
   RunTaskPayload,
-  UpdateTaskSettingsPayload,
 } from '../types';
 import { request } from './client';
 
@@ -39,14 +37,6 @@ export function deleteTask(id: string): Promise<void> {
 
 export function taskSummary(): Promise<AssistantTaskSummary> {
   return request('/api/tasks/summary');
-}
-
-export function readTaskSettings(): Promise<AssistantTaskSettings> {
-  return request('/api/tasks/settings');
-}
-
-export function updateTaskSettings(payload: UpdateTaskSettingsPayload): Promise<AssistantTaskSettings> {
-  return request('/api/tasks/settings', { method: 'PUT', body: JSON.stringify(payload) });
 }
 
 export function runTask(id: string, payload: RunTaskPayload = {}): Promise<AssistantTaskRun> {

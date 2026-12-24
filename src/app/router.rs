@@ -95,10 +95,6 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
         .route("/api/tasks", get(tasks::list_tasks).post(tasks::create_task))
         .route("/api/tasks/summary", get(tasks::task_summary))
         .route(
-            "/api/tasks/settings",
-            get(tasks::read_task_settings).put(tasks::update_task_settings),
-        )
-        .route(
             "/api/tasks/{task_id}",
             get(tasks::get_task)
                 .patch(tasks::update_task)

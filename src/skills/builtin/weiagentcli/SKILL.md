@@ -39,7 +39,7 @@ For multi-step work, follow the runtime's `task_planning` protocol when enabled,
 - Skill discovery, selective loading, installation, reload, groups, and access: [references/skills.md](references/skills.md)
 - MCP configuration, tools, refresh, and authentication: [references/mcp.md](references/mcp.md)
 - Proxy configuration, testing, and assignment: [references/proxies.md](references/proxies.md)
-- Inbox tasks, reminders, execution, and settings: [references/tasks.md](references/tasks.md)
+- Inbox tasks, schedules, and execution: [references/tasks.md](references/tasks.md)
 - Heartbeat and Cron selection, binding, timezone, and execution: [references/scheduling.md](references/scheduling.md)
 - Startup, global options, JSON output, files, and troubleshooting: [references/cli-reference.md](references/cli-reference.md)
 

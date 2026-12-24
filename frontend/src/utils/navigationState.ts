@@ -18,7 +18,6 @@ const NAV_KEYS: NavKey[] = [
   'tools',
   'skills',
   'tasks',
-  'scheduling',
   'settings',
 ];
 
@@ -49,7 +48,7 @@ function readNavigationState(): PersistedNavigationState {
     }
     const record = parsed as Record<string, unknown>;
     return {
-      activeNav: isNavKey(record.activeNav) ? record.activeNav : 'chat',
+      activeNav: record.activeNav === 'scheduling' ? 'tasks' : isNavKey(record.activeNav) ? record.activeNav : 'chat',
       mobileView: isMobileView(record.mobileView) ? record.mobileView : 'list',
       activeAgentId: typeof record.activeAgentId === 'string' ? record.activeAgentId : '',
       activeGroupId: typeof record.activeGroupId === 'string' ? record.activeGroupId : '',

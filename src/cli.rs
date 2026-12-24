@@ -91,7 +91,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ProxyCommand,
     },
-    /// Manage the shared task inbox, reminders, and digest settings.
+    /// Manage shared tasks, schedules, and executions.
     #[command(
         long_about = "Manage the shared task inbox across conversations and Agents. Create tasks only at the user's explicit request. Completion requires user confirmation in the task page or /done; this CLI cannot mark tasks done."
     )]
@@ -2454,7 +2454,7 @@ fn parse_interval_seconds(value: &str) -> AppResult<u64> {
 pub enum TaskCommand {
     /// List inbox tasks with optional view, search, and pagination.
     List {
-        #[arg(long, value_parser = ["today", "inbox", "done", "all"], default_value = "inbox")]
+        #[arg(long, value_parser = ["automatic", "today", "inbox", "done", "all"], default_value = "inbox")]
         view: String,
         #[arg(long)]
         search: Option<String>,
@@ -2486,10 +2486,6 @@ pub enum TaskCommand {
         status: Option<String>,
         #[command(flatten)]
         fields: TaskFields,
-        #[arg(long, conflicts_with = "due_at")]
-        clear_due_at: bool,
-        #[arg(long, conflicts_with = "remind_at")]
-        clear_remind_at: bool,
         #[arg(long, conflicts_with = "executor_agent")]
         clear_executor_agent: bool,
     },
@@ -2514,11 +2510,6 @@ pub enum TaskCommand {
         #[arg(long)]
         run: Option<Uuid>,
     },
-    /// Inspect or edit task notification channels and daily digest settings.
-    Settings {
-        #[command(subcommand)]
-        command: TaskSettingsCommand,
-    },
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -2526,57 +2517,31 @@ pub struct TaskFields {
     #[arg(long)]
     notes: Option<String>,
     #[arg(long)]
-    /// Deadline only, without notification; RFC3339, local YYYY-MM-DD HH:MM[:SS], YYYY-MM-DDTHH:MM[:SS], or YYYY-MM-DD (23:59).
-    due_at: Option<String>,
-    #[arg(long)]
-    /// Send reminder to selected task reminder channels; same formats as --due-at (date-only means 09:00).
-    remind_at: Option<String>,
-    #[arg(long)]
     instruction: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "executor_group")]
     executor_agent: Option<Uuid>,
+    #[arg(long)]
+    executor_group: Option<Uuid>,
+    /// Replace the execution plan with a one-time automatic run.
+    #[arg(long, conflicts_with_all = ["cron", "interval", "clear_schedule"])]
+    run_at: Option<String>,
+    /// Five-field calendar schedule, e.g. "0 16 * * 5".
+    #[arg(long, conflicts_with_all = ["interval", "clear_schedule"])]
+    cron: Option<String>,
+    #[arg(long, requires = "cron", allow_hyphen_values = true)]
+    timezone: Option<String>,
+    /// Repeat automatically at this interval, e.g. 15m or 2h.
+    #[arg(long, conflicts_with = "clear_schedule")]
+    interval: Option<String>,
+    /// Reuse this conversation for the new schedule.
+    #[arg(long)]
+    run_conversation: Option<Uuid>,
+    /// Remove the task schedule without deleting the task or its run history.
+    #[arg(long)]
+    clear_schedule: bool,
 }
 
-#[derive(Debug, Clone, Subcommand)]
-pub enum TaskSettingsCommand {
-    /// Show current notification channels and daily digest settings.
-    Show,
-    /// Merge supplied settings with current values (digest time: local HH:MM, default 21:30).
-    Edit {
-        #[arg(long, conflicts_with = "daily_digest_disabled")]
-        daily_digest_enabled: bool,
-        #[arg(long)]
-        daily_digest_disabled: bool,
-        #[arg(long)]
-        daily_digest_time: Option<String>,
-        /// Replace the reminder channels; repeat or separate multiple UUIDs with commas.
-        #[arg(
-            long = "reminder-channel",
-            value_name = "CHANNEL_ID",
-            value_delimiter = ',',
-            conflicts_with = "clear_reminder_channels"
-        )]
-        reminder_channels: Vec<Uuid>,
-        /// Clear all reminder channels, which turns due reminders off.
-        #[arg(long)]
-        clear_reminder_channels: bool,
-    },
-}
-
-struct TaskSettingsEdit<'a> {
-    daily_digest_enabled: bool,
-    daily_digest_disabled: bool,
-    daily_digest_time: Option<&'a str>,
-    reminder_channels: &'a [Uuid],
-    clear_reminder_channels: bool,
-}
-
-fn parse_task_time(
-    value: &str,
-    flag: &str,
-    date_only_hour: u32,
-    date_only_minute: u32,
-) -> AppResult<String> {
+fn parse_task_time(value: &str) -> AppResult<String> {
     use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
     let value = value.trim();
     let parsed = DateTime::parse_from_rfc3339(value)
@@ -2600,13 +2565,13 @@ fn parse_task_time(
         .or_else(|| {
             NaiveDate::parse_from_str(value, "%Y-%m-%d")
                 .ok()
-                .and_then(|date| date.and_hms_opt(date_only_hour, date_only_minute, 0))
+                .and_then(|date| date.and_hms_opt(9, 0, 0))
                 .and_then(|v| Local.from_local_datetime(&v).single())
                 .map(|v| v.with_timezone(&Utc))
         });
     parsed.map(|v| v.to_rfc3339()).ok_or_else(|| {
         AppError::BadRequest(format!(
-            "invalid --{flag} value: {value:?} (expected RFC3339, local YYYY-MM-DD HH:MM[:SS] or YYYY-MM-DDTHH:MM[:SS], or YYYY-MM-DD; local time must be unambiguous)"
+            "invalid --run-at value: {value:?} (expected RFC3339, local YYYY-MM-DD HH:MM[:SS] or YYYY-MM-DDTHH:MM[:SS], or YYYY-MM-DD; local time must be unambiguous)"
         ))
     })
 }
@@ -2636,22 +2601,10 @@ fn build_task_body(
     title: Option<&str>,
     fields: &TaskFields,
     status: Option<&str>,
-    clear_due: bool,
-    clear_remind: bool,
     clear_executor: bool,
 ) -> AppResult<Value> {
     validate_task_status(status)?;
-    if fields.due_at.is_some() && clear_due {
-        return Err(AppError::BadRequest(
-            "cannot set and clear --due-at at the same time".into(),
-        ));
-    }
-    if fields.remind_at.is_some() && clear_remind {
-        return Err(AppError::BadRequest(
-            "cannot set and clear --remind-at at the same time".into(),
-        ));
-    }
-    if fields.executor_agent.is_some() && clear_executor {
+    if (fields.executor_agent.is_some() || fields.executor_group.is_some()) && clear_executor {
         return Err(AppError::BadRequest(
             "cannot set and clear --executor-agent at the same time".into(),
         ));
@@ -2667,42 +2620,40 @@ fn build_task_body(
             body.insert(key.into(), json!(value));
         }
     }
-    for (key, flag, value, clear, date_only_hour, date_only_minute) in [
-        (
-            "due_at",
-            "due-at",
-            &fields.due_at,
-            clear_due,
-            23_u32,
-            59_u32,
-        ),
-        (
-            "remind_at",
-            "remind-at",
-            &fields.remind_at,
-            clear_remind,
-            9_u32,
-            0_u32,
-        ),
-    ] {
-        if let Some(value) = value {
-            body.insert(
-                key.into(),
-                json!(parse_task_time(
-                    value,
-                    flag,
-                    date_only_hour,
-                    date_only_minute
-                )?),
-            );
-        } else if clear {
-            body.insert(key.into(), Value::Null);
-        }
-    }
     if let Some(id) = fields.executor_agent {
         body.insert("executor_agent_id".into(), json!(id));
+    } else if let Some(id) = fields.executor_group {
+        body.insert("executor_group_id".into(), json!(id));
     } else if clear_executor {
         body.insert("executor_agent_id".into(), Value::Null);
+    }
+    let rule = if let Some(value) = &fields.run_at {
+        Some(json!({"kind":"once", "at":parse_task_time(value)?}))
+    } else if let Some(expression) = &fields.cron {
+        let expression = crate::app::scheduler::normalize_schedule(expression)?;
+        let timezone =
+            crate::app::scheduler::normalize_timezone_offset(fields.timezone.as_deref())?;
+        Some(json!({"kind":"cron", "expression":expression, "timezone":timezone}))
+    } else if let Some(interval) = &fields.interval {
+        let seconds = parse_interval_seconds(interval)?;
+        crate::storage::validate_heartbeat_interval(seconds)?;
+        Some(json!({"kind":"interval", "seconds":seconds}))
+    } else {
+        None
+    };
+    if let Some(rule) = rule {
+        body.insert(
+            "schedule".into(),
+            json!({
+                "rule":rule, "conversation_id":fields.run_conversation
+            }),
+        );
+    } else if fields.run_conversation.is_some() {
+        return Err(AppError::BadRequest(
+            "--run-conversation needs --run-at, --cron or --interval".into(),
+        ));
+    } else if fields.clear_schedule {
+        body.insert("schedule".into(), Value::Null);
     }
     if body.is_empty() {
         return Err(AppError::BadRequest(
@@ -2717,7 +2668,7 @@ fn task_create_body(
     fields: &TaskFields,
     source_conversation_id: Option<Uuid>,
 ) -> AppResult<Value> {
-    let mut body = build_task_body(Some(title), fields, None, false, false, false)?;
+    let mut body = build_task_body(Some(title), fields, None, false)?;
     if let Some(conversation_id) = source_conversation_id {
         body["source_conversation_id"] = json!(conversation_id);
     }
@@ -2733,64 +2684,6 @@ fn task_run_body(agent: Option<Uuid>, instruction: Option<&str>) -> Value {
         body.insert("instruction".into(), json!(instruction));
     }
     Value::Object(body)
-}
-
-fn validate_task_settings_edit(edit: &TaskSettingsEdit<'_>) -> AppResult<()> {
-    if edit.daily_digest_enabled && edit.daily_digest_disabled {
-        return Err(AppError::BadRequest(
-            "cannot enable and disable daily digest at the same time".into(),
-        ));
-    }
-    if !edit.reminder_channels.is_empty() && edit.clear_reminder_channels {
-        return Err(AppError::BadRequest(
-            "cannot set and clear --reminder-channel at the same time".into(),
-        ));
-    }
-    if !(edit.daily_digest_enabled
-        || edit.daily_digest_disabled
-        || edit.daily_digest_time.is_some()
-        || !edit.reminder_channels.is_empty()
-        || edit.clear_reminder_channels)
-    {
-        return Err(AppError::BadRequest(
-            "nothing to update: pass at least one settings option".into(),
-        ));
-    }
-    if let Some(time) = edit.daily_digest_time
-        && (time.len() != 5 || chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err())
-    {
-        return Err(AppError::BadRequest(
-            "invalid --daily-digest-time value (expected HH:MM)".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn apply_task_settings_edit(settings: &mut Value, edit: &TaskSettingsEdit<'_>) -> AppResult<()> {
-    validate_task_settings_edit(edit)?;
-    if !settings.is_object() {
-        return Err(AppError::Process(
-            "unexpected task settings response from service".into(),
-        ));
-    }
-    if edit.daily_digest_enabled || edit.daily_digest_disabled {
-        settings["daily_digest_enabled"] = json!(edit.daily_digest_enabled);
-    }
-    if !edit.reminder_channels.is_empty() {
-        let mut unique: Vec<Uuid> = Vec::new();
-        for channel_id in edit.reminder_channels {
-            if !unique.contains(channel_id) {
-                unique.push(*channel_id);
-            }
-        }
-        settings["reminder_channel_ids"] = json!(unique);
-    } else if edit.clear_reminder_channels {
-        settings["reminder_channel_ids"] = json!([]);
-    }
-    if let Some(time) = edit.daily_digest_time {
-        settings["daily_digest_time"] = json!(time);
-    }
-    Ok(())
 }
 
 async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
@@ -2840,8 +2733,6 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
             title,
             status,
             fields,
-            clear_due_at,
-            clear_remind_at,
             clear_executor_agent,
         } => (
             Method::PATCH,
@@ -2850,8 +2741,6 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
                 title.as_deref(),
                 &fields,
                 status.as_deref(),
-                clear_due_at,
-                clear_remind_at,
                 clear_executor_agent,
             )?),
             Some(id),
@@ -2879,40 +2768,6 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
             };
             (Method::POST, path, None, Some(id))
         }
-        TaskCommand::Settings {
-            command: TaskSettingsCommand::Show,
-        } => (Method::GET, "/api/tasks/settings".into(), None, None),
-        TaskCommand::Settings {
-            command:
-                TaskSettingsCommand::Edit {
-                    daily_digest_enabled,
-                    daily_digest_disabled,
-                    daily_digest_time,
-                    reminder_channels,
-                    clear_reminder_channels,
-                },
-        } => {
-            let edit = TaskSettingsEdit {
-                daily_digest_enabled,
-                daily_digest_disabled,
-                daily_digest_time: daily_digest_time.as_deref(),
-                reminder_channels: &reminder_channels,
-                clear_reminder_channels,
-            };
-            validate_task_settings_edit(&edit)?;
-            let (client, _child) = ApiClient::connect(cli).await?;
-            let mut settings = client
-                .request::<Value>(Method::GET, "/api/tasks/settings", None)
-                .await?;
-            apply_task_settings_edit(&mut settings, &edit)?;
-            retain_writable_task_settings(&mut settings);
-            return print_value(
-                cli,
-                &client
-                    .request::<Value>(Method::PUT, "/api/tasks/settings", Some(settings))
-                    .await?,
-            );
-        }
     };
     let (client, _child) = ApiClient::connect(cli).await?;
     let result = client
@@ -2927,17 +2782,6 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
             error
         })?;
     print_value(cli, &result)
-}
-
-fn retain_writable_task_settings(settings: &mut Value) {
-    if let Some(fields) = settings.as_object_mut() {
-        fields.retain(|key, _| {
-            matches!(
-                key.as_str(),
-                "daily_digest_enabled" | "daily_digest_time" | "reminder_channel_ids"
-            )
-        });
-    }
 }
 
 fn task_path_id(id: &str) -> String {
@@ -3430,10 +3274,6 @@ mod tests {
                 "Title",
                 "--notes",
                 "Notes",
-                "--due-at",
-                "2026-12-20 09:00",
-                "--remind-at",
-                "2026-12-20 08:00",
                 "--instruction",
                 "Draft",
                 "--executor-agent",
@@ -3447,8 +3287,6 @@ mod tests {
                 "New",
                 "--status",
                 "open",
-                "--clear-due-at",
-                "--clear-remind-at",
                 "--clear-executor-agent",
             ],
             vec![
@@ -3469,20 +3307,6 @@ mod tests {
                 "--run",
                 "00000000-0000-0000-0000-000000000002",
             ],
-            vec!["task", "settings", "show"],
-            vec![
-                "task",
-                "settings",
-                "edit",
-                "--daily-digest-disabled",
-                "--daily-digest-time",
-                "20:00",
-                "--reminder-channel",
-                "00000000-0000-0000-0000-000000000001",
-                "--reminder-channel",
-                "00000000-0000-0000-0000-000000000002",
-            ],
-            vec!["task", "settings", "edit", "--clear-reminder-channels"],
         ] {
             assert!(matches!(
                 Cli::try_parse_from(std::iter::once("weiagent").chain(args))
@@ -3499,7 +3323,6 @@ mod tests {
                 "3",
                 "--due-at",
                 "2026-12-20 09:00",
-                "--clear-due-at",
             ],
             vec![
                 "weiagent",
@@ -3510,18 +3333,10 @@ mod tests {
                 "00000000-0000-0000-0000-000000000001",
                 "--clear-executor-agent",
             ],
-            vec![
-                "weiagent",
-                "task",
-                "settings",
-                "edit",
-                "--reminder-channel",
-                "00000000-0000-0000-0000-000000000001",
-                "--clear-reminder-channels",
-            ],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
+        assert!(Cli::try_parse_from(["weiagent", "task", "settings", "show"]).is_err());
         assert!(Cli::try_parse_from(["weiagent", "task", "list", "--limit", "501"]).is_err());
         assert!(
             Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "doing"]).is_err()
@@ -3535,7 +3350,7 @@ mod tests {
             panic!("expected task update")
         };
         assert!(
-            build_task_body(None, &fields, status.as_deref(), false, false, false)
+            build_task_body(None, &fields, status.as_deref(), false)
                 .unwrap_err()
                 .to_string()
                 .contains("CLI cannot mark")
@@ -3543,7 +3358,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_update_and_settings_require_fields_before_connecting() {
+    async fn task_update_requires_fields_before_connecting() {
         let cli = Cli::try_parse_from(["weiagent", "task", "update", "3"]).unwrap();
         let Some(Command::Task { command }) = cli.command.clone() else {
             panic!("expected task update")
@@ -3551,73 +3366,20 @@ mod tests {
         let error = run_task(&cli, command).await.unwrap_err();
         assert!(matches!(error, AppError::BadRequest(ref message)
             if message == "nothing to update: pass at least one field"));
-
-        let cli = Cli::try_parse_from(["weiagent", "task", "settings", "edit"]).unwrap();
-        let Some(Command::Task { command }) = cli.command.clone() else {
-            panic!("expected task settings edit")
-        };
-        let error = run_task(&cli, command).await.unwrap_err();
-        assert!(matches!(error, AppError::BadRequest(ref message)
-            if message == "nothing to update: pass at least one settings option"));
     }
 
     #[test]
-    fn task_create_defaults_and_settings_writable_fields() {
-        let body = build_task_body(
-            Some("Title"),
-            &TaskFields::default(),
-            None,
-            false,
-            false,
-            false,
-        )
-        .unwrap();
+    fn task_create_defaults_and_source_conversation() {
+        let body = build_task_body(Some("Title"), &TaskFields::default(), None, false).unwrap();
         let request: crate::domain::CreateTaskRequest = serde_json::from_value(body).unwrap();
         assert_eq!(request.title, "Title");
         assert_eq!(request.notes, "");
-        assert!(request.due_at.is_none());
         assert!(request.source_conversation_id.is_none());
 
         let conversation_id = Uuid::new_v4();
         let body =
             task_create_body("Title", &TaskFields::default(), Some(conversation_id)).unwrap();
         assert_eq!(body["source_conversation_id"], json!(conversation_id));
-
-        let (first, second) = (
-            Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap(),
-            Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap(),
-        );
-        let mut settings = json!({"daily_digest_enabled":true,"daily_digest_time":"21:30",
-            "reminder_channel_ids":[second],"last_digest_date":"2026-12-15","future_readonly":1});
-        let edit = TaskSettingsEdit {
-            daily_digest_enabled: false,
-            daily_digest_disabled: false,
-            daily_digest_time: Some("20:00"),
-            reminder_channels: &[second, first, second],
-            clear_reminder_channels: false,
-        };
-        apply_task_settings_edit(&mut settings, &edit).unwrap();
-        retain_writable_task_settings(&mut settings);
-        assert_eq!(
-            settings,
-            json!({"daily_digest_enabled":true,"daily_digest_time":"20:00",
-            "reminder_channel_ids":[second, first]})
-        );
-
-        let clear = TaskSettingsEdit {
-            daily_digest_enabled: false,
-            daily_digest_disabled: false,
-            daily_digest_time: None,
-            reminder_channels: &[],
-            clear_reminder_channels: true,
-        };
-        apply_task_settings_edit(&mut settings, &clear).unwrap();
-        retain_writable_task_settings(&mut settings);
-        assert_eq!(
-            settings,
-            json!({"daily_digest_enabled":true,"daily_digest_time":"20:00",
-            "reminder_channel_ids":[]})
-        );
     }
 
     #[test]
@@ -3634,9 +3396,46 @@ mod tests {
     }
 
     #[test]
+    fn task_cli_sets_one_schedule_on_an_existing_task() {
+        let cli = Cli::try_parse_from([
+            "weiagent",
+            "task",
+            "update",
+            "3",
+            "--cron",
+            "0 16 * * 5",
+            "--timezone",
+            "+08:00",
+        ])
+        .unwrap();
+        let Some(Command::Task {
+            command: TaskCommand::Update { fields, .. },
+        }) = cli.command
+        else {
+            panic!("expected task update")
+        };
+        let body = build_task_body(None, &fields, None, false).unwrap();
+        assert_eq!(body["schedule"]["rule"]["expression"], "0 16 * * 5");
+        assert!(body["schedule"].get("enabled").is_none());
+        assert!(
+            Cli::try_parse_from([
+                "weiagent",
+                "task",
+                "update",
+                "3",
+                "--cron",
+                "0 9 * * *",
+                "--interval",
+                "1h"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn task_times_and_patch_presence() {
         assert_eq!(
-            parse_task_time("2026-12-20T09:00:00+08:00", "due-at", 23, 59).unwrap(),
+            parse_task_time("2026-12-20T09:00:00+08:00").unwrap(),
             "2026-12-20T01:00:00+00:00"
         );
         for input in [
@@ -3644,7 +3443,7 @@ mod tests {
             "2026-12-20T09:00",
             "2026-12-20 09:00:00",
         ] {
-            let local = parse_task_time(input, "due-at", 23, 59).unwrap();
+            let local = parse_task_time(input).unwrap();
             let parsed = chrono::DateTime::parse_from_rfc3339(&local)
                 .unwrap()
                 .with_timezone(&chrono::Local);
@@ -3653,30 +3452,21 @@ mod tests {
                 "2026-12-20 09:00"
             );
         }
-        let due = parse_task_time("2026-12-20", "due-at", 23, 59).unwrap();
+        let run_at = parse_task_time("2026-12-20").unwrap();
         assert_eq!(
-            chrono::DateTime::parse_from_rfc3339(&due)
-                .unwrap()
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string(),
-            "2026-12-20 23:59"
-        );
-        let remind = parse_task_time("2026-12-20", "remind-at", 9, 0).unwrap();
-        assert_eq!(
-            chrono::DateTime::parse_from_rfc3339(&remind)
+            chrono::DateTime::parse_from_rfc3339(&run_at)
                 .unwrap()
                 .with_timezone(&chrono::Local)
                 .format("%Y-%m-%d %H:%M")
                 .to_string(),
             "2026-12-20 09:00"
         );
-        assert!(parse_task_time("invalid", "due-at", 23, 59).is_err());
+        assert!(parse_task_time("invalid").is_err());
         let fields = TaskFields::default();
-        assert!(build_task_body(None, &fields, None, false, false, false).is_err());
+        assert!(build_task_body(None, &fields, None, false).is_err());
         assert_eq!(
-            build_task_body(None, &fields, Some("open"), true, false, true).unwrap(),
-            json!({"status":"open", "due_at":null, "executor_agent_id":null})
+            build_task_body(None, &fields, Some("open"), true).unwrap(),
+            json!({"status":"open", "executor_agent_id":null})
         );
     }
 

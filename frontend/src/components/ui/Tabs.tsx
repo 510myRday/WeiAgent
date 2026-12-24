@@ -16,15 +16,18 @@ type TabsProps<Key extends string> = {
   label: string;
   idPrefix?: string;
   className?: string;
+  orientation?: 'vertical' | 'horizontal';
 };
 
 /** One keyboard and sizing contract for page, context and dialog tabs. */
-export function Tabs<Key extends string>({ items, value, onChange, label, idPrefix, className = '' }: TabsProps<Key>) {
+export function Tabs<Key extends string>({ items, value, onChange, label, idPrefix, className = '', orientation = 'horizontal' }: TabsProps<Key>) {
   const generatedId = useId();
   const prefix = idPrefix ?? generatedId;
+  const nextKey = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight';
+  const previousKey = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft';
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   return (
-    <div className={`ui-tabs ${className}`.trim()} role="tablist" aria-label={label}>
+    <div className={`ui-tabs ${className}`.trim()} role="tablist" aria-label={label} aria-orientation={orientation}>
       {items.map((item, index) => (
         <button
           key={item.key}
@@ -41,8 +44,8 @@ export function Tabs<Key extends string>({ items, value, onChange, label, idPref
           onKeyDown={(event) => {
             let next: number;
             switch (event.key) {
-              case 'ArrowRight': next = (index + 1) % items.length; break;
-              case 'ArrowLeft': next = (index - 1 + items.length) % items.length; break;
+              case nextKey: next = (index + 1) % items.length; break;
+              case previousKey: next = (index - 1 + items.length) % items.length; break;
               case 'Home': next = 0; break;
               case 'End': next = items.length - 1; break;
               default: return;

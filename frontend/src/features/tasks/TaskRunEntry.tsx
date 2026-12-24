@@ -29,7 +29,7 @@ export function TaskRunEntry({ run, executor, onOpenConversation }: TaskRunEntry
         <ExecutorIcon size={16} aria-hidden="true" />
         <span>{executor}</span>
       </span>
-      <time dateTime={run.started_at}><Clock3 size={14} aria-hidden="true" />{time}</time>
+      <time dateTime={run.started_at}><Clock3 size={14} aria-hidden="true" />{time} · {t(run.trigger_type === 'scheduled' ? 'tasks.plan.automatic' : 'tasks.plan.manual')}</time>
       <div className="task-run-actions">
         <Button
           size="sm"

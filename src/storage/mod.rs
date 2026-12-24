@@ -17,6 +17,7 @@ mod skills;
 mod sql_util;
 mod store;
 mod task_plans;
+mod task_schedules;
 mod tasks;
 mod tool_settings;
 mod tool_settings_schema;
@@ -29,7 +30,6 @@ pub use llm_logs::LlmLogger;
 pub(crate) use scheduling::validate_heartbeat_interval;
 pub use skills::{BUILTIN_SKILL_GROUP_ID, BUILTIN_WEIAGENT_CLI_SKILL_NAME};
 pub use store::Store;
-pub(crate) use tasks::{local_date_key, local_day_bounds};
 
 pub(super) const BUILTIN_CEO_ICON: &str = "crown";
 pub(super) const BUILTIN_CEO_COLOR: &str = "#2563eb";

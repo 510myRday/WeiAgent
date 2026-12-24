@@ -795,13 +795,16 @@ async fn task_api_only_changes_completion_on_explicit_update() {
         Some(json!({
             "title": "Prepare the release checklist",
             "notes": "Include rollback steps",
-            "remind_at": "2030-01-02T09:00:00Z",
             "source_conversation_id": conversation_id
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["source"], "agent");
+    assert!(created["created_at"].is_string());
+    for field in ["due_at", "remind_at", "reminder_queued_at"] {
+        assert!(created.get(field).is_none());
+    }
     assert_eq!(created["source_conversation_id"], json!(conversation_id));
     let task_id = created["seq"].as_i64().unwrap().to_string();
     let seq = task_id.clone();
@@ -2794,8 +2797,6 @@ async fn task_run_with_group_executor_waits_for_delegated_members() {
         .create_task(crate::domain::NewAssistantTask {
             title: "Collaborate on the release".to_string(),
             notes: String::new(),
-            due_at: None,
-            remind_at: None,
             source: crate::domain::AssistantTaskSource::Web,
             source_conversation_id: None,
             source_channel_id: None,
@@ -4039,3 +4040,153 @@ async fn cron_rebinding_cannot_invalidate_its_source_conversation() {
 }
 
 mod channels;
+
+#[tokio::test]
+async fn automatic_task_claims_once_and_reuses_only_the_selected_conversation() {
+    let (app, state, cid, _, _) = scripted_test_app(vec![ChatCompletionOutput {
+        content: "Weekly report".into(),
+        reasoning_content: String::new(),
+        openai_response_items: Vec::new(),
+        usage: Default::default(),
+        tool_calls: vec![],
+    }])
+    .await;
+    let agent = state.store.get_conversation(cid).await.unwrap().agent_id;
+    let at = chrono::Utc::now() + chrono::Duration::milliseconds(500);
+    let (status, task) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title":"Prepare report", "executor_agent_id":agent,
+            "schedule":{"rule":{"kind":"once","at":at},"conversation_id":cid}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    let seq = task["seq"].as_i64().unwrap().to_string();
+    let (_, filtered) = json_api_request(&app, "GET", "/api/tasks?automatic=true", None).await;
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    tokio::time::sleep(Duration::from_millis(520)).await;
+    scheduler::tick(&state).await.unwrap();
+    scheduler::tick(&state).await.unwrap();
+    let task = state.store.find_task(&seq).await.unwrap();
+    let runs = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let runs = state.store.list_task_runs(task.id).await.unwrap();
+            if runs.first().is_some_and(|r| r.status != "running") {
+                break runs;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].conversation_id, cid);
+    assert_eq!(runs[0].trigger_type, "scheduled");
+    assert_eq!(runs[0].output_preview.as_deref(), Some("Weekly report"));
+    let saved = state.store.find_task(&seq).await.unwrap();
+    assert_eq!(saved.status.as_str(), "done");
+    assert!(!saved.schedule.unwrap().enabled);
+    assert!(
+        state
+            .store
+            .due_task_runs(chrono::Utc::now())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn task_repeats_advance_the_timer_without_collapsing_the_series() {
+    let (app, agent, _, _) = test_app().await;
+    let (_,task)=json_api_request(&app,"POST","/api/tasks",Some(json!({
+        "title":"Weekly review","executor_agent_id":agent,
+        "schedule":{"rule":{"kind":"cron","expression":"0 16 * * 5","timezone":"+08:00"}}
+    }))).await;
+    let path = format!("/api/tasks/{}", task["seq"]);
+    let (status, advanced) = json_api_request(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"complete_occurrence":true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{advanced}");
+    assert_eq!(advanced["status"], "open");
+    assert_ne!(task["schedule"]["next_at"], advanced["schedule"]["next_at"]);
+    let (status,_)=json_api_request(&app,"PATCH",&path,Some(json!({
+        "title":"Do not commit","schedule":{"rule":{"kind":"interval","seconds":10},"enabled":true}
+    }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, ended) = json_api_request(&app, "PATCH", &path, Some(json!({"status":"done"}))).await;
+    assert_eq!(ended["title"], "Weekly review");
+    assert_eq!(ended["schedule"]["enabled"], false);
+    let (_, cleared) = json_api_request(&app, "PATCH", &path, Some(json!({"schedule":null}))).await;
+    assert!(cleared["schedule"].is_null());
+}
+
+#[tokio::test]
+async fn task_categories_partition_the_full_list_when_timers_change() {
+    let (app, agent_id, _, _) = test_app().await;
+    let mut ids = Vec::new();
+    for title in ["Manual", "Automatic", "Finished"] {
+        let (status, task) = json_api_request(
+            &app,
+            "POST",
+            "/api/tasks",
+            Some(json!({"title": title, "executor_agent_id": agent_id})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        ids.push(task["seq"].as_i64().unwrap());
+    }
+    let path = format!("/api/tasks/{}", ids[1]);
+    let done_path = format!("/api/tasks/{}", ids[2]);
+    let (status, _) =
+        json_api_request(&app, "PATCH", &done_path, Some(json!({"status":"done"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    for (patch, expected) in [
+        (
+            json!({"schedule":{"rule":{"kind":"interval","seconds":600}}}),
+            [1, 1, 1],
+        ),
+        (
+            json!({"schedule":{"enabled":false,"rule":{"kind":"once","at":"2099-01-01T00:00:00Z"}}}),
+            [1, 1, 1],
+        ),
+        (
+            json!({"schedule":{"rule":{"kind":"interval","seconds":600}}}),
+            [1, 1, 1],
+        ),
+        (json!({"status":"done"}), [0, 1, 2]),
+        (json!({"status":"open"}), [1, 1, 1]),
+        (json!({"schedule":null}), [0, 2, 1]),
+    ] {
+        let (status, _) = json_api_request(&app, "PATCH", &path, Some(patch)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, summary) = json_api_request(&app, "GET", "/api/tasks/summary", None).await;
+        let mut union = Vec::new();
+        for ((view, key), count) in [
+            ("automatic", "automatic"),
+            ("inbox", "open"),
+            ("done", "done"),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let (status, list) =
+                json_api_request(&app, "GET", &format!("/api/tasks?view={view}"), None).await;
+            assert_eq!(status, StatusCode::OK);
+            let rows = list.as_array().unwrap();
+            assert_eq!(rows.len(), count);
+            assert_eq!(summary[key], count);
+            union.extend(rows.iter().map(|row| row["seq"].as_i64().unwrap()));
+        }
+        union.sort_unstable();
+        assert_eq!(union, ids);
+        assert_eq!(summary["total"], union.len());
+    }
+}

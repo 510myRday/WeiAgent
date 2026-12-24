@@ -1,38 +1,40 @@
 import '../../styles/features/tasks.css';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, CircleDashed, Clock3, ListChecks, LoaderCircle, RefreshCw, SearchX, Settings2 } from 'lucide-react';
-import type { Agent, AssistantTask, AssistantTaskView, ChatGroup } from '../../types';
-import { createTask, listGroups, updateTask } from '../../api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, CalendarClock, Check, CircleDashed, ListChecks, LoaderCircle, RefreshCw, SearchX, ListFilter, ArrowRight, X } from 'lucide-react';
+import type { Agent, AssistantTask, AssistantTaskView, ChatChannel, ChatGroup } from '../../types';
+import { createTask, listChannels, listGroups, updateTask } from '../../api';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
 import { Button, EmptyState, IconButton, PaneHeader, SearchInput, Tabs, useFeedback } from '../../components/ui';
-import { useNow } from '../../hooks/useNow';
 import { useTaskList } from './useTaskList';
 import { TaskComposer } from './TaskComposer';
 import { TaskDetail } from './TaskDetail';
 import { TaskRow } from './TaskRow';
-import { TaskSettings } from './TaskSettings';
 
 interface TasksPanelProps {
   agents: Agent[];
-  initialView?: AssistantTaskView;
+  request?: { view: AssistantTaskView };
   onOpenMain: () => void;
   onBackToList: () => void;
   onOpenConversation: (agentId: string, conversationId: string) => void;
-  onManageChannels?: () => void;
 }
 
-export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToList, onOpenConversation, onManageChannels }: TasksPanelProps) {
+export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenConversation }: TasksPanelProps) {
   const { t } = useI18n();
   const { toast } = useFeedback();
-  const [view, setView] = useState(initialView);
+  const [view, setView] = useState<AssistantTaskView>(request?.view ?? 'all');
   const [search, setSearch] = useState('');
   const [selectedTask, setSelectedTask] = useState<AssistantTask | null>(null);
   const [groups, setGroups] = useState<ChatGroup[]>([]);
+  const [channels, setChannels] = useState<ChatChannel[] | null>(null);
+  const channelNames = useMemo(() => channels && new Map(channels.map(({ id, name }) => [id, name])), [channels]);
+  const loadChannels = useCallback(async () => {
+    try { setChannels(await listChannels()); }
+    catch { toast.error(t('tasks.loadFailed')); }
+  }, [t, toast]);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const pendingRef = useRef(new Set<string>());
   const taskList = useTaskList(view, search);
-  const now = useNow();
   const { summary, summaryError, summaryLoaded, tasks, loading, error, hasMore, searching } = taskList;
   const countsReady = summaryLoaded && !summaryError;
   const main = useRef<HTMLDivElement>(null);
@@ -44,8 +46,14 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
     try { setGroups(await listGroups()); } catch { /* Agents remain available when groups cannot load. */ }
   }, []);
 
-  useEffect(() => { setView(initialView); }, [initialView]);
+  useEffect(() => {
+    if (!request) return;
+    setView(request.view);
+    setSelectedTask(null);
+    setSearch('');
+  }, [request]);
   useEffect(() => { void refreshGroups(); }, [refreshGroups]);
+  useEffect(() => { void loadChannels(); }, [loadChannels]);
   useEffect(() => {
     if (selectedTask) main.current?.scrollTo({ top: 0 });
     else {
@@ -55,17 +63,36 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
     }
   }, [selectedTask]);
 
+  const selectedTab = view === 'today' ? 'all' : view;
   const tabItems = [
     { key: 'all' as const, label: t('tasks.viewAll'), icon: <ListChecks size={16} />, count: countsReady ? summary.total : undefined, panelId: 'tasks-list-content' },
-    { key: 'today' as const, label: t('tasks.viewToday'), icon: <Clock3 size={16} />, count: countsReady ? summary.today : undefined, panelId: 'tasks-list-content' },
+    { key: 'automatic' as const, label: t('tasks.plan.automatic'), icon: <CalendarClock size={16} />, count: countsReady ? summary.automatic : undefined, panelId: 'tasks-list-content' },
     { key: 'inbox' as const, label: t('tasks.viewInbox'), icon: <CircleDashed size={16} />, count: countsReady ? summary.open : undefined, panelId: 'tasks-list-content' },
     { key: 'done' as const, label: t('tasks.viewDone'), icon: <Check size={16} />, count: countsReady ? summary.done : undefined, panelId: 'tasks-list-content' },
   ];
 
+  function showList() {
+    focusTask.current = '';
+    listScroll.current = 0;
+    setSelectedTask(null);
+    main.current?.scrollTo({ top: 0 });
+  }
+
+  function selectView(next: AssistantTaskView) {
+    showList();
+    setView(next);
+    onOpenMain();
+  }
+
+  function changeSearch(next: string) {
+    showList();
+    setSearch(next);
+  }
+
   async function addTask(title: string) {
     try {
       await createTask({ title });
-      if (view === 'done') setView('all');
+      if (view === 'done' || view === 'automatic') setView('all');
       setSearch('');
       await taskList.refreshAll();
       toast.success(t('tasks.created'));
@@ -81,7 +108,9 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
     pendingRef.current.add(String(task.seq));
     setPending(new Set(pendingRef.current));
     try {
-      await updateTask(String(task.seq), { status: task.status === 'done' ? 'open' : 'done' });
+      const recurring = task.schedule && task.schedule.rule.kind !== 'once' && task.status === 'open';
+      await updateTask(String(task.seq), recurring ? { complete_occurrence: true } : { status: task.status === 'done' ? 'open' : 'done' });
+      if (recurring) toast.success(t('tasks.plan.advanced'));
       await taskList.refreshAll();
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : t('tasks.saveFailed'));
@@ -103,15 +132,25 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
     <PanelShell
       className="tasks-panel"
       sidebar={(
-        <section className="context-pane task-settings-pane" aria-label={t('tasks.settings.title')}>
-          <PaneHeader title={t('tasks.settings.title')} leading={(
+        <section className="context-pane task-filter-pane" aria-label={t('tasks.filters')}>
+          <PaneHeader title={t('tasks.filters')} leading={(
             <Button className="main-back-button" variant="ghost" onClick={onOpenMain} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>
           )} />
-          <TaskSettings onManageChannels={onManageChannels} />
+          <div className="task-filters">
+            <form role="search" onSubmit={(event) => { event.preventDefault(); selectView(view); }}>
+              <SearchInput placement="content" value={search} onChange={changeSearch} placeholder={t('tasks.searchPlaceholder')} />
+              {search.trim() && (
+                <Button className="task-show-results" type="submit" variant="primary" icon={<ArrowRight size={16} />}>{t('tasks.showResults')}</Button>
+              )}
+            </form>
+            <Tabs className="task-view-tabs" orientation="vertical" idPrefix="tasks-list" label={t('tasks.filters')}
+              value={selectedTab} onChange={selectView} items={tabItems} />
+          </div>
         </section>
       )}
       main={(
-        <div className="main-pane config-main tasks-main" ref={main}>
+        <div className="main-pane config-main tasks-main" ref={main} id="tasks-list-content"
+          role="tabpanel" aria-labelledby={`tasks-list-tab-${selectedTab}`}>
           {selectedTask ? (
             <TaskDetail
               key={selectedTask.seq}
@@ -127,36 +166,52 @@ export function TasksPanel({ agents, initialView = 'all', onOpenMain, onBackToLi
               <PaneHeader
                 className="tasks-page-header"
                 variant="page"
-                title={t('tasks.title')}
+                title={view === 'all' ? t('tasks.title') : view === 'today' ? t('tasks.viewToday') : tabItems.find((item) => item.key === view)?.label}
                 description={countsReady && summary.total > 0 ? t('workspace.taskSummary', {
-                  done: summary.completed_today, due: summary.due_today, late: summary.overdue,
+                  added: summary.added_today, done: summary.completed_today,
                 }) : undefined}
                 actions={(
                   <>
-                    <IconButton variant="ghost" label={t('tasks.refresh')} disabled={loading} onClick={() => void taskList.refreshAll()}><RefreshCw size={17} className={loading ? 'is-spinning' : ''} /></IconButton>
-                    <IconButton className="task-settings-button" variant="ghost" label={t('tasks.settings.title')} onClick={onBackToList}><Settings2 size={18} /></IconButton>
+                    <IconButton variant="ghost" label={t('tasks.refresh')} disabled={loading} onClick={() => {
+                      void taskList.refreshAll();
+                      void loadChannels();
+                    }}><RefreshCw size={17} className={loading ? 'is-spinning' : ''} /></IconButton>
+                    <IconButton className="task-filter-button" variant="ghost" label={t('tasks.filters')} onClick={onBackToList}><ListFilter size={18} /></IconButton>
                   </>
                 )}
               />
               {summaryError ? <div className="page-recovery" role="alert"><span>{summaryError}</span><Button onClick={() => void taskList.refreshAll()}>{t('common.retry')}</Button></div> : null}
               <TaskComposer onCreate={addTask} />
-              <div className="task-toolbar">
-                <Tabs className="task-view-tabs" idPrefix="tasks-list" label={t('tasks.title')} value={view} onChange={setView} items={tabItems} />
-                <SearchInput placement="content" value={search} onChange={setSearch} placeholder={t('tasks.searchPlaceholder')} />
-              </div>
-              <div id="tasks-list-content" className="task-list-surface" ref={rows} role="tabpanel" aria-labelledby={`tasks-list-tab-${view}`} aria-busy={loading || searching}>
+              {search.trim() && (
+                <button className="task-active-search" type="button" onClick={() => changeSearch('')}
+                  aria-label={t('workspace.clearSearch', { field: search.trim() })}>
+                  <span>{search.trim()}</span><X size={14} />
+                </button>
+              )}
+              <div className="task-list-surface" ref={rows} aria-busy={loading || searching}>
                 {loading && tasks.length === 0 && !error ? <div className="task-list-loading" role="status"><LoaderCircle className="is-spinning" size={19} />{t('sidebar.loading')}</div> : null}
                 {error ? <div className="page-recovery" role="alert"><span>{error}</span><Button onClick={() => void taskList.refresh()}>{t('common.retry')}</Button></div> : null}
                 {!loading && !searching && !error && tasks.length === 0 ? (
                   <EmptyState
                     icon={search.trim() ? <SearchX size={26} /> : <ListChecks size={26} />}
-                    title={search.trim() ? t('tasks.noSearchResults') : t(`tasks.empty.${view}`)}
+                    title={search.trim() ? t('tasks.noSearchResults') : view === 'automatic' ? t('tasks.plan.empty') : t(`tasks.empty.${view}`)}
                     description={search.trim() ? t('tasks.searchHint') : view === 'all' ? t('workspace.taskEmpty') : undefined}
                     action={search.trim() ? <Button onClick={() => setSearch('')}>{t('tasks.clearSearch')}</Button> : undefined}
                   />
                 ) : null}
                 {tasks.length ? <ul className="task-rows">{tasks.map((task) => (
-                  <TaskRow key={String(task.seq)} task={task} agents={agents} groups={groups} now={now} pending={pending.has(String(task.seq))} onOpen={() => openTask(task)} onToggle={() => void toggleTask(task)} />
+                  <TaskRow
+                    key={String(task.seq)}
+                    task={task}
+                    agents={agents}
+                    groups={groups}
+                    notificationChannel={task.schedule?.notify_channel_id && channelNames
+                      ? channelNames.get(task.schedule.notify_channel_id) ?? t('scheduling.unavailableChannel')
+                      : undefined}
+                    pending={pending.has(String(task.seq))}
+                    onOpen={() => openTask(task)}
+                    onToggle={() => void toggleTask(task)}
+                  />
                 ))}</ul> : null}
                 {hasMore ? <div className="task-list-more"><Button disabled={loading} onClick={taskList.loadMore}>{t('tasks.loadMore')}</Button></div> : null}
               </div>

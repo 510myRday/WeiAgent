@@ -71,9 +71,9 @@ pub use task_planning::{
     TaskPlan, TaskPlanItem, TaskPlanItemStatus, task_plan_public_id_candidate,
 };
 pub use tasks::{
-    AssistantTask, AssistantTaskRun, AssistantTaskSettings, AssistantTaskSource,
+    AssistantTask, AssistantTaskRun, AssistantTaskSource,
     AssistantTaskStatus, AssistantTaskSummary, AssistantTaskView, CreateTaskRequest,
-    NewAssistantTask, RunTaskRequest, UpdateTaskRequest, UpdateTaskSettingsRequest,
+    NewAssistantTask, RunTaskRequest, UpdateTaskRequest,
 };
 pub use tools::{
     AgentToolsConfig, AgentToolsOverrides, AgentToolsSettings, ApprovalDecision, ApprovalRequest,

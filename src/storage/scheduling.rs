@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::store::Store;
+use super::{store::Store, task_schedules as plans};
 use crate::{
     domain::{
         ConversationHeartbeat, ConversationHeartbeatExecution, ScheduledTask,
@@ -569,6 +569,9 @@ pub(crate) fn finish_heartbeat_execution_conn(
         "UPDATE conversation_heartbeats SET last_run_at = ?2, last_status = ?3, last_error = ?4 WHERE conversation_id = ?1",
         params![conversation_id.to_string(), now.to_rfc3339(), status, error],
     )?;
+    if status == "completed" {
+        plans::finish(&tx, execution_id)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -580,7 +583,8 @@ pub(crate) fn claim_task_conn(
 ) -> AppResult<Option<ScheduledTask>> {
     let tx = conn.transaction()?;
     let task_id: Option<String> = tx.query_row(
-        "SELECT id FROM scheduled_tasks WHERE enabled = 1 AND next_run_at <= ?1 AND active_execution_id IS NULL ORDER BY next_run_at ASC LIMIT 1",
+        "SELECT id FROM scheduled_tasks WHERE enabled = 1 AND next_run_at <= ?1 AND active_execution_id IS NULL
+         AND NOT EXISTS(SELECT 1 FROM assistant_task_runs r WHERE r.task_id=scheduled_tasks.id AND r.status='running') ORDER BY next_run_at ASC LIMIT 1",
         [now.to_rfc3339()], |row| row.get(0)
     ).optional()?;
     let Some(task_id) = task_id else {
@@ -588,7 +592,8 @@ pub(crate) fn claim_task_conn(
         return Ok(None);
     };
     tx.execute(
-        "UPDATE scheduled_tasks SET active_execution_id = ?2, last_status = 'claimed', last_error = NULL, updated_at = ?3 WHERE id = ?1 AND active_execution_id IS NULL",
+        "UPDATE scheduled_tasks SET active_execution_id = ?2, last_status = 'claimed', last_error = NULL, updated_at = ?3 WHERE id = ?1 AND active_execution_id IS NULL
+            AND NOT EXISTS(SELECT 1 FROM assistant_task_runs r WHERE r.task_id=?1 AND r.status='running')",
         params![task_id, execution_id.to_string(), now.to_rfc3339()],
     )?;
     let task = tx.query_row(
@@ -611,7 +616,8 @@ pub(crate) fn claim_task_now_conn(
     let task_id = task_id.to_string();
     let exists: Option<String> = tx
         .query_row(
-            "SELECT id FROM scheduled_tasks WHERE id = ?1 AND active_execution_id IS NULL",
+            "SELECT id FROM scheduled_tasks WHERE id = ?1 AND active_execution_id IS NULL
+            AND NOT EXISTS(SELECT 1 FROM assistant_task_runs r WHERE r.task_id=?1 AND r.status='running')",
             [&task_id],
             |row| row.get(0),
         )
@@ -621,7 +627,8 @@ pub(crate) fn claim_task_now_conn(
         return Ok(None);
     };
     tx.execute(
-        "UPDATE scheduled_tasks SET active_execution_id = ?2, last_status = 'claimed', last_error = NULL, updated_at = ?3 WHERE id = ?1 AND active_execution_id IS NULL",
+        "UPDATE scheduled_tasks SET active_execution_id = ?2, last_status = 'claimed', last_error = NULL, updated_at = ?3 WHERE id = ?1 AND active_execution_id IS NULL
+            AND NOT EXISTS(SELECT 1 FROM assistant_task_runs r WHERE r.task_id=?1 AND r.status='running')",
         params![task_id, execution_id.to_string(), now.to_rfc3339()],
     )?;
     let task = tx.query_row(
@@ -728,7 +735,18 @@ pub(crate) fn move_heartbeat_conn(
     heartbeat: &ConversationHeartbeat,
 ) -> AppResult<ConversationHeartbeat> {
     let tx = conn.transaction()?;
+    let previous = plans::heartbeat_task(&tx, from_conversation_id)?;
     if from_conversation_id != heartbeat.conversation_id {
+        if plans::heartbeat_task(&tx, heartbeat.conversation_id)?.is_some() {
+            return Err(AppError::Conflict("target already has a heartbeat".into()));
+        }
+        upsert_heartbeat_conn(&tx, heartbeat)?;
+        if let Some(id) = previous {
+            tx.execute(
+                "UPDATE assistant_task_schedules SET heartbeat_id=?1 WHERE task_id=?2",
+                params![heartbeat.conversation_id.to_string(), id.to_string()],
+            )?;
+        }
         let deleted = tx.execute(
             "DELETE FROM conversation_heartbeats WHERE conversation_id = ?1",
             [from_conversation_id.to_string()],
@@ -736,8 +754,10 @@ pub(crate) fn move_heartbeat_conn(
         if deleted == 0 {
             return Err(AppError::NotFound);
         }
+    } else {
+        upsert_heartbeat_conn(&tx, heartbeat)?;
     }
-    upsert_heartbeat_conn(&tx, heartbeat)?;
+    plans::sync_heartbeat(&tx, heartbeat)?;
     let result = get_heartbeat_conn(&tx, heartbeat.conversation_id)?;
     tx.commit()?;
     Ok(result)
@@ -773,7 +793,11 @@ pub(crate) fn claim_heartbeats_conn(
     conn: &Connection,
     now: DateTime<Utc>,
 ) -> AppResult<Vec<ConversationHeartbeat>> {
-    let mut statement = conn.prepare(&format!("SELECT {HEARTBEAT_COLUMNS} FROM conversation_heartbeats WHERE enabled = 1 AND (next_fire_at <= ?1 OR pending = 1) ORDER BY next_fire_at ASC"))?;
+    let mut statement = conn.prepare(&format!("SELECT {HEARTBEAT_COLUMNS} FROM conversation_heartbeats
+        WHERE enabled=1 AND (next_fire_at<=?1 OR pending=1)
+        AND NOT EXISTS(SELECT 1 FROM assistant_task_schedules s JOIN assistant_task_runs r ON r.task_id=s.task_id
+            WHERE s.heartbeat_id=conversation_heartbeats.conversation_id AND r.status='running')
+        ORDER BY next_fire_at ASC"))?;
     let rows = statement.query_map([now.to_rfc3339()], heartbeat_from_row)?;
     let mut due = Vec::new();
     for row in rows {
@@ -781,6 +805,13 @@ pub(crate) fn claim_heartbeats_conn(
         conn.execute(
             "UPDATE conversation_heartbeats SET next_fire_at = ?2, pending = 0 WHERE conversation_id = ?1",
             params![heartbeat.conversation_id.to_string(), (now + chrono::Duration::seconds(heartbeat.interval_seconds as i64)).to_rfc3339()],
+        )?;
+        conn.execute(
+            "UPDATE assistant_task_schedules SET fired_at=next_at,next_at=?2 WHERE heartbeat_id=?1",
+            params![
+                heartbeat.conversation_id.to_string(),
+                (now + chrono::Duration::seconds(heartbeat.interval_seconds as i64)).to_rfc3339()
+            ],
         )?;
         due.push(heartbeat);
     }
@@ -815,8 +846,11 @@ impl Store {
         self.get_agent(task.agent_id).await?;
         self.database
             .call(move |conn| {
-                insert_task_conn(conn, &task)?;
-                get_task_conn(conn, task.id)
+                let tx = conn.transaction()?;
+                insert_task_conn(&tx, &task)?;
+                plans::sync_cron(&tx, &task)?;
+                tx.commit()?;
+                Ok(task)
             })
             .await
     }
@@ -836,8 +870,9 @@ impl Store {
         }
         self.database
             .call(move |conn| {
-                update_task_conn(
-                    conn,
+                let tx = conn.transaction()?;
+                let updated = update_task_conn(
+                    &tx,
                     task_id,
                     executor,
                     schedule_expr,
@@ -845,7 +880,10 @@ impl Store {
                     prompt,
                     next_run_at,
                     notify_channel_id,
-                )
+                )?;
+                plans::sync_cron(&tx, &updated)?;
+                tx.commit()?;
+                Ok(updated)
             })
             .await
     }
@@ -856,13 +894,28 @@ impl Store {
         enabled: bool,
     ) -> AppResult<ScheduledTask> {
         self.database
-            .call(move |conn| set_task_enabled_conn(conn, task_id, enabled))
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let c = set_task_enabled_conn(&tx, task_id, enabled)?;
+                plans::sync_cron(&tx, &c)?;
+                tx.commit()?;
+                Ok(c)
+            })
             .await
     }
 
     pub async fn delete_scheduled_task(&self, task_id: Uuid) -> AppResult<()> {
         self.database
-            .call(move |conn| delete_task_conn(conn, task_id))
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                delete_task_conn(&tx, task_id)?;
+                tx.execute(
+                    "DELETE FROM assistant_tasks WHERE id=?1",
+                    [task_id.to_string()],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
             .await
     }
 
@@ -951,6 +1004,7 @@ impl Store {
     ) -> AppResult<()> {
         let status = status.to_string();
         let task_id = task.id;
+        let original_next = task.next_run_at.to_rfc3339();
         let selected = task.notify_channel_id;
         let workspace = self.terminal_workspace_dir.clone();
         let attachments = self.attachments_dir.clone();
@@ -967,14 +1021,18 @@ impl Store {
                 // Keep the previous conversation when setup failed before creating an execution.
                 let current = tx.query_row(
                     "UPDATE scheduled_tasks SET active_execution_id = NULL, last_run_at = ?2,
-                     last_status = ?3, last_error = ?4, next_run_at = ?5,
+                     last_status = ?3, last_error = ?4,
+                     next_run_at = CASE WHEN next_run_at=?8 THEN ?5 ELSE next_run_at END,
                      latest_execution_conversation_id = COALESCE(?6, latest_execution_conversation_id),
                      updated_at = ?2 WHERE id = ?1 AND active_execution_id = ?7
                      RETURNING notify_channel_id",
                     params![task_id.to_string(), now, status, error, next_run_at.to_rfc3339(),
-                            conversation_id.map(|id| id.to_string()), execution_id.to_string()],
+                            conversation_id.map(|id| id.to_string()), execution_id.to_string(), original_next],
                     |row| optional_uuid(row, "notify_channel_id"),
                 ).optional()?.flatten();
+                tx.execute("UPDATE assistant_task_schedules SET fired_at=next_at,next_at=?2 WHERE cron_id=?1 AND next_at=?3",
+                    params![task_id.to_string(),next_run_at.to_rfc3339(),original_next])?;
+                if status=="completed"{plans::finish(&tx,execution_id)?;}
                 // Never redirect in-flight output. Outbox failure must not leave the task claimed.
                 if let Some(channel_id) = selected.filter(|id| Some(*id) == current) {
                     let savepoint = tx.savepoint()?;
@@ -1025,7 +1083,7 @@ impl Store {
         self.get_conversation(heartbeat.conversation_id).await?;
         validate_heartbeat_interval(heartbeat.interval_seconds)?;
         self.database
-            .call(move |conn| upsert_heartbeat_conn(conn, &heartbeat))
+            .call(move |conn| move_heartbeat_conn(conn, heartbeat.conversation_id, &heartbeat))
             .await
     }
 
@@ -1047,13 +1105,28 @@ impl Store {
         enabled: bool,
     ) -> AppResult<ConversationHeartbeat> {
         self.database
-            .call(move |conn| set_heartbeat_enabled_conn(conn, conversation_id, enabled))
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let h = set_heartbeat_enabled_conn(&tx, conversation_id, enabled)?;
+                plans::sync_heartbeat(&tx, &h)?;
+                tx.commit()?;
+                Ok(h)
+            })
             .await
     }
 
     pub async fn delete_conversation_heartbeat(&self, conversation_id: Uuid) -> AppResult<()> {
         self.database
-            .call(move |conn| delete_heartbeat_conn(conn, conversation_id))
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let id = plans::heartbeat_task(&tx, conversation_id)?;
+                delete_heartbeat_conn(&tx, conversation_id)?;
+                if let Some(id) = id {
+                    tx.execute("DELETE FROM assistant_tasks WHERE id=?1", [id.to_string()])?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
             .await
     }
 
@@ -1062,7 +1135,12 @@ impl Store {
         now: DateTime<Utc>,
     ) -> AppResult<Vec<ConversationHeartbeat>> {
         self.database
-            .call(move |conn| claim_heartbeats_conn(conn, now))
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let due = claim_heartbeats_conn(&tx, now)?;
+                tx.commit()?;
+                Ok(due)
+            })
             .await
     }
 

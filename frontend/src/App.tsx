@@ -1,5 +1,4 @@
 import { countUnreadConversations, readUnreadConversations } from './hooks/conversationStorage';
-import { pollWhileVisible } from './hooks/usePolling';
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { AppSettings, AssistantTaskView, MobileView, NavKey, SettingsSection } from './types';
@@ -11,7 +10,6 @@ import { ChatPanel } from './features/chat/ChatPanel';
 import { Button, useFeedback } from './components/ui';
 import { isLocale, useI18n } from './i18n';
 import { userErrorMessage } from './utils/userError';
-import { taskSummary } from './api';
 import { sortAgentsByRecentConversation } from './utils/agentSorting';
 import { readWorkspaceRoute, useWorkspaceHistory, type WorkspaceRoute } from './hooks/useWorkspaceHistory';
 import { useSessionState } from './hooks/useSessionState';
@@ -30,7 +28,6 @@ const ToolsPanel = lazy(() => import('./features/tools/ToolsPanel').then((module
 const SkillsPanel = lazy(() => import('./features/tools/SkillsPanel').then((module) => ({ default: module.SkillsPanel })));
 const SettingsPanel = lazy(() => import('./features/settings/SettingsPanel').then((module) => ({ default: module.SettingsPanel })));
 const MonitorPanel = lazy(() => import('./features/monitor/MonitorPanel').then((module) => ({ default: module.MonitorPanel })));
-const SchedulingPanel = lazy(() => import('./features/scheduling/SchedulingPanel').then((module) => ({ default: module.SchedulingPanel })));
 const TasksPanel = lazy(() => import('./features/tasks/TasksPanel').then((module) => ({ default: module.TasksPanel })));
 
 
@@ -50,8 +47,13 @@ export function App() {
   const [initialUnread] = useState(() => countUnreadConversations(readUnreadConversations()));
   const [chatUnreadCount, setChatUnreadCount] = useState(initialUnread.chat);
   const [groupUnreadCount, setGroupUnreadCount] = useState(initialUnread.groups);
-  const [taskBadgeCount, setTaskBadgeCount] = useState(0);
-  const [tasksView, setTasksView] = useState<AssistantTaskView>('all');
+  const [conversationTab, setConversationTab] = useSessionState<'chat' | 'groups'>('conversation-tab', 'chat');
+  useEffect(() => {
+    if (activeNav === 'chat' || activeNav === 'groups') setConversationTab(activeNav);
+  }, [activeNav, setConversationTab]);
+  const [taskRequest, setTaskRequest] = useState<{ view: AssistantTaskView }>(() => ({
+    view: new URLSearchParams(location.hash.slice(1)).get('page') === 'scheduling' ? 'automatic' : 'all',
+  }));
   const [initialLoadError, setInitialLoadError] = useState('');
   const [isRefreshingInitialData, setIsRefreshingInitialData] = useState(false);
   const hasRestoredInitialChatSelectionRef = useRef(false);
@@ -220,7 +222,8 @@ export function App() {
     return updated;
   }
 
-  function handleNavChange(nav: NavKey) {
+  function handleNavChange(nav: NavKey, taskView: AssistantTaskView = 'all') {
+    if (nav === 'tasks') setTaskRequest({ view: taskView });
     if (nav !== activeNav) setContextCollapsed(false);
     setReturnRoutes([]);
     setActiveNav(nav);
@@ -242,15 +245,6 @@ export function App() {
     void refreshAll();
   }, [refreshAll]);
 
-  useEffect(() => {
-    let disposed = false;
-    const stop = pollWhileVisible(async () => {
-      const summary = await taskSummary();
-      if (!disposed) setTaskBadgeCount(summary.overdue + summary.due_today);
-    }, 60_000);
-    return () => { disposed = true; stop(); };
-  }, []);
-
   function openAgentSettings(id: string) {
     rememberOrigin();
     hasUserSelectedAgentRef.current = true;
@@ -269,9 +263,7 @@ export function App() {
   }
 
   function openTasks(view: AssistantTaskView = 'all') {
-    setTasksView(view);
-    setActiveNav('tasks');
-    setMobileView('main');
+    handleNavChange('tasks', view);
   }
 
   function openConversation(scopeId: string, conversationId: string) {
@@ -326,9 +318,9 @@ export function App() {
         activeNav={activeNav}
         chatUnreadCount={chatUnreadCount}
         groupUnreadCount={groupUnreadCount}
-        taskCount={taskBadgeCount}
         settings={settingsForm}
         onNavChange={handleNavChange}
+        conversationTab={conversationTab}
         onOpenSettings={openSettings}
         onSettingsSave={saveSettingsWithLocale}
         contextCollapsed={contextCollapsed}
@@ -343,6 +335,9 @@ export function App() {
           providers={providers}
           isVisible={chatVisible}
           mode={mountedChatMode}
+          onModeChange={handleNavChange}
+          chatUnreadCount={chatUnreadCount}
+          groupUnreadCount={groupUnreadCount}
           activeAgentId={activeAgentId}
           onAgentChange={handleAgentChange}
           onAgentEdit={editAgent}
@@ -380,17 +375,7 @@ export function App() {
         {activeNav === 'tasks' && (
           <TasksPanel
             agents={agents}
-            initialView={tasksView}
-            onOpenMain={openMainPane}
-            onBackToList={openListPane}
-            onOpenConversation={openConversation}
-            onManageChannels={() => openSettings('channels')}
-          />
-        )}
-        {activeNav === 'scheduling' && (
-          <SchedulingPanel
-            agents={agents}
-            providers={providers}
+            request={taskRequest}
             onOpenMain={openMainPane}
             onBackToList={openListPane}
             onOpenConversation={openConversation}

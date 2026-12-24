@@ -37,7 +37,7 @@ pub const HELP: &str = r#"╭━ 🧭 WeiAgent 指令卡 ━╮
 ┃
 ┣━ 📝 任务收件箱
 ┃ 「/task」「/任务」内容 → 记下一条任务
-┃ 「/tasks」「/任务列表」[today|done|all] → 查看任务
+┃ 「/tasks」「/任务列表」[automatic|today|done|all] → 查看任务
 ┃ 「/done」「/完成」#编号 → 标记完成
 ┃ 「/reopen」「/重开」#编号 → 重新打开
 ┃ 「/run」「/执行」#编号 → 交给 AI 执行
@@ -602,21 +602,22 @@ fn task_status_label(status: AssistantTaskStatus) -> &'static str {
 }
 
 async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
-    use chrono::{Local, Utc};
+    use chrono::Local;
     let view = match args.trim().to_ascii_lowercase().as_str() {
-        "" | "inbox" | "收件箱" => AssistantTaskView::Inbox,
+        "" | "inbox" | "收件箱" | "未完成" => AssistantTaskView::Inbox,
+        "automatic" | "自动执行" => AssistantTaskView::Automatic,
         "today" | "今日" | "今天" => AssistantTaskView::Today,
         "done" | "已完成" => AssistantTaskView::Done,
         "all" | "全部" => AssistantTaskView::All,
         other => {
             return Err(AppError::BadRequest(format!(
-                "未知任务视图 '{other}'。可用：today、done、all"
+                "未知任务视图 '{other}'。可用：automatic、today、inbox、done、all"
             )))
         }
     };
     let tasks = state.store.list_tasks(view, None, 20, 0).await?;
-    let now = Utc::now();
     let title = match view {
+        AssistantTaskView::Automatic => "自动执行任务",
         AssistantTaskView::Today => "今日任务",
         AssistantTaskView::Inbox => "任务收件箱",
         AssistantTaskView::Done => "已完成任务",
@@ -630,15 +631,6 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
     let items = tasks
         .iter()
         .map(|task| {
-            let due = task.due_at.map(|value| {
-                let overdue = value < now && task.status != AssistantTaskStatus::Done;
-                format!(
-                    "{}{}",
-                    if overdue { "⚠️ 逾期 " } else { "📅 " },
-                    value.with_timezone(&Local).format("%m-%d %H:%M")
-                )
-            });
-            let due = due.map(|value| format!("\n{value}")).unwrap_or_default();
             let notes = task.notes.trim();
             let notes = if notes.is_empty() {
                 String::new()
@@ -646,11 +638,11 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
                 format!("\n{}", notes.chars().take(120).collect::<String>())
             };
             format!(
-                "#{} · {} · {}{}{}",
+                "#{} · {} · {}\n创建于 {}{}",
                 task.seq,
                 task_status_label(task.status),
                 task.title,
-                due,
+                task.created_at.with_timezone(&Local).format("%m-%d %H:%M"),
                 notes
             )
         })
@@ -956,8 +948,6 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .create_task(NewAssistantTask {
                     title: title.to_string(),
                     notes: String::new(),
-                    due_at: None,
-                    remind_at: None,
                     source: AssistantTaskSource::Wechat,
                     source_conversation_id: Some(channel.conversation_id),
                     source_channel_id: Some(channel.id),
@@ -987,11 +977,25 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     if task.status == AssistantTaskStatus::Done {
                         format!("任务 #{} 已经是完成状态。", task.seq)
                     } else {
-                        let done = state
-                            .store
-                            .set_task_status(task.id, AssistantTaskStatus::Done)
-                            .await?;
-                        format!("✅ 已完成任务 #{}：{}", done.seq, done.title)
+                        if task.schedule.as_ref().is_some_and(|s| {
+                            !matches!(s.rule, crate::domain::tasks::TaskRule::Once { .. })
+                        }) {
+                            let request = crate::domain::UpdateTaskRequest {
+                                complete_occurrence: true,
+                                ..Default::default()
+                            };
+                            let done = state.store.update_task(task.id, request).await?;
+                            format!(
+                                "✅ 已完成本次任务 #{}：{}，下次仍按计划进行。",
+                                done.seq, done.title
+                            )
+                        } else {
+                            let done = state
+                                .store
+                                .set_task_status(task.id, AssistantTaskStatus::Done)
+                                .await?;
+                            format!("✅ 已完成任务 #{}：{}", done.seq, done.title)
+                        }
                     }
                 }
                 "/reopen" => {

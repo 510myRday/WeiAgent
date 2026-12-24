@@ -2,14 +2,15 @@ import { useEffect, useRef } from 'react';
 import type { MobileView, NavKey, SettingsSection } from '../types';
 
 export type WorkspaceRoute = { nav: NavKey; section: SettingsSection; view: MobileView; agentId: string };
-const navKeys = new Set(['chat', 'groups', 'agents', 'tools', 'skills', 'monitor', 'tasks', 'scheduling', 'settings']);
+const navKeys = new Set(['chat', 'groups', 'agents', 'tools', 'skills', 'monitor', 'tasks', 'settings']);
 const sections = new Set(['runtime', 'agent', 'providers', 'proxies', 'channels']);
 
 export function readWorkspaceRoute(): Partial<WorkspaceRoute> {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-  const nav = params.get('page') ?? '';
+  const page = params.get('page');
+  const nav = page === 'scheduling' ? 'tasks' : page ?? '';
   const section = params.get('section') ?? '';
-  const view = params.get('view') ?? '';
+  const view = page === 'scheduling' ? 'main' : params.get('view') ?? '';
   return {
     ...(navKeys.has(nav) ? { nav: nav as NavKey } : {}),
     ...(sections.has(section) ? { section: section as SettingsSection } : {}),

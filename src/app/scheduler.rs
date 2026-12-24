@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, Local, Timelike, Utc};
+use chrono::{DateTime, Local, Utc};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -9,7 +9,6 @@ use crate::domain::cron_expression::{self, parse_timezone_offset};
 use crate::{
     app::{AppState, handlers::conversations::start_message_run},
     domain::{
-        AssistantTask, AssistantTaskStatus, AssistantTaskView,
         ConversationHeartbeat, ConversationHeartbeatExecution, CreateConversationRequest,
         ScheduledTask, ScheduledTaskExecution, SendMessageRequest, ThinkingLevel,
     },
@@ -35,237 +34,37 @@ pub fn start(state: AppState) -> JoinHandle<()> {
 pub async fn tick(state: &AppState) -> AppResult<()> {
     process_heartbeats(state).await?;
     process_cron_tasks(state).await?;
-    process_task_reminders(state).await?;
-    process_task_daily_digest(state).await?;
-    Ok(())
-}
-
-fn selected_notification_channels(
-    channels: Vec<crate::domain::channels::Channel>,
-    selected_ids: &[Uuid],
-) -> Vec<crate::domain::channels::Channel> {
-    if selected_ids.is_empty() {
-        return Vec::new();
-    }
-    channels
-        .into_iter()
-        .filter(|channel| {
-            channel.enabled
-                && !channel.token.is_empty()
-                && selected_ids.contains(&channel.id)
-        })
-        .collect()
-}
-
-async fn queue_task_message(
-    state: &AppState,
-    channel: &crate::domain::channels::Channel,
-    key: String,
-    text: String,
-) -> bool {
-    match state
-        .store
-        .queue_channel_text(
-            channel.id,
-            key,
-            text,
-            channel.context_token.clone(),
-        )
-        .await
-    {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(%error, channel_id = %channel.id, "failed to queue task notification");
-            false
+    let mut started = 0;
+    for task in state.store.due_task_runs(Utc::now()).await? {
+        if task
+            .schedule
+            .as_ref()
+            .and_then(|s| s.conversation_id)
+            .is_some_and(|id| state.run_manager.active_for_conversation(id).is_some())
+        {
+            continue;
         }
-    }
-}
-
-fn format_task_due(task: &AssistantTask) -> String {
-    task.due_at
-        .map(|value| {
-            value
-                .with_timezone(&Local)
-                .format("%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_default()
-}
-
-async fn process_task_reminders(state: &AppState) -> AppResult<()> {
-    let settings = state.store.task_settings().await?;
-    if settings.reminder_channel_ids.is_empty() {
-        return Ok(());
-    }
-    let channels = selected_notification_channels(
-        state.store.list_channels().await?,
-        &settings.reminder_channel_ids,
-    );
-    if channels.is_empty() {
-        return Ok(());
-    }
-    let tasks = state
-        .store
-        .claim_due_task_reminders(Utc::now(), 32)
-        .await?;
-    for task in tasks {
-        let mut text = format!("⏰ 任务提醒 · #{}
-{}", task.seq, task.title);
-        if let Some(due_at) = task.due_at {
-            text.push_str(&format!(
-                "
-截止：{}",
-                due_at.with_timezone(&Local).format("%m-%d %H:%M")
-            ));
-        }
-        if !task.notes.trim().is_empty() {
-            let notes = task.notes.trim().chars().take(300).collect::<String>();
-            text.push_str(&format!("
-
-{notes}"));
-        }
-        text.push_str("
-
-回复「/done」任务编号可标记完成。");
-        let remind_key = task
-            .remind_at
-            .map(|value| value.to_rfc3339())
-            .unwrap_or_default();
-        for channel in &channels {
-            queue_task_message(
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(error) = super::handlers::tasks::execute_task(
                 state,
-                channel,
-                format!("task-reminder:{}:{}", task.id, remind_key),
-                text.clone(),
+                task,
+                Default::default(),
+                None,
+                None,
+                true,
             )
-            .await;
-        }
-    }
-    Ok(())
-}
-
-async fn process_task_daily_digest(state: &AppState) -> AppResult<()> {
-    let settings = state.store.task_settings().await?;
-    if !settings.daily_digest_enabled {
-        return Ok(());
-    }
-    let now = Utc::now();
-    if settings.reminder_channel_ids.is_empty() {
-        return Ok(());
-    }
-    let channels = selected_notification_channels(
-        state.store.list_channels().await?,
-        &settings.reminder_channel_ids,
-    );
-    if channels.is_empty() {
-        return Ok(());
-    }
-    for channel in &channels {
-        state
-            .store
-            .retry_failed_task_digest_deliveries(channel.id)
-            .await?;
-    }
-    let Some((hour, minute)) = parse_digest_time(&settings.daily_digest_time) else {
-        return Ok(());
-    };
-    let local_now = now.with_timezone(&Local);
-    if local_now.hour() < hour || (local_now.hour() == hour && local_now.minute() < minute) {
-        return Ok(());
-    }
-    let date_key = crate::storage::local_date_key(now);
-    if settings.last_digest_date.as_deref() == Some(date_key.as_str()) {
-        return Ok(());
-    }
-    let summary = state.store.task_summary().await?;
-    let inbox = state
-        .store
-        .list_tasks(AssistantTaskView::Inbox, None, 200, 0)
-        .await?;
-    let open = inbox
-        .iter()
-        .filter(|task| task.status != AssistantTaskStatus::Done)
-        .count();
-    let overdue = inbox
-        .iter()
-        .filter(|task| task.due_at.is_some_and(|due| due < now))
-        .count();
-    let (_, today_end) = crate::storage::local_day_bounds(now);
-    let tomorrow_start = today_end;
-    let tomorrow_end = today_end + ChronoDuration::days(1);
-    let tomorrow_due = inbox
-        .iter()
-        .filter(|task| {
-            task.due_at
-                .is_some_and(|due| due >= tomorrow_start && due < tomorrow_end)
-        })
-        .count();
-    let mut text = format!(
-        "🗓 任务日报 · {}
-
-今日新增 {} · 今日完成 {} · 未完成 {} · 逾期 {} · 明日到期 {}",
-        local_now.format("%Y-%m-%d"),
-        summary.added_today,
-        summary.completed_today,
-        open,
-        overdue,
-        tomorrow_due
-    );
-    let upcoming = inbox
-        .iter()
-        .filter(|task| task.status != AssistantTaskStatus::Done)
-        .take(5)
-        .collect::<Vec<_>>();
-    if !upcoming.is_empty() {
-        text.push_str("
-
-待办：");
-        for task in upcoming {
-            let due = format_task_due(task);
-            if due.is_empty() {
-                text.push_str(&format!("
-• #{} {}", task.seq, task.title));
-            } else {
-                text.push_str(&format!("
-• #{} {}（{}）", task.seq, task.title, due));
+            .await
+            {
+                tracing::warn!(%error,"automatic task execution failed");
             }
+        });
+        started += 1;
+        if started >= MAX_TASKS_PER_TICK {
+            break;
         }
     }
-    text.push_str("
-
-发送「/tasks」查看任务列表。");
-    let digest_key = format!("task-digest:{date_key}");
-    let mut queued = true;
-    for channel in &channels {
-        queued &= queue_task_message(
-            state,
-            channel,
-            digest_key.clone(),
-            text.clone(),
-        )
-        .await;
-    }
-    if !queued {
-        return Ok(());
-    }
-    let mut complete = true;
-    for channel in &channels {
-        complete &= state
-            .store
-            .channel_delivery_complete(channel.id, digest_key.clone())
-            .await?;
-    }
-    if complete {
-        state.store.mark_daily_digest(&date_key).await?;
-    }
     Ok(())
-}
-
-fn parse_digest_time(value: &str) -> Option<(u32, u32)> {
-    let (hour, minute) = value.trim().split_once(':')?;
-    let hour = hour.parse::<u32>().ok()?;
-    let minute = minute.parse::<u32>().ok()?;
-    (hour <= 23 && minute <= 59).then_some((hour, minute))
 }
 
 pub fn normalize_schedule(expression: &str) -> AppResult<String> {
@@ -608,52 +407,6 @@ fn status_name(status: crate::domain::AgentRunStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn notification_channel(name: &str, enabled: bool, token: &str) -> crate::domain::channels::Channel {
-        serde_json::from_value(serde_json::json!({
-            "id": Uuid::new_v4(),
-            "name": name,
-            "group_id": Uuid::new_v4(),
-            "conversation_id": Uuid::new_v4(),
-            "enabled": enabled,
-            "status": "connected",
-            "last_error": null,
-            "created_at": "2026-12-15T00:00:00Z",
-            "updated_at": "2026-12-15T00:00:00Z",
-            "token": token,
-            "owner_id": "owner",
-            "bot_id": "bot",
-            "context_token": "context"
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn task_notifications_use_only_selected_sendable_channels() {
-        let selected = notification_channel("family", true, "token");
-        let unselected = notification_channel("work", true, "token");
-        let paused = notification_channel("paused", false, "token");
-        let unconnected = notification_channel("unconnected", true, "");
-
-        let selected_ids = vec![selected.id, paused.id, unconnected.id, Uuid::new_v4()];
-        let channels = selected_notification_channels(
-            vec![
-                selected.clone(),
-                unselected,
-                paused,
-                unconnected,
-            ],
-            &selected_ids,
-        );
-        assert_eq!(channels.len(), 1);
-        assert_eq!(channels[0].id, selected.id);
-
-        assert!(selected_notification_channels(vec![selected.clone()], &[]).is_empty());
-        assert!(
-            selected_notification_channels(vec![selected], &[Uuid::new_v4()]).is_empty(),
-            "removed or unknown channel ids must not fall back to broadcasting"
-        );
-    }
 
     #[test]
     fn accepts_five_field_cron_and_rejects_six_field_cron() {

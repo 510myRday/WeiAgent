@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Clock3, ExternalLink, History, LoaderCircle, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
 import type { Agent, AssistantTask, AssistantTaskRun, ChatGroup, UpdateTaskPayload } from '../../types';
 import { cancelTaskRun, deleteTask, listConversations, listTaskRuns, readTask, runTask, updateTask } from '../../api';
 import { useI18n } from '../../i18n';
 import { AutoSaveIndicator, Button, FormField, IconButton, PaneHeader, useFeedback } from '../../components/ui';
+import { TaskExecutionFields, TaskScheduleFields } from './TaskScheduleFields';
 import { TaskRunEntry } from './TaskRunEntry';
 import { ExecutorOptions } from '../../components/ExecutorOptions';
 import { usePolling } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
 import { useSerializedAutoSave, type AutoSaveStatus } from '../../hooks/useSerializedAutoSave';
-import { formatTaskTime, taskDraft, taskPayload, taskRunPayload, TASK_TITLE_LIMIT, type TaskDraft } from './taskPresentation';
+import { activeTaskSchedule, formatTaskTime, taskDraft, taskPayload, taskRunPayload, TASK_TITLE_LIMIT, type TaskDraft } from './taskPresentation';
 
 interface TaskDetailProps {
   initialTask: AssistantTask;
@@ -46,6 +47,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   const [runsLoading, setRunsLoading] = useState(true);
   const [runsError, setRunsError] = useState('');
   const [error, setError] = useState('');
+  const [rejectedTime, setRejectedTime] = useState<string>();
   const [loadError, setLoadError] = useState('');
   const [openingSource, setOpeningSource] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -64,8 +66,32 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   draftSerializedRef.current = draftSerialized;
   dirtyRef.current = dirty;
   const activeRun = runs.find((run) => run.status === 'running');
-  const valid = Boolean(value.title.trim()) && [...value.title.trim()].length <= TASK_TITLE_LIMIT;
+  const recurring = value.schedule && value.schedule.rule.kind !== 'once' && task.status === 'open';
+  const rule = value.schedule?.rule;
+  const savedRule = task.schedule?.rule;
+  // An existing occurrence may already have run. Validate only a newly selected time.
+  const needsFutureTime = rule?.kind === 'once' && task.status === 'open' && Boolean(rule.at)
+    && (savedRule?.kind !== 'once' || Date.parse(rule.at) !== Date.parse(savedRule.at))
+    && (Date.parse(rule.at) <= Date.now() || rule.at === rejectedTime);
+  const timingValid = !rule || (rule.kind === 'once' ? Number.isFinite(Date.parse(rule.at)) && !needsFutureTime
+    : rule.kind === 'interval' ? Number.isInteger(rule.seconds) && rule.seconds >= 60 && rule.seconds <= 2592000
+    : Boolean(rule.expression.trim() && rule.timezone.trim()));
+  const timingError = timingValid ? undefined : t(needsFutureTime ? 'tasks.plan.futureTime' : 'tasks.plan.invalid');
+  const titleHintId = useId();
+  const executorHintId = useId();
+  const titleLength = [...value.title.trim()].length;
+  const invalidTitle = titleLength === 0 || titleLength > TASK_TITLE_LIMIT;
+  const showExecutorHint = task.status === 'open' && !value.executor;
+  const needsExecutor = showExecutorHint && Boolean(rule);
+  const valid = !needsExecutor && timingValid && !invalidTitle;
   useBeforeUnloadGuard(dirty);
+
+  const invalidTime = rule?.kind === 'once' && !timingValid ? rule.at : undefined;
+  useEffect(() => {
+    if (invalidTime === undefined || !timingError) return;
+    const id = toast.error(timingError);
+    return () => toast.dismiss(id);
+  }, [invalidTime, timingError, toast]);
 
   const autoSaveItem = useMemo<PendingTaskSave | null>(() => {
     if (!autoSaveReady || !valid) return null;
@@ -81,6 +107,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   } = useSerializedAutoSave<PendingTaskSave>({
     contextKey: taskSeq,
     enabled: Boolean(autoSaveItem),
+    invalid: !valid,
     item: autoSaveItem,
     persist: async (item) => {
       // Discard a poll response that started before this local save so older
@@ -99,6 +126,11 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
       await onChanged().catch(() => undefined);
     },
     onError: (cause, attempt) => {
+      // The server clock can pass the selected time during the save debounce.
+      if (rule?.kind === 'once' && cause instanceof Error && cause.message.endsWith('choose a future execution time')) {
+        setRejectedTime(rule.at);
+        return;
+      }
       if (attempt === 1) toast.error(cause instanceof Error ? cause.message : t('tasks.saveFailed'));
     },
   });
@@ -161,15 +193,22 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
   }
 
   async function flushDraft() {
-    if (!valid) throw new Error(t('tasks.titleRequired'));
+    if (needsExecutor) throw new Error(t('tasks.plan.executorRequired'));
+    if (!valid) throw new Error(timingError ?? t('tasks.titleRequired'));
     if (!await flushAutoSaveNow()) throw new Error(t('tasks.saveFailed'));
   }
 
-  async function setStatus(status: 'open' | 'done') {
+  async function setStatus(status: 'open' | 'done', occurrence = false) {
     await perform(async () => {
       await flushDraft();
-      const updated = await updateTask(String(task.seq), { status } satisfies UpdateTaskPayload);
-      if (alive.current) setTask(updated);
+      const patch: UpdateTaskPayload = occurrence ? { complete_occurrence: true } : { status };
+      const updated = await updateTask(String(task.seq), patch);
+      if (alive.current) {
+        markPersisted(taskSeq, serializeTask(updated));
+        setDraft(null);
+        setTask(updated);
+        if (occurrence) toast.success(t('tasks.plan.advanced'));
+      }
       await onChanged();
     });
   }
@@ -217,10 +256,11 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
     setOpeningSource(true);
     try {
       // An executor can differ from the agent that owns the source conversation.
-      const results = await Promise.allSettled(agents.map((agent) => listConversations(agent.id)));
+      const scopes = [...groups.map((group) => 'group:' + group.id), ...agents.map((agent) => agent.id)];
+      const results = await Promise.allSettled(scopes.map(listConversations));
       if (!alive.current) return;
-      const conversation = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []).find((item) => item.id === id);
-      if (conversation) onOpenConversation(conversation.agent_id, id);
+      const owner = results.findIndex((result) => result.status === 'fulfilled' && result.value.some((item) => item.id === id));
+      if (owner >= 0) onOpenConversation(scopes[owner], id);
       else throw new Error(t('tasks.sourceUnavailable'));
     } catch (cause) { setError(cause instanceof Error ? cause.message : t('tasks.sourceUnavailable')); }
     finally { if (alive.current) setOpeningSource(false); }
@@ -230,6 +270,23 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
     if (run.group_id) return groups.find((group) => group.id === run.group_id)?.name ?? t('tasks.unavailableGroup');
     return agents.find((agent) => agent.id === run.agent_id)?.name ?? run.agent_id;
   };
+  const executorField = !activeRun && (
+    <FormField className="task-hinted-field" label={t('tasks.detail.executor')} required={Boolean(rule) && task.status === 'open'}
+      action={showExecutorHint && (
+        <small id={executorHintId} className="task-field-warning">
+          {t(rule ? 'tasks.plan.executorRequired' : 'tasks.detail.executorRequired')}
+        </small>
+      )}>
+      <select value={value.executor} disabled={busy} aria-invalid={needsExecutor || undefined}
+        aria-describedby={showExecutorHint ? executorHintId : undefined} onChange={(event) => patch({
+          executor: event.target.value,
+          schedule: value.schedule ? { ...value.schedule, conversation_id: null } : null,
+        })}>
+        <option value="">{t('tasks.detail.executorNone')}</option>
+        <ExecutorOptions agents={agents} groups={groups} value={value.executor} />
+      </select>
+    </FormField>
+  );
   const displayedAutoSaveStatus: AutoSaveStatus = valid ? autoSaveStatus : 'invalid';
 
   return (
@@ -245,7 +302,7 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
         )}
         description={(
           <span className="task-detail-meta">
-            <span className={`task-status task-status-${task.status}`}>{t(`tasks.status.${task.status}`)}</span>
+            <span className={`task-status task-status-${task.status}`}>{activeTaskSchedule(task) ? t('tasks.plan.automatic') : t(`tasks.status.${task.status}`)}</span>
             <span className="task-detail-created">
               <Clock3 size={15} aria-hidden="true" />
               {t('tasks.detail.createdAt', { time: formatTaskTime(task.created_at, locale) })}
@@ -255,9 +312,10 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
         actions={(
           <>
             <AutoSaveIndicator status={displayedAutoSaveStatus} t={t} onRetry={() => void retryAutoSaveNow()} />
-            <Button variant="secondary" icon={task.status === 'done' ? <RotateCcw size={16} /> : <CheckCircle2 size={16} />} disabled={busy || !valid} onClick={() => void setStatus(task.status === 'done' ? 'open' : 'done')}>
-              {t(task.status === 'done' ? 'tasks.detail.reopen' : 'tasks.detail.complete')}
+            <Button variant="secondary" icon={task.status === 'done' ? <RotateCcw size={16} /> : <CheckCircle2 size={16} />} disabled={busy || !valid} onClick={() => void setStatus(task.status === 'done' ? 'open' : 'done', Boolean(recurring))}>
+              {t(task.status === 'done' ? 'tasks.detail.reopen' : recurring ? 'tasks.plan.complete' : 'tasks.detail.complete')}
             </Button>
+            {recurring && <Button disabled={busy || !valid} onClick={() => void setStatus('done')}>{t('tasks.plan.end')}</Button>}
             <Button variant="danger" icon={<Trash2 size={16} />} disabled={busy || Boolean(activeRun) || runsLoading || Boolean(runsError)} onClick={() => void remove()}>{t('common.delete')}</Button>
           </>
         )}
@@ -268,22 +326,24 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
           <PaneHeader
             variant="section"
             title={t('tasks.detail.editTitle')}
-            actions={task.source_conversation_id && agents.length > 0 ? (
+            actions={task.source_conversation_id ? (
               <Button variant="ghost" size="sm" disabled={openingSource || busy} icon={<ExternalLink size={14} />} onClick={() => void openSource()}>{t('tasks.detail.sourceConversation')}</Button>
-            ) : undefined}
+            ) : <span className="task-status">{t('tasks.detail.manualCreation')}</span>}
           />
           <fieldset className="editor-fieldset entity-form" disabled={busy}>
-            <FormField label={t('tasks.detail.titleLabel')} required error={!valid ? t('tasks.titleRequired') : undefined}>
-              <input value={value.title} maxLength={TASK_TITLE_LIMIT} required onChange={(event) => patch({ title: event.target.value })} />
+            <FormField className="task-hinted-field" label={t('tasks.detail.titleLabel')} required
+              action={invalidTitle && <small id={titleHintId} className="task-field-warning" role="alert">{t('tasks.titleRequired')}</small>}>
+              <input value={value.title} maxLength={TASK_TITLE_LIMIT} required aria-invalid={invalidTitle || undefined}
+                aria-describedby={invalidTitle ? titleHintId : undefined} onChange={(event) => patch({ title: event.target.value })} />
             </FormField>
             <FormField label={t('tasks.detail.notes')}>
-              <textarea value={value.notes} maxLength={20_000} rows={6} placeholder={t('tasks.detail.notesPlaceholder')} onChange={(event) => patch({ notes: event.target.value })} />
+              <textarea value={value.notes} maxLength={20_000} rows={4} placeholder={t('tasks.detail.notesPlaceholder')} onChange={(event) => patch({ notes: event.target.value })} />
             </FormField>
-            <div className="form-grid two-column">
-              <FormField label={t('tasks.detail.due')}><input type="datetime-local" value={value.dueAt} onChange={(event) => patch({ dueAt: event.target.value })} /></FormField>
-              <FormField label={t('tasks.detail.remind')}><input type="datetime-local" value={value.remindAt} onChange={(event) => patch({ remindAt: event.target.value })} /></FormField>
-            </div>
           </fieldset>
+          <TaskScheduleFields plan={value.schedule} invalidTime={invalidTime !== undefined} disabled={busy || task.status === 'done' || Boolean(activeRun)}
+            onChange={(schedule) => patch({ schedule })} />
+          {rule?.kind !== 'once' && timingError && <p className="error-text" role="alert">{timingError}</p>}
+          {rule && executorField}
         </form>
         <aside className="form-card task-run-card" aria-label={t('tasks.detail.runTitle')}>
           <PaneHeader variant="section" title={t('tasks.detail.runTitle')} description={t('tasks.detail.runHint')} />
@@ -295,18 +355,17 @@ export function TaskDetail({ initialTask, agents, groups, onChanged, onBack, onO
             </div>
           ) : (
             <>
-              <FormField label={t('tasks.detail.executor')} hint={!value.executor && task.status !== 'done' ? t('tasks.detail.executorRequired') : undefined}>
-                <select value={value.executor} disabled={busy} onChange={(event) => patch({ executor: event.target.value })}>
-                  <option value="">{t('tasks.detail.executorNone')}</option>
-                  <ExecutorOptions agents={agents} groups={groups} value={value.executor} />
-                </select>
-              </FormField>
+              {!rule && executorField}
               <FormField label={t('tasks.detail.instruction')} hint={t('tasks.detail.instructionHint')}>
-                <textarea value={value.instruction} maxLength={10_000} rows={4} disabled={busy} onChange={(event) => patch({ instruction: event.target.value })} />
+                <textarea value={value.instruction} maxLength={100_000} rows={4} disabled={busy} onChange={(event) => patch({ instruction: event.target.value })} />
               </FormField>
-              <Button variant="primary" icon={<Play size={16} />} disabled={busy || !valid || !value.executor || runsLoading || Boolean(runsError) || task.status === 'done'} onClick={() => void run()}>
-                {task.status === 'done' ? t('tasks.detail.reopenToRun') : t('tasks.detail.run')}
-              </Button>
+              <TaskExecutionFields plan={value.schedule} executor={value.executor} disabled={busy || task.status === 'done'}
+                onChange={(schedule) => patch({ schedule })} />
+              <footer className="task-execution-actions">
+                <Button variant="primary" icon={<Play size={16} />} disabled={busy || !valid || !value.executor || runsLoading || Boolean(runsError) || task.status === 'done'} onClick={() => void run()}>
+                  {task.status === 'done' ? t('tasks.detail.reopenToRun') : t('tasks.detail.run')}
+                </Button>
+              </footer>
             </>
           )}
         </aside>

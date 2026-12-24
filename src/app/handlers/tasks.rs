@@ -9,20 +9,20 @@ use uuid::Uuid;
 use crate::{
     app::{AppState, handlers::conversations::start_message_run},
     domain::{
-        AgentRunStatus, AssistantTask, AssistantTaskRun, AssistantTaskSettings,
+        AgentRunStatus, AssistantTask, AssistantTaskRun,
         AssistantTaskSource, AssistantTaskStatus, AssistantTaskSummary, AssistantTaskView,
         ChatRole, CreateConversationRequest, CreateTaskRequest, NewAssistantTask, RunTaskRequest,
-        SendMessageRequest, ThinkingLevel, UpdateTaskRequest, UpdateTaskSettingsRequest,
+        SendMessageRequest, ThinkingLevel, UpdateTaskRequest,
     },
     error::{AppError, AppResult},
 };
-
-const MAX_TASK_RUNS_PER_TASK: usize = 50;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ListTasksQuery {
     #[serde(default)]
     view: Option<String>,
+    #[serde(default)]
+    automatic: bool,
     #[serde(default)]
     search: Option<String>,
     #[serde(default)]
@@ -39,18 +39,19 @@ pub async fn list_tasks(
         None => AssistantTaskView::Inbox,
         Some(value) => AssistantTaskView::parse(value).ok_or_else(|| {
             AppError::BadRequest(
-                "view must be one of today, inbox, done, or all".to_string(),
+                "view must be one of automatic, today, inbox, done, or all".to_string(),
             )
         })?,
     };
     Ok(Json(
         state
             .store
-            .list_tasks(
+            .list_filtered_tasks(
                 view,
                 query.search,
                 query.limit.unwrap_or(100).clamp(1, 500),
                 query.offset.unwrap_or(0),
+                query.automatic,
             )
             .await?,
     ))
@@ -70,18 +71,19 @@ pub async fn create_task(
     Ok(Json(
         state
             .store
-            .create_task(NewAssistantTask {
-                title: request.title,
-                notes: request.notes,
-                due_at: request.due_at,
-                remind_at: request.remind_at,
-                source,
-                source_conversation_id,
-                source_channel_id: None,
-                executor_agent_id: request.executor_agent_id,
-                executor_group_id: request.executor_group_id,
-                default_instruction: request.default_instruction,
-            })
+            .create_task_with_schedule(
+                NewAssistantTask {
+                    title: request.title,
+                    notes: request.notes,
+                    source,
+                    source_conversation_id,
+                    source_channel_id: None,
+                    executor_agent_id: request.executor_agent_id,
+                    executor_group_id: request.executor_group_id,
+                    default_instruction: request.default_instruction,
+                },
+                request.schedule,
+            )
             .await?,
     ))
 }
@@ -90,43 +92,6 @@ pub async fn task_summary(
     State(state): State<AppState>,
 ) -> AppResult<Json<AssistantTaskSummary>> {
     Ok(Json(state.store.task_summary().await?))
-}
-
-pub async fn read_task_settings(
-    State(state): State<AppState>,
-) -> AppResult<Json<AssistantTaskSettings>> {
-    Ok(Json(state.store.task_settings().await?))
-}
-
-pub async fn update_task_settings(
-    State(state): State<AppState>,
-    Json(request): Json<UpdateTaskSettingsRequest>,
-) -> AppResult<Json<AssistantTaskSettings>> {
-    if let Some(Some(time)) = request.daily_digest_time.as_deref().map(Some) {
-        validate_digest_time(time)?;
-    }
-    let settings = state.store.update_task_settings(request).await?;
-    validate_digest_time(&settings.daily_digest_time)?;
-    Ok(Json(settings))
-}
-
-fn validate_digest_time(value: &str) -> AppResult<()> {
-    let value = value.trim();
-    let (hour, minute) = value
-        .split_once(':')
-        .ok_or_else(|| AppError::BadRequest("daily digest time must use HH:MM".to_string()))?;
-    let hour = hour
-        .parse::<u32>()
-        .map_err(|_| AppError::BadRequest("invalid daily digest hour".to_string()))?;
-    let minute = minute
-        .parse::<u32>()
-        .map_err(|_| AppError::BadRequest("invalid daily digest minute".to_string()))?;
-    if hour > 23 || minute > 59 {
-        return Err(AppError::BadRequest(
-            "daily digest time is out of range".to_string(),
-        ));
-    }
-    Ok(())
 }
 
 pub async fn get_task(
@@ -267,7 +232,7 @@ async fn cancel_task_run_record(
 }
 
 /// Shared execution entry used by the HTTP API and channel commands.
-/// Execution only updates the run record. The user controls task completion.
+/// Successful one-time runs close the task. Other runs leave its status alone.
 pub async fn run_task_record(
     state: AppState,
     task: AssistantTask,
@@ -275,6 +240,27 @@ pub async fn run_task_record(
     notify_channel_id: Option<Uuid>,
     fallback_agent_id: Option<Uuid>,
 ) -> AppResult<AssistantTaskRun> {
+    execute_task(
+        state,
+        task,
+        request,
+        notify_channel_id,
+        fallback_agent_id,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn execute_task(
+    state: AppState,
+    task: AssistantTask,
+    request: RunTaskRequest,
+    notify_channel_id: Option<Uuid>,
+    fallback_agent_id: Option<Uuid>,
+    scheduled: bool,
+) -> AppResult<AssistantTaskRun> {
+    let notify_channel_id =
+        notify_channel_id.or_else(|| task.schedule.as_ref().and_then(|s| s.notify_channel_id));
     if task.status == AssistantTaskStatus::Done {
         return Err(AppError::Conflict(
             "task is already completed; reopen it before running".to_string(),
@@ -289,11 +275,6 @@ pub async fn run_task_record(
     if existing.iter().any(|run| run.status == "running") {
         return Err(AppError::Conflict("task is already running".to_string()));
     }
-    if existing.iter().filter(|run| run.status != "running").count() >= MAX_TASK_RUNS_PER_TASK {
-        return Err(AppError::Conflict(format!(
-            "task has reached the maximum of {MAX_TASK_RUNS_PER_TASK} runs"
-        )));
-    }
     let (group_id, agent_id) = if let Some(group_id) = request.group_id {
         (Some(group_id), None)
     } else if let Some(agent_id) = request.agent_id {
@@ -303,11 +284,22 @@ pub async fn run_task_record(
     } else {
         (None, task.executor_agent_id.or(fallback_agent_id))
     };
-    let title = format!(
-        "任务 · {}",
-        task.title.chars().take(40).collect::<String>()
-    );
-    let (agent_id, group_id, conversation) = if let Some(group_id) = group_id {
+    let title = format!("任务 · {}", task.title.chars().take(40).collect::<String>());
+    let bound = task.schedule.as_ref().and_then(|p| p.conversation_id);
+    let (agent_id, group_id, conversation) = if let Some(cid) = bound {
+        let conversation = state.store.get_conversation(cid).await?;
+        if state.store.group_for_conversation(cid).await?.map(|g| g.id) != group_id
+            || group_id.is_none() && Some(conversation.agent_id) != agent_id
+        {
+            return Err(AppError::BadRequest(
+                "conversation does not belong to executor".into(),
+            ));
+        }
+        if state.run_manager.active_for_conversation(cid).is_some() {
+            return Err(AppError::Conflict("conversation is busy".into()));
+        }
+        (conversation.agent_id, group_id, conversation)
+    } else if let Some(group_id) = group_id {
         let group = state.store.get_group(group_id).await?;
         let conversation = state
             .store
@@ -343,20 +335,28 @@ pub async fn run_task_record(
         conversation_id: conversation.id,
         status: "running".to_string(),
         instruction: instruction.clone(),
+        trigger_type: if scheduled { "scheduled" } else { "manual" }.into(),
         output_preview: None,
         notify_channel_id,
         started_at: Utc::now(),
         finished_at: None,
         error: None,
     };
-    if let Err(error) = state.store.insert_task_run(run.clone()).await {
-        let _ = state.store.delete_conversation(conversation.id).await;
+    if let Err(error) = state
+        .store
+        .insert_task_run_checked(run.clone(), scheduled.then_some(task.clone()))
+        .await
+    {
+        if bound.is_none() {
+            let _ = state.store.delete_conversation(conversation.id).await;
+        }
         return Err(error);
     }
 
     let background_state = state.clone();
     let task_title = task.title.clone();
     let run_id = run.id;
+    let run_started = run.started_at;
     let conversation_id = conversation.id;
     let request = SendMessageRequest {
         mention_agent_id: None,
@@ -393,10 +393,9 @@ pub async fn run_task_record(
         }
     };
     tokio::spawn(async move {
-        let (status, error) = wait_for_task_run(
-            &background_state, agent_run.id, conversation_id, group_id,
-        ).await;
-        let preview = task_output_preview(&background_state, conversation_id).await;
+        let (status, error) =
+            wait_for_task_run(&background_state, agent_run.id, conversation_id, group_id).await;
+        let preview = task_output_preview(&background_state, conversation_id, run_started).await;
         let _ = background_state
             .store
             .finish_task_run(run_id, &status, error.clone(), preview.clone())
@@ -494,9 +493,6 @@ fn task_run_instruction(task: &AssistantTask, request_instruction: Option<&str>)
     if !task.notes.trim().is_empty() {
         prompt.push_str(&format!("\n备注：\n{}\n", task.notes.trim()));
     }
-    if let Some(due_at) = task.due_at {
-        prompt.push_str(&format!("\n截止时间：{}\n", due_at.to_rfc3339()));
-    }
     let extra_guidance = request_instruction
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -510,7 +506,11 @@ fn task_run_instruction(task: &AssistantTask, request_instruction: Option<&str>)
     prompt
 }
 
-async fn task_output_preview(state: &AppState, conversation_id: Uuid) -> Option<String> {
+async fn task_output_preview(
+    state: &AppState,
+    conversation_id: Uuid,
+    started_at: chrono::DateTime<Utc>,
+) -> Option<String> {
     let (messages, _) = state
         .store
         .read_conversation_context(conversation_id)
@@ -519,9 +519,34 @@ async fn task_output_preview(state: &AppState, conversation_id: Uuid) -> Option<
     let content = messages
         .into_iter()
         .rev()
-        .find(|message| message.role == ChatRole::Assistant && !message.content.trim().is_empty())?
+        .find(|message| {
+            message.role == ChatRole::Assistant
+                && message.created_at >= started_at
+                && !message.content.trim().is_empty()
+        })?
         .content;
     Some(content.chars().take(4000).collect())
+}
+
+fn task_run_notice(task_title: &str, success: bool, detail: &str) -> String {
+    let heading = if success {
+        "🤖 AI 执行完成"
+    } else {
+        "⚠️ AI 执行未完成"
+    };
+    let title = task_title.trim();
+    let mut text = format!("{heading}\n\n标题：{title}\n\n执行结果：");
+    let detail = detail.trim();
+    if detail.is_empty() {
+        text.push_str("无返回内容");
+    } else {
+        let mut chars = detail.chars();
+        text.extend(chars.by_ref().take(1200));
+        if chars.next().is_some() {
+            text.push('…');
+        }
+    }
+    text
 }
 
 async fn notify_run_result(
@@ -538,17 +563,10 @@ async fn notify_run_result(
     let Ok(channel) = state.store.get_channel(channel_id).await else {
         return;
     };
-    let detail = detail.trim();
-    let detail = if detail.chars().count() > 1200 {
-        format!("{}…", detail.chars().take(1200).collect::<String>())
-    } else {
-        detail.to_string()
-    };
-    let text = if success {
-        format!("🤖 AI 执行完成\n\n{task_title}\n\n{detail}")
-    } else {
-        format!("⚠️ AI 执行未完成\n\n{task_title}\n\n{detail}")
-    };
+    if !channel.enabled || channel.token.is_empty() {
+        return;
+    }
+    let text = task_run_notice(task_title, success, detail);
     let _ = state
         .store
         .queue_channel_text(
@@ -562,7 +580,7 @@ async fn notify_run_result(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use chrono::Utc;
     use uuid::Uuid;
 
     use super::*;
@@ -572,15 +590,13 @@ mod tests {
         AssistantTask {
             id: Uuid::new_v4(),
             seq: 1,
+            schedule: None,
             title: title.to_string(),
             notes: notes.to_string(),
             status: AssistantTaskStatus::Open,
             source: AssistantTaskSource::Web,
             source_conversation_id: None,
             source_channel_id: None,
-            due_at: Some(Utc.with_ymd_and_hms(2026, 12, 22, 8, 0, 0).unwrap()),
-            remind_at: None,
-            reminder_queued_at: None,
             executor_agent_id: None,
             executor_group_id: None,
             default_instruction: default_instruction.to_string(),
@@ -591,13 +607,29 @@ mod tests {
     }
 
     #[test]
+    fn task_run_notice_labels_title_and_preserves_the_result() {
+        let title = "下载报销文件";
+        assert_eq!(
+            task_run_notice(title, true, "下载报销文件\n\n已保存到下载目录。"),
+            "🤖 AI 执行完成\n\n标题：下载报销文件\n\n执行结果：下载报销文件\n\n已保存到下载目录。"
+        );
+        assert_eq!(
+            task_run_notice(title, false, "登录已过期。"),
+            "⚠️ AI 执行未完成\n\n标题：下载报销文件\n\n执行结果：登录已过期。"
+        );
+        assert_eq!(
+            task_run_notice(title, true, "  "),
+            "🤖 AI 执行完成\n\n标题：下载报销文件\n\n执行结果：无返回内容"
+        );
+    }
+
+    #[test]
     fn task_instruction_keeps_title_and_notes_with_default_guidance() {
         let task = task("切换账号", "先检查登录状态，再切换并验证。", "只看当前状态");
         let instruction = task_run_instruction(&task, None);
 
         assert!(instruction.contains("任务：切换账号"));
         assert!(instruction.contains("备注：\n先检查登录状态，再切换并验证。"));
-        assert!(instruction.contains("截止时间：2026-12-22T08:00:00+00:00"));
         assert!(instruction.contains("附加要求：\n只看当前状态"));
         assert!(
             instruction.find("任务：切换账号").unwrap() < instruction.find("附加要求：").unwrap()

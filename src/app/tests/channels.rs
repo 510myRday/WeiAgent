@@ -2306,6 +2306,57 @@ async fn invalid_image_content_is_reported_instead_of_sent() {
 }
 
 #[tokio::test]
+async fn task_result_queues_one_notice_when_the_reply_repeats_the_title() {
+    let (state, group, channel) = channel_test_state().await;
+    let agent = state.store.get_agent(group.member_ids[0]).await.unwrap();
+    // GroupTestClient replies with this exact text for an ordinary agent run.
+    let title = format!("reply by {}", agent.name);
+    let app = build_router(state.clone());
+    let (status, task) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title": title, "executor_agent_id": agent.id,
+            "schedule": {
+                "rule": {"kind": "interval", "seconds": 600},
+                "enabled": false, "notify_channel_id": channel.id
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    let path = format!("/api/tasks/{}/runs", task["seq"]);
+    let (status, run) = json_api_request(&app, "POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let delivery = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(item) = state.store.next_channel_delivery(channel.id).await.unwrap() {
+                break item;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (1, 0)
+    );
+    assert_eq!(
+        delivery.id,
+        format!("task-run:{}:0", run["id"].as_str().unwrap())
+    );
+    assert_eq!(
+        delivery.text,
+        format!("🤖 AI 执行完成\n\n标题：{title}\n\n执行结果：{title}")
+    );
+    let (_, runs) = json_api_request(&app, "GET", &path, None).await;
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(runs[0]["output_preview"], title);
+}
+
+#[tokio::test]
 async fn cron_manual_run_only_notifies_the_selected_channel_and_can_clear_it() {
     let (state, group, channel) = channel_test_state().await;
     let mut other = channel.clone();

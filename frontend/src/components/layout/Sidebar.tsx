@@ -1,7 +1,7 @@
-import { Moon, Sun, BookOpen, Bot, CalendarClock, ChartColumn, Globe, ListTodo, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, MessageCircle, ArrowUpRight } from 'lucide-react';
+import { Moon, Sun, BookOpen, Bot, CalendarClock, ChartColumn, Check, CircleDashed, Globe, ListTodo, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, MessageCircle, ArrowUpRight } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import type { AppSettings, AvatarIcon, NavKey, SettingsSection } from '../../types';
+import type { AppSettings, AssistantTaskView, AvatarIcon, NavKey, SettingsSection } from '../../types';
 import { useI18n } from '../../i18n';
 import { settingsNavigation } from './settingsNavigation';
 import { AvatarBadge } from '../AvatarPicker';
@@ -10,18 +10,18 @@ import { userErrorMessage } from '../../utils/userError';
 
 interface SidebarProps {
   activeNav: NavKey;
+  conversationTab?: 'chat' | 'groups';
   chatUnreadCount?: number;
   groupUnreadCount?: number;
-  taskCount?: number;
   settings: AppSettings;
   onOpenSettings?: (section: SettingsSection) => void;
-  onNavChange: (nav: NavKey) => void;
+  onNavChange: (nav: NavKey, taskView?: AssistantTaskView) => void;
   onSettingsSave: (settings: AppSettings) => Promise<AppSettings>;
   contextCollapsed?: boolean;
   onToggleContext?: () => void;
 }
 
-export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, taskCount = 0, settings, onNavChange, onOpenSettings, onSettingsSave, contextCollapsed, onToggleContext }: SidebarProps) {
+export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount = 0, groupUnreadCount = 0, settings, onNavChange, onOpenSettings, onSettingsSave, contextCollapsed, onToggleContext }: SidebarProps) {
   const { t, locale, setLocale } = useI18n();
   const { toast } = useFeedback();
   const [light, setLight] = useState(() => document.documentElement.dataset.theme === 'light');
@@ -83,25 +83,36 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
     else setQuery('');
   }, [jumpOpen]);
 
+  const activePage = activeNav === 'groups' || activeNav === 'chat' ? 'sessions' : activeNav;
   const primaryNav = [
-    { key: 'chat', icon: MessageCircle, unread: chatUnreadCount },
-    { key: 'groups', icon: Users, unread: groupUnreadCount },
-    { key: 'tasks', icon: ListTodo, unread: taskCount },
-    { key: 'scheduling', icon: CalendarClock, unread: 0 },
+    { key: 'sessions', icon: MessageCircle, unread: chatUnreadCount + groupUnreadCount },
+    { key: 'tasks', icon: ListTodo, unread: 0 },
   ] as const;
   const secondaryNav = [
-    { key: 'agents' as const, icon: Bot },
-    { key: 'tools' as const, icon: Wrench },
-    { key: 'skills' as const, icon: BookOpen },
-    { key: 'monitor' as const, icon: ChartColumn },
-    { key: 'settings' as const, icon: Settings },
-  ];
+    { key: 'agents', icon: Bot },
+    { key: 'tools', icon: Wrench },
+    { key: 'skills', icon: BookOpen },
+    { key: 'monitor', icon: ChartColumn },
+    { key: 'settings', icon: Settings },
+  ] as const;
+
+  function openPage(key: typeof primaryNav[number]['key'] | typeof secondaryNav[number]['key']) {
+    onNavChange(key === 'sessions' ? conversationTab : key);
+  }
 
   const term = query.trim().toLowerCase();
+  // Keep the unfiltered list identical to the rail. Subviews are searchable shortcuts.
   const matches = jumpOpen ? [
     ...[...primaryNav, ...secondaryNav].map(({ key, icon }) => ({
-      key, icon, label: t(`nav.${key}`), keywords: key, run: () => onNavChange(key),
+      key, icon, label: t(`nav.${key}`), keywords: key === 'tasks' ? 'tasks 待办事项 to-do todo' : key, run: () => openPage(key),
     })),
+    ...(term ? [
+      { key: 'chat', icon: MessageCircle, label: t('nav.chat'), keywords: 'chat 聊天 单聊 direct', run: () => onNavChange('chat') },
+      { key: 'groups', icon: Users, label: t('nav.groups'), keywords: 'groups 群聊 group chats', run: () => onNavChange('groups') },
+      { key: 'automatic', icon: CalendarClock, label: t('tasks.plan.automatic'), keywords: 'scheduling scheduled tasks cron heartbeat 定时任务 心跳 自动执行', run: () => onNavChange('tasks', 'automatic') },
+      { key: 'inbox', icon: CircleDashed, label: t('tasks.viewInbox'), keywords: 'inbox unfinished 未完成', run: () => onNavChange('tasks', 'inbox') },
+      { key: 'done', icon: Check, label: t('tasks.viewDone'), keywords: 'done completed 已完成', run: () => onNavChange('tasks', 'done') },
+    ] : []),
     ...(term && onOpenSettings ? settingsNavigation.map(({ key, icon, title, description }) => ({
       key, icon, label: t(title),
       keywords: `${key} ${t(description)} ${key === 'providers' ? 'API LLM' : ''}`,
@@ -140,20 +151,18 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
         {primaryNav.map(({ key, icon: Icon, unread }) => (
           <NavButton
             key={key}
-            active={activeNav === key}
-            onClick={() => onNavChange(key)}
+            active={activePage === key}
+            onClick={() => openPage(key)}
             icon={<Icon size={20} />}
             label={t(`nav.${key}`)}
-            compactLabel={key === 'scheduling' ? t('workspace.shortSchedule') : key === 'groups' ? t('workspace.shortGroups') : undefined}
-            showUnread={unread > 0 && (key !== 'tasks' || activeNav !== 'tasks')}
+            showUnread={unread > 0}
           />
         ))}
         <span className="rail-group-label">{t('workspace.manage')}</span>
-        {secondaryNav.map(({ key, icon: Icon }) => <NavButton key={key} className="desktop-nav-item" active={activeNav === key} onClick={() => onNavChange(key)} icon={<Icon size={21} />} label={t(`nav.${key}`)} />)}
+        {secondaryNav.map(({ key, icon: Icon }) => <NavButton key={key} className="desktop-nav-item" active={activePage === key} onClick={() => openPage(key)} icon={<Icon size={21} />} label={t(`nav.${key}`)} />)}
         <NavButton className="mobile-more-button" active={secondaryNav.some(({ key }) => key === activeNav)} onClick={() => setMoreOpen(true)} icon={<MoreHorizontal size={21} />} label={t('ux.more')} />
       </nav>
 
-      <div className="sidebar-spacer" />
       <div className="sidebar-footer">
         <IconButton variant="rail" label={themeLabel} onClick={switchTheme}>
           <ThemeIcon size={18} />
@@ -203,7 +212,7 @@ export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, 
         />
         <div className="jump-list">
           {matches.map(({ key, icon: Icon, label, run }) => (
-            <button key={key} type="button" onClick={() => jump(run)} aria-current={activeNav === key ? 'page' : undefined}
+            <button key={key} type="button" onClick={() => jump(run)} aria-current={activePage === key ? 'page' : undefined}
               onKeyDown={(event) => {
                 const row = event.currentTarget;
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -239,7 +248,6 @@ function NavButton({
   onClick,
   icon,
   label,
-  compactLabel,
   showUnread = false,
 }: {
   active: boolean;
@@ -247,7 +255,6 @@ function NavButton({
   onClick: () => void;
   icon: ReactNode;
   label: string;
-  compactLabel?: string;
   showUnread?: boolean;
 }) {
   return (
@@ -255,7 +262,6 @@ function NavButton({
       {icon}
       {showUnread ? <span className="nav-unread-dot" aria-label={label} title={label} /> : null}
       <span className="rail-nav-label">{label}</span>
-      {compactLabel && <span className="rail-compact-label">{compactLabel}</span>}
     </IconButton>
   );
 }

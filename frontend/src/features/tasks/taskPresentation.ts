@@ -26,8 +26,8 @@ export function formatTaskTime(value: string, locale: string): string {
   }).format(date);
 }
 
-export function isTaskOverdue(task: AssistantTask, now: number): boolean {
-  return task.status !== 'done' && Boolean(task.due_at) && new Date(task.due_at!).getTime() < now;
+export function activeTaskSchedule(task: AssistantTask) {
+  return task.status === 'open' && task.schedule?.enabled !== false ? task.schedule : null;
 }
 
 export function taskExecutorValue(task: AssistantTask): string {
@@ -44,10 +44,9 @@ export function taskDraft(task: AssistantTask) {
   return {
     title: task.title,
     notes: task.notes,
-    dueAt: toLocalInput(task.due_at),
-    remindAt: toLocalInput(task.remind_at),
     executor: taskExecutorValue(task),
     instruction: task.default_instruction,
+    schedule: task.schedule ?? null,
   };
 }
 export type TaskDraft = ReturnType<typeof taskDraft>;
@@ -56,9 +55,13 @@ export function taskPayload(draft: TaskDraft): UpdateTaskPayload {
   const executor = parseTaskExecutor(draft.executor);
   return {
     title: draft.title.trim(), notes: draft.notes,
-    due_at: fromLocalInput(draft.dueAt), remind_at: fromLocalInput(draft.remindAt),
     executor_agent_id: executor?.kind === 'agent' ? executor.id : null,
     executor_group_id: executor?.kind === 'group' ? executor.id : null,
     default_instruction: draft.instruction,
+    schedule: draft.schedule ? {
+      rule: draft.schedule.rule,
+      conversation_id: draft.schedule.conversation_id,
+      notify_channel_id: draft.schedule.notify_channel_id,
+    } : null,
   };
 }

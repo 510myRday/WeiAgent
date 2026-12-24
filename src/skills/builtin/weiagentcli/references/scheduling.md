@@ -2,9 +2,10 @@
 
 Run `weiagent` commands through `execute_terminal` with `--format json`.
 
+Use [task schedules](tasks.md) for a new scheduled inbox task or to add automation to an existing task. The commands below manage compatible Cron and Heartbeat bindings. These are already visible in the task list. Do not duplicate them.
+
 ## Choose the operation and Agent
 
-- **Inbox reminder:** notify the user at a time without running an Agent. Use [tasks.md](tasks.md), setting `remind_at`.
 - **Heartbeat:** periodically run a prompt in one existing conversation, using its current Agent configuration. A busy conversation defers one pending execution until idle.
 - **Cron:** run a recurring calendar schedule. Each execution creates a new conversation and uses the selected Agent's current model, tools, MCP, and Skills. Output stays in the execution conversation.
 
