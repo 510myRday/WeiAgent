@@ -786,7 +786,48 @@ async fn restarting_from_user_message_replaces_it_and_following_history() {
 }
 
 #[tokio::test]
-async fn task_api_only_changes_completion_on_explicit_update() {
+async fn quick_notes_are_searchable_versioned_and_independent_of_tasks() {
+    let (app, _, _, _) = test_app().await;
+    let root = "/api/quick-notes";
+    let (_, before) = json_api_request(&app, "GET", "/api/tasks/summary", None).await;
+    let (status, _) = json_api_request(&app, "POST", root, Some(json!({"content": "  "}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let content = format!("{}\n100%_折扣", "文".repeat(450));
+    let (status, first) = json_api_request(&app, "POST", root, Some(json!({"content": content}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first.get("status").is_none());
+    let path = format!("{root}/{}", first["id"].as_str().unwrap());
+    let (_, second) = json_api_request(&app, "POST", root, Some(json!({"title": "Ideas"}))).await;
+    let (_, summary) = json_api_request(&app, "GET", "/api/tasks/summary", None).await;
+    assert_eq!(summary["quick_notes"], 2);
+    for key in ["total", "open", "done", "added_today", "todo"] {
+        assert_eq!(summary[key], before[key]);
+    }
+    let (_, results) = json_api_request(&app, "GET", "/api/quick-notes?search=%25_", None).await;
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["content"].as_str().unwrap().chars().count(), 400);
+    let (_, loaded) = json_api_request(&app, "GET", &path, None).await;
+    assert_eq!(loaded["content"], content);
+    let original = format!("{path}?version=1");
+    let edit = json!({"title": "Updated", "content": "first\nsecond"});
+    let (status, changed) = json_api_request(&app, "PUT", &original, Some(edit.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["version"], 2);
+    assert_eq!(changed["created_at"], first["created_at"]);
+    let (_, page) = json_api_request(&app, "GET", "/api/quick-notes?limit=1&offset=1", None).await;
+    assert_eq!(page[0]["id"], second["id"]);
+    let (status, _) = json_api_request(&app, "PUT", &original, Some(edit)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = json_api_request(&app, "DELETE", &original, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = json_api_request(&app, "DELETE", &format!("{path}?version=2"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = json_api_request(&app, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn todos_require_conversion_before_execution() {
     let (app, agent_id, _, conversation_id) = test_app().await;
     let (status, created) = json_api_request(
         &app,
@@ -813,6 +854,24 @@ async fn task_api_only_changes_completion_on_explicit_update() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(tasks.as_array().unwrap().len(), 1);
 
+    let path = format!("/api/tasks/{seq}");
+    let (status, _) = json_api_request(
+        &app,
+        "POST",
+        &format!("{path}/runs"),
+        Some(json!({"agent_id":agent_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, created) = json_api_request(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"kind":"manual","executor_agent_id":agent_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["kind"], "manual");
     let (status, run) = json_api_request(
         &app,
         "POST",
@@ -822,6 +881,7 @@ async fn task_api_only_changes_completion_on_explicit_update() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(run["status"], "running");
+    assert_ne!(run["conversation_id"], json!(conversation_id));
 
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let run_status = loop {
@@ -850,7 +910,7 @@ async fn task_api_only_changes_completion_on_explicit_update() {
         &app,
         "PATCH",
         &format!("/api/tasks/{seq}"),
-        Some(json!({"status": "done"})),
+        Some(json!({"kind":"todo","status": "done"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -865,7 +925,34 @@ async fn task_api_only_changes_completion_on_explicit_update() {
 }
 
 #[tokio::test]
-async fn task_cancel_preserves_manual_completion_during_execution() {
+async fn manual_task_run_reuses_only_a_conversation_owned_by_the_executor() {
+    let (app, agent_id, _, conversation_id) = test_app().await;
+    let (status, task) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({"title": "Continue review", "executor_agent_id": agent_id, "execution_conversation_id":conversation_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(task["schedule"].is_null());
+    let path = format!("/api/tasks/{}/runs", task["seq"]);
+    let (status, _) = json_api_request(
+        &app,
+        "POST",
+        &path,
+        Some(json!({"agent_id": Uuid::new_v4(), "conversation_id": conversation_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, run) = json_api_request(&app, "POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["conversation_id"], json!(conversation_id));
+    assert_eq!(run["trigger_type"], "manual");
+}
+
+#[tokio::test]
+async fn manual_tasks_reject_checkoff_and_allow_cancellation() {
     let client = Arc::new(GatedChatClient {
         started: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
@@ -898,15 +985,14 @@ async fn task_cancel_preserves_manual_completion_during_execution() {
     let run_id = run["id"].as_str().unwrap().to_string();
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
     assert_eq!(task, created);
-    let (status, completed) = json_api_request(
+    let (status, _) = json_api_request(
         &app,
         "PATCH",
         &format!("/api/tasks/{task_id}"),
         Some(json!({"status": "done"})),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(completed["status"], "done");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     tokio::time::timeout(Duration::from_secs(5), client.started.notified())
         .await
@@ -918,7 +1004,7 @@ async fn task_cancel_preserves_manual_completion_during_execution() {
     assert_eq!(cancelled["status"], "cancelled");
 
     let (_, task) = json_api_request(&app, "GET", &format!("/api/tasks/{task_id}"), None).await;
-    assert_eq!(task, completed);
+    assert_eq!(task, created);
     let (_, runs) =
         json_api_request(&app, "GET", &format!("/api/tasks/{task_id}/runs"), None).await;
     assert_eq!(runs[0]["status"], "cancelled");
@@ -1609,6 +1695,8 @@ async fn plan_mode_adds_a_non_execution_workflow_to_the_system_prompt() {
             .contains("Execution begins only after")
     );
     assert!(!prepared.tools_config.task_planning.enabled);
+    assert!(!prepared.system_prompt.contains("## Task Planning Policy"));
+    assert!(prepared.system_prompt.contains("plan_mode_interaction"));
     assert!(prepared.tools_config.terminal.enabled);
     assert!(prepared.tools_config.web_search.enabled);
 }
@@ -3924,7 +4012,7 @@ async fn cron_group_execution_waits_for_members_and_preserves_history_after_rebi
         loop {
             let runs = state
                 .store
-                .list_scheduled_task_executions(id)
+                .list_scheduled_task_executions(id, Default::default())
                 .await
                 .unwrap();
             if let Some(run) = runs.into_iter().find(|run| run.status != "running") {
@@ -4100,32 +4188,52 @@ async fn automatic_task_claims_once_and_reuses_only_the_selected_conversation() 
 }
 
 #[tokio::test]
-async fn task_repeats_advance_the_timer_without_collapsing_the_series() {
-    let (app, agent, _, _) = test_app().await;
-    let (_,task)=json_api_request(&app,"POST","/api/tasks",Some(json!({
-        "title":"Weekly review","executor_agent_id":agent,
-        "schedule":{"rule":{"kind":"cron","expression":"0 16 * * 5","timezone":"+08:00"}}
+async fn scheduled_tasks_pause_resume_and_convert_atomically() {
+    let (app, agent, _, cid) = test_app().await;
+    let (status,task)=json_api_request(&app,"POST","/api/tasks",Some(json!({
+        "title":"Weekly review","executor_agent_id":agent, "kind":"scheduled",
+        "schedule":{"rule":{"kind":"cron","expression":"0 16 * * 5","timezone":"+08:00"},"conversation_id":cid}
     }))).await;
+    assert_eq!(status, StatusCode::OK, "{task}");
     let path = format!("/api/tasks/{}", task["seq"]);
-    let (status, advanced) = json_api_request(
-        &app,
-        "PATCH",
-        &path,
-        Some(json!({"complete_occurrence":true})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{advanced}");
-    assert_eq!(advanced["status"], "open");
-    assert_ne!(task["schedule"]["next_at"], advanced["schedule"]["next_at"]);
-    let (status,_)=json_api_request(&app,"PATCH",&path,Some(json!({
-        "title":"Do not commit","schedule":{"rule":{"kind":"interval","seconds":10},"enabled":true}
-    }))).await;
+    for invalid in [
+        json!({"status":"done"}),
+        json!({"complete_occurrence":true}),
+        json!({"title":"Do not commit","schedule":{"rule":{"kind":"interval","seconds":10}}}),
+        json!({"kind":"manual","executor_agent_id":null}),
+    ] {
+        let (status, _) = json_api_request(&app, "PATCH", &path, Some(invalid)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    for (patch, enabled) in [
+        (json!({"schedule_enabled":false}), false),
+        (json!({"notes":"Updated"}), false),
+        (json!({"schedule_enabled":true}), true),
+    ] {
+        let (status, saved) = json_api_request(&app, "PATCH", &path, Some(patch)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["title"], "Weekly review");
+        assert_eq!(saved["schedule"]["enabled"], enabled);
+        for (view, count) in [
+            ("paused", usize::from(!enabled)),
+            ("automatic", usize::from(enabled)),
+            ("scheduled", 1),
+            ("inbox", 0),
+        ] {
+            let (_, list) =
+                json_api_request(&app, "GET", &format!("/api/tasks?view={view}"), None).await;
+            assert_eq!(list.as_array().unwrap().len(), count);
+        }
+    }
+    let (_, manual) = json_api_request(&app, "PATCH", &path, Some(json!({"kind":"manual"}))).await;
+    assert!(manual["schedule"].is_null());
+    assert_eq!(manual["execution_conversation_id"], json!(cid));
+    let (status, _) =
+        json_api_request(&app, "PATCH", &path, Some(json!({"kind":"scheduled"}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (_, ended) = json_api_request(&app, "PATCH", &path, Some(json!({"status":"done"}))).await;
-    assert_eq!(ended["title"], "Weekly review");
-    assert_eq!(ended["schedule"]["enabled"], false);
-    let (_, cleared) = json_api_request(&app, "PATCH", &path, Some(json!({"schedule":null}))).await;
-    assert!(cleared["schedule"].is_null());
+    let (_, todo) = json_api_request(&app, "PATCH", &path, Some(json!({"kind":"todo"}))).await;
+    assert!(todo["executor_agent_id"].is_null() && todo["execution_conversation_id"].is_null());
+    assert_eq!(todo["notes"], "Updated");
 }
 
 #[tokio::test]
@@ -4145,44 +4253,33 @@ async fn task_categories_partition_the_full_list_when_timers_change() {
     }
     let path = format!("/api/tasks/{}", ids[1]);
     let done_path = format!("/api/tasks/{}", ids[2]);
-    let (status, _) =
-        json_api_request(&app, "PATCH", &done_path, Some(json!({"status":"done"}))).await;
+    let (status, _) = json_api_request(
+        &app,
+        "PATCH",
+        &done_path,
+        Some(json!({"kind":"todo","status":"done"})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     for (patch, expected) in [
         (
             json!({"schedule":{"rule":{"kind":"interval","seconds":600}}}),
             [1, 1, 1],
         ),
-        (
-            json!({"schedule":{"enabled":false,"rule":{"kind":"once","at":"2099-01-01T00:00:00Z"}}}),
-            [1, 1, 1],
-        ),
-        (
-            json!({"schedule":{"rule":{"kind":"interval","seconds":600}}}),
-            [1, 1, 1],
-        ),
-        (json!({"status":"done"}), [0, 1, 2]),
-        (json!({"status":"open"}), [1, 1, 1]),
-        (json!({"schedule":null}), [0, 2, 1]),
+        (json!({"schedule_enabled":false}), [1, 1, 1]),
+        (json!({"schedule":null}), [2, 0, 1]),
+        (json!({"kind":"todo"}), [1, 0, 2]),
     ] {
         let (status, _) = json_api_request(&app, "PATCH", &path, Some(patch)).await;
         assert_eq!(status, StatusCode::OK);
         let (_, summary) = json_api_request(&app, "GET", "/api/tasks/summary", None).await;
         let mut union = Vec::new();
-        for ((view, key), count) in [
-            ("automatic", "automatic"),
-            ("inbox", "open"),
-            ("done", "done"),
-        ]
-        .into_iter()
-        .zip(expected)
-        {
-            let (status, list) =
+        for (view, count) in ["manual", "scheduled", "todo"].into_iter().zip(expected) {
+            let (_, list) =
                 json_api_request(&app, "GET", &format!("/api/tasks?view={view}"), None).await;
-            assert_eq!(status, StatusCode::OK);
             let rows = list.as_array().unwrap();
             assert_eq!(rows.len(), count);
-            assert_eq!(summary[key], count);
+            assert_eq!(summary[view], count);
             union.extend(rows.iter().map(|row| row["seq"].as_i64().unwrap()));
         }
         union.sort_unstable();

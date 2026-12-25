@@ -9,6 +9,7 @@ export * from './api/skills';
 export * from './api/scheduling';
 export * from './api/channels';
 export * from './api/tasks';
+export * from './api/quickNotes';
 
 export {
   MAX_WEB_SEARCH_KEYS_PER_SOURCE,

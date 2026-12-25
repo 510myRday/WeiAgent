@@ -710,7 +710,8 @@ export type ChannelConnectOptions = {
 
 export type AssistantTaskStatus = 'open' | 'done';
 export type AssistantTaskSource = 'web' | 'wechat' | 'agent' | 'api';
-export type AssistantTaskView = 'automatic' | 'today' | 'inbox' | 'done' | 'all';
+export type TaskKind = 'manual' | 'scheduled' | 'todo';
+export type AssistantTaskView = TaskKind | 'manual_with_runs' | 'manual_without_runs' | 'paused' | 'ended' | 'automatic' | 'today' | 'inbox' | 'done' | 'all';
 
 export type TaskRule =
   | { kind: 'once'; at: string }
@@ -726,6 +727,10 @@ export type TaskSchedule = {
 };
 
 export type AssistantTask = {
+  last_run?: Pick<AssistantTaskRun, 'started_at' | 'status'>;
+  kind?: TaskKind;
+  execution_conversation_id?: string | null;
+  notify_channel_id?: string | null;
   schedule?: TaskSchedule | null;
   seq: number;
   title: string;
@@ -758,7 +763,26 @@ export type AssistantTaskRun = {
   error: string | null;
 };
 
+export type TaskWorkspaceView = AssistantTaskView | 'notes';
+
+export type QuickNote = {
+  id: string;
+  title: string;
+  content: string;
+  created_at: string;
+  updated_at: string;
+  version: number;
+};
+
 export type AssistantTaskSummary = {
+  quick_notes?: number;
+  manual?: number;
+  manual_with_runs?: number;
+  manual_without_runs?: number;
+  scheduled?: number;
+  paused?: number;
+  ended?: number;
+  todo?: number;
   automatic: number;
   open: number;
   done: number;
@@ -769,6 +793,9 @@ export type AssistantTaskSummary = {
 };
 
 export type CreateTaskPayload = {
+  kind?: TaskKind;
+  execution_conversation_id?: string | null;
+  notify_channel_id?: string | null;
   source_conversation_id?: string;
   schedule?: TaskSchedule | null;
   title: string;
@@ -779,8 +806,11 @@ export type CreateTaskPayload = {
 };
 
 export type UpdateTaskPayload = {
+  kind?: TaskKind;
+  execution_conversation_id?: string | null;
+  notify_channel_id?: string | null;
   schedule?: TaskSchedule | null;
-  complete_occurrence?: boolean;
+  schedule_enabled?: boolean;
   title?: string;
   notes?: string;
   status?: AssistantTaskStatus;
@@ -790,6 +820,7 @@ export type UpdateTaskPayload = {
 };
 
 export type RunTaskPayload = {
+  conversation_id?: string;
   agent_id?: string;
   group_id?: string;
   instruction?: string;

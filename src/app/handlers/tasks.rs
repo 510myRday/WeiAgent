@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     app::{AppState, handlers::conversations::start_message_run},
     domain::{
-        AgentRunStatus, AssistantTask, AssistantTaskRun,
+        scheduling::ExecutionPage, AgentRunStatus, AssistantTask, AssistantTaskRun,
         AssistantTaskSource, AssistantTaskStatus, AssistantTaskSummary, AssistantTaskView,
         ChatRole, CreateConversationRequest, CreateTaskRequest, NewAssistantTask, RunTaskRequest,
         SendMessageRequest, ThinkingLevel, UpdateTaskRequest,
@@ -39,7 +39,7 @@ pub async fn list_tasks(
         None => AssistantTaskView::Inbox,
         Some(value) => AssistantTaskView::parse(value).ok_or_else(|| {
             AppError::BadRequest(
-                "view must be one of automatic, today, inbox, done, or all".to_string(),
+                "unknown task view (all, manual, manual_with_runs, manual_without_runs, scheduled, automatic, paused, ended, todo, inbox, done, today)".to_string(),
             )
         })?,
     };
@@ -82,7 +82,10 @@ pub async fn create_task(
                     executor_group_id: request.executor_group_id,
                     default_instruction: request.default_instruction,
                 },
-                request.schedule,
+                request.schedule.map(|s| s.into_plan()),
+                request.kind,
+                request.execution_conversation_id,
+                request.notify_channel_id,
             )
             .await?,
     ))
@@ -121,9 +124,10 @@ pub async fn delete_task(
 pub async fn list_task_runs(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
+    Query(page): Query<ExecutionPage>,
 ) -> AppResult<Json<Vec<AssistantTaskRun>>> {
     let task = state.store.find_task(&task_id).await?;
-    Ok(Json(state.store.list_task_runs(task.id).await?))
+    Ok(Json(state.store.task_runs_page(task.id, page).await?))
 }
 
 pub async fn start_task_run(
@@ -232,7 +236,7 @@ async fn cancel_task_run_record(
 }
 
 /// Shared execution entry used by the HTTP API and channel commands.
-/// Successful one-time runs close the task. Other runs leave its status alone.
+/// Manual executions never consume a schedule.
 pub async fn run_task_record(
     state: AppState,
     task: AssistantTask,
@@ -259,9 +263,15 @@ pub(crate) async fn execute_task(
     fallback_agent_id: Option<Uuid>,
     scheduled: bool,
 ) -> AppResult<AssistantTaskRun> {
-    let notify_channel_id =
-        notify_channel_id.or_else(|| task.schedule.as_ref().and_then(|s| s.notify_channel_id));
-    if task.status == AssistantTaskStatus::Done {
+    let notify_channel_id = notify_channel_id
+        .or_else(|| task.schedule.as_ref().and_then(|s| s.notify_channel_id))
+        .or(task.notify_channel_id);
+    if task.kind == crate::domain::tasks::TaskKind::Todo {
+        return Err(AppError::BadRequest(
+            "convert this to-do to a manual or scheduled task first".into(),
+        ));
+    }
+    if scheduled && task.status == AssistantTaskStatus::Done {
         return Err(AppError::Conflict(
             "task is already completed; reopen it before running".to_string(),
         ));
@@ -285,7 +295,10 @@ pub(crate) async fn execute_task(
         (None, task.executor_agent_id.or(fallback_agent_id))
     };
     let title = format!("任务 · {}", task.title.chars().take(40).collect::<String>());
-    let bound = task.schedule.as_ref().and_then(|p| p.conversation_id);
+    let bound = request
+        .conversation_id
+        .or(task.execution_conversation_id)
+        .or_else(|| task.schedule.as_ref().and_then(|p| p.conversation_id));
     let (agent_id, group_id, conversation) = if let Some(cid) = bound {
         let conversation = state.store.get_conversation(cid).await?;
         if state.store.group_for_conversation(cid).await?.map(|g| g.id) != group_id
@@ -344,7 +357,7 @@ pub(crate) async fn execute_task(
     };
     if let Err(error) = state
         .store
-        .insert_task_run_checked(run.clone(), scheduled.then_some(task.clone()))
+        .insert_task_run_checked(run.clone(), Some(task.clone()))
         .await
     {
         if bound.is_none() {
@@ -487,7 +500,7 @@ fn status_name(status: AgentRunStatus) -> String {
 
 fn task_run_instruction(task: &AssistantTask, request_instruction: Option<&str>) -> String {
     let mut prompt = String::from(
-        "你正在处理 WeiAgent 任务中心的一条待办任务。请完成它，并用简洁的结果说明是否完成、做了什么、以及需要用户确认或补充的事项。\n\n",
+        "你正在处理 WeiAgent 任务中心的一条执行任务。请完成它，并用简洁的结果说明是否完成、做了什么、以及需要用户确认或补充的事项。\n\n",
     );
     prompt.push_str(&format!("任务：{}\n", task.title));
     if !task.notes.trim().is_empty() {
@@ -590,6 +603,10 @@ mod tests {
         AssistantTask {
             id: Uuid::new_v4(),
             seq: 1,
+            kind: crate::domain::tasks::TaskKind::Manual,
+            execution_conversation_id: None,
+            notify_channel_id: None,
+            last_run: None,
             schedule: None,
             title: title.to_string(),
             notes: notes.to_string(),

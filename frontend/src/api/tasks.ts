@@ -8,6 +8,7 @@ import type {
   RunTaskPayload,
 } from '../types';
 import { request } from './client';
+import { listExecutions } from './executionHistory';
 
 export function listTasks(params: { view?: AssistantTaskView; search?: string; limit?: number; offset?: number } = {}): Promise<AssistantTask[]> {
   const query = new URLSearchParams();
@@ -43,8 +44,8 @@ export function runTask(id: string, payload: RunTaskPayload = {}): Promise<Assis
   return request(`/api/tasks/${encodeURIComponent(id)}/runs`, { method: 'POST', body: JSON.stringify(payload) });
 }
 
-export function listTaskRuns(id: string): Promise<AssistantTaskRun[]> {
-  return request(`/api/tasks/${encodeURIComponent(id)}/runs`);
+export function listTaskRuns(id: string, limit: number, before?: string): Promise<AssistantTaskRun[]> {
+  return listExecutions(`/api/tasks/${encodeURIComponent(id)}/runs`, limit, before);
 }
 
 export function cancelTaskRun(taskId: string, runId: string): Promise<AssistantTaskRun> {

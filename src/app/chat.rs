@@ -76,7 +76,7 @@ pub async fn prepare_chat_plan_mode(
     thinking_level: ThinkingLevel,
     restart_from_message_id: Option<Uuid>,
 ) -> AppResult<PreparedChat> {
-    let mut prepared = prepare_chat_inner(
+    prepare_chat_inner(
         state,
         conversation_id,
         content,
@@ -85,11 +85,7 @@ pub async fn prepare_chat_plan_mode(
         restart_from_message_id,
         ChatPreparationMode::Plan,
     )
-    .await?;
-    // This interactive planning flow is intentionally independent from the
-    // persisted task_planning tool and must not expose that tool to the model.
-    prepared.tools_config.task_planning.enabled = false;
-    Ok(prepared)
+    .await
 }
 
 /// Prepare the agent context for internal operations that do not create a user turn.
@@ -176,6 +172,10 @@ async fn prepare_chat_inner(
     state.mcp_manager.prepare_agent(agent.id).await?;
     let skill_settings = state.skill_manager.settings(Some(agent.id)).await?;
     let mut tools_config = tools_config;
+    // Build the prompt and tool list from the same settings for this turn.
+    if plan_mode {
+        tools_config.task_planning.enabled = false;
+    }
     for skill in &skill_settings.effective {
         let root = std::path::Path::new(&skill.root_dir);
         if let Ok(canonical) = std::fs::canonicalize(root) {
@@ -223,7 +223,7 @@ async fn prepare_chat_inner(
     }
     if plan_mode {
         system_prompt.push_str(
-            "\n\n## Plan Mode\n\nUse the plan_mode_interaction function for this independent interactive planning workflow. This is separate from task_planning; never create, update, or rely on a task_planning plan. You MUST ask at least two focused clarification questions before producing a plan. Ask them in one function call containing a questions array; each question must include an id, question text, selection_mode (single or multiple), and 2 to 5 ordered options with id, title, and short description, plus allow_custom=true. Use single for mutually exclusive choices and multiple when the user may choose several options. You may call tools to inspect context, but do not make changes. When requirements are clear, call the same function with status=ready and a complete plan (title, summary, steps, assumptions). Never emit XML or JSON protocol text in your assistant message. Wait for the user's explicit approval through the UI before execution. Execution begins only after the UI sends a new normal-mode message.",
+            "\n\n## Plan Mode\n\nUse the plan_mode_interaction function for this independent interactive planning workflow. The interactive plan has no planning_id. You MUST ask at least two focused clarification questions before producing a plan. Ask them in one function call containing a questions array; each question must include an id, question text, selection_mode (single or multiple), and 2 to 5 ordered options with id, title, and short description, plus allow_custom=true. Use single for mutually exclusive choices and multiple when the user may choose several options. You may call tools to inspect context, but do not make changes. When requirements are clear, call the same function with status=ready and a complete plan (title, summary, steps, assumptions). Never emit XML or JSON protocol text in your assistant message. Wait for the user's explicit approval through the UI before execution. Execution begins only after the UI sends a new normal-mode message.",
         );
     }
     if goal_mode {

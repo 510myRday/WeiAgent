@@ -2,6 +2,19 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// The cursor is exclusive and belongs to the requested task or conversation.
+#[derive(Debug, Default, Deserialize)]
+pub struct ExecutionPage {
+    pub before: Option<Uuid>,
+    pub limit: Option<u32>,
+}
+
+impl ExecutionPage {
+    pub fn bounded_limit(&self, maximum: u32) -> u32 {
+        self.limit.unwrap_or(maximum).clamp(1, maximum)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduledTask {
     pub id: Uuid,

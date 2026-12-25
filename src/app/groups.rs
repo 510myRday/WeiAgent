@@ -21,6 +21,7 @@ use crate::{
     error::{AppError, AppResult},
     llm::types::{FunctionDefinition, ToolDefinition},
     storage::Store,
+    tools::task_planning::TASK_PLANNING_TOOL_NAME,
 };
 
 const MAX_DELEGATE_IMAGES: usize = 8;
@@ -587,8 +588,15 @@ pub async fn execute(
         if prepared.tools_config.task_planning.enabled {
             let active = state.store.read_task_plan(prepared.user_message.conversation_id).await?;
             let provided = arguments.get("planning_id").and_then(Value::as_str);
-            if provided.zip(active.as_ref().map(|plan| plan.public_id())).is_none_or(|(provided, active)| provided != active) {
-                return Err(AppError::BadRequest("create or update task_planning first, then pass the current conversation's planning_id".into()));
+            let Some(plan) = active else {
+                return Err(AppError::BadRequest(format!(
+                    "Call {TASK_PLANNING_TOOL_NAME} with action=create, then retry with the returned planning_id."
+                )));
+            };
+            if provided != Some(plan.public_id()) {
+                return Err(AppError::BadRequest(format!(
+                    "Retry with this conversation's active planning_id={}.", plan.public_id()
+                )));
             }
         }
         let c = prepared.group_context.as_ref()

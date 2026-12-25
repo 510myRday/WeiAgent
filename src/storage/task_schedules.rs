@@ -111,17 +111,25 @@ pub(super) fn migrate_automatic_plans(conn: &mut Connection) -> AppResult<()> {
     };
     for raw in ids {
         let id = Uuid::parse_str(&raw).map_err(|_| AppError::Database("invalid task id".into()))?;
-        let Some(mut plan) = get_task_conn(&tx, id)?.schedule else {
+        let Some(mut plan) = tx.query_row(
+            "SELECT config AS schedule, next_at FROM assistant_task_schedules WHERE task_id=?1",
+            [&raw],
+            from_row,
+        )?
+        else {
             continue;
         };
         let b = binding(&tx, id)?;
         let next = match plan.rule.next(now) {
             Ok(Some(next)) => next,
             Ok(None) => {
-                // The only occurrence has passed. Keep the task and run history.
+                // Keep expired one-time schedules and their history, without replaying.
+                plan.enabled = false;
+                plan.next_at = None;
+                put(&tx, id, &plan, b.cron, b.heart, None)?;
                 tx.execute(
-                    "DELETE FROM assistant_task_schedules WHERE task_id=?1",
-                    [raw],
+                    "UPDATE assistant_tasks SET status='done',completed_at=?2 WHERE id=?1",
+                    params![raw, now.to_rfc3339()],
                 )?;
                 continue;
             }
@@ -375,26 +383,40 @@ pub(super) fn remove(conn: &Connection, id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+pub(super) fn validate_conversation(
+    conn: &Connection,
+    task: &AssistantTask,
+    cid: Uuid,
+) -> AppResult<()> {
+    let valid = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations c LEFT JOIN group_conversations g ON g.conversation_id=c.id
+         WHERE c.id=?1 AND ((g.group_id IS NULL AND c.agent_id=?2) OR g.group_id=?3))",
+        params![cid.to_string(), task.executor_agent_id.map(|v|v.to_string()), task.executor_group_id.map(|v|v.to_string())],
+        |r| r.get::<_,bool>(0),
+    )?;
+    if !valid {
+        return Err(AppError::BadRequest(
+            "conversation does not belong to this executor".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn save(
     conn: &Connection,
     task: &AssistantTask,
     plan: Option<TaskSchedule>,
-    complete: bool,
+    enabled: Option<bool>,
 ) -> AppResult<()> {
     let id = task.id;
     let Some(mut p) = plan else {
-        if complete {
-            return Err(AppError::BadRequest(
-                "cannot remove a schedule and complete an occurrence together".into(),
-            ));
-        }
         return remove(conn, id);
     };
     let old = task.schedule.as_ref();
     let now = Utc::now();
     let mut b = binding(conn, id)?;
-    // The schedule itself opts an open task into automatic execution.
-    p.enabled = task.status == AssistantTaskStatus::Open;
+    p.enabled = task.status == AssistantTaskStatus::Open
+        && enabled.unwrap_or_else(|| old.is_none_or(|s| s.enabled));
     if p.enabled && task.executor_agent_id.is_none() && task.executor_group_id.is_none() {
         return Err(AppError::BadRequest(
             "select an executor before scheduling a task".into(),
@@ -406,14 +428,7 @@ pub(super) fn save(
         super::channels::notification_channel(conn, channel)?;
     }
     if let Some(cid) = p.conversation_id {
-        let valid=conn.query_row("SELECT EXISTS(SELECT 1 FROM conversations c LEFT JOIN group_conversations g ON g.conversation_id=c.id
-            WHERE c.id=?1 AND ((g.group_id IS NULL AND c.agent_id=?2) OR g.group_id=?3))",
-            params![cid.to_string(),task.executor_agent_id.map(|v|v.to_string()),task.executor_group_id.map(|v|v.to_string())],|r|r.get::<_,bool>(0))?;
-        if !valid {
-            return Err(AppError::BadRequest(
-                "conversation does not belong to this executor".into(),
-            ));
-        }
+        validate_conversation(conn, task, cid)?;
     }
     p.next_at = match old {
         Some(previous) if previous.rule == p.rule && (previous.enabled || !p.enabled) => {
@@ -429,21 +444,6 @@ pub(super) fn save(
         return Err(AppError::BadRequest(
             "choose a future execution time".into(),
         ));
-    }
-    if complete {
-        if matches!(p.rule, TaskRule::Once { .. }) || task.status == AssistantTaskStatus::Done {
-            return Err(AppError::BadRequest("task does not repeat".into()));
-        }
-        let anchor = b.fired.or(p.next_at).unwrap_or(now);
-        // A fired occurrence already advanced the timer during its atomic claim.
-        if b.fired.is_none() || p.next_at.is_none_or(|at| at <= now) {
-            p.next_at = p.rule.next(anchor.max(now))?;
-        }
-        conn.execute(
-            "UPDATE assistant_tasks SET updated_at=?2 WHERE id=?1",
-            params![id.to_string(), now.to_rfc3339()],
-        )?;
-        b.fired = None;
     }
     // A change to a different trigger family retires the old timer atomically.
     let cron = matches!(p.rule, TaskRule::Cron { .. })
@@ -509,17 +509,16 @@ pub(super) fn claim(conn: &Connection, snapshot: &AssistantTask) -> AppResult<()
     put(conn, task.id, &p, None, None, fired)
 }
 
-// A recurring timer advances once when claimed. A manual run must not
-// consume the next occurrence. Only a successful one-time run closes a task.
+// Manual runs never consume a timer. A claimed one-shot ends even on failure or cancellation.
 pub(super) fn finish(conn: &Connection, run: Uuid) -> AppResult<()> {
     let id: Option<String> = conn
         .query_row(
             "SELECT t.id FROM assistant_task_runs r
              JOIN assistant_tasks t ON r.task_id=t.id
              JOIN assistant_task_schedules s ON s.task_id=t.id
-             WHERE r.id=?1 AND r.status='completed' AND t.status='open'
+             WHERE r.id=?1 AND r.trigger_type='scheduled' AND t.status='open'
                AND json_extract(s.config,'$.rule.kind')='once'
-               AND (t.updated_at<=r.started_at OR (r.trigger_type='scheduled' AND s.fired_at IS NOT NULL))",
+               AND s.fired_at IS NOT NULL AND s.next_at IS NULL",
             [run.to_string()],
             |r| r.get(0),
         )
@@ -555,7 +554,11 @@ mod tests {
             .id;
         let cron = Uuid::new_v4();
         store.database.call(move|conn|{
-            conn.execute_batch("DELETE FROM app_schema_migrations WHERE version=49;
+            conn.execute_batch("DELETE FROM app_schema_migrations WHERE version IN (49,53);
+                DROP TRIGGER task_kind_import;
+                DROP INDEX idx_task_kinds;
+                ALTER TABLE assistant_tasks DROP COLUMN kind;
+                ALTER TABLE assistant_tasks DROP COLUMN execution_conversation_id;
                 DROP TRIGGER task_executor_removed;
                 DROP TRIGGER task_conversation_removed;
                 DROP TRIGGER task_channel_removed;
@@ -575,7 +578,8 @@ mod tests {
             conn.execute("INSERT INTO conversation_heartbeats(conversation_id,agent_id,interval_seconds,prompt,enabled,next_fire_at)
                 VALUES(?1,?2,600,'Monitor',0,?3)",params![cid.to_string(),agent.to_string(),now])?;
             migrate(conn)?;
-            migrate(conn)
+            migrate(conn)?;
+            super::super::tasks::migrate_kinds(conn)
         }).await.unwrap();
         let tasks = store
             .list_tasks(AssistantTaskView::All, None, 20, 0)

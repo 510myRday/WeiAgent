@@ -11,6 +11,7 @@ import { TasksPanel } from './TasksPanel';
 import { formatTaskTime } from './taskPresentation';
 
 vi.mock('../../api', () => ({
+  listQuickNotes: vi.fn(), readQuickNote: vi.fn(), saveQuickNote: vi.fn(), deleteQuickNote: vi.fn(),
   listTasks: vi.fn(), taskSummary: vi.fn(), listChannels: vi.fn(),
   readTask: vi.fn(), listTaskRuns: vi.fn(), readConversationMessages: vi.fn(), createTask: vi.fn(), updateTask: vi.fn(),
   deleteTask: vi.fn(), runTask: vi.fn(), cancelTaskRun: vi.fn(), listConversations: vi.fn(), listGroups: vi.fn(),
@@ -51,7 +52,7 @@ const chatGroup: ChatGroup = {
 function mount({ agents = [], onOpenConversation = () => {} }: { agents?: Agent[]; onOpenConversation?: (scopeId: string, conversationId: string) => void } = {}) {
   return render(<I18nProvider><FeedbackProvider><TasksPanel agents={agents} onOpenMain={() => {}} onBackToList={() => {}} onOpenConversation={onOpenConversation} /></FeedbackProvider></I18nProvider>);
 }
-async function openTask() { fireEvent.click(await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' })); }
+async function openTask() { fireEvent.click(await screen.findByRole('button', { name: 'Open task: Prepare the lesson' })); }
 function sleep(ms: number) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
 beforeEach(() => {
@@ -59,9 +60,10 @@ beforeEach(() => {
   sessionStorage.clear();
   localStorage.setItem('weiagent-locale', 'en');
   vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [] : [task]);
-  vi.mocked(api.taskSummary).mockResolvedValue({ automatic: 0, open: 1, done: 0, total: 1, today: 1, added_today: 1, completed_today: 0 });
+  vi.mocked(api.taskSummary).mockResolvedValue({ manual: 0, scheduled: 0, todo: 1, automatic: 0, open: 1, done: 0, total: 1, today: 1, added_today: 1, completed_today: 0 });
   vi.mocked(api.listChannels).mockResolvedValue([familyChannel, pausedChannel]);
   vi.mocked(api.listGroups).mockResolvedValue([]);
+  vi.mocked(api.listConversations).mockResolvedValue([]);
   vi.mocked(api.readTask).mockResolvedValue(task);
   vi.mocked(api.listTaskRuns).mockResolvedValue([]);
   vi.mocked(api.createTask).mockImplementation(async (payload) => ({ ...task, id: 'created-task', title: payload.title }));
@@ -70,30 +72,135 @@ beforeEach(() => {
 });
 
 
-test('task views put All first, default to All, and show a count on every view', async () => {
+function useScheduled() {
+  const scheduled: AssistantTask = { ...task, schedule: {
+    rule: { kind: 'interval', seconds: 600 }, conversation_id: null, notify_channel_id: null,
+  } };
+  vi.mocked(api.listTasks).mockResolvedValue([scheduled]);
+  vi.mocked(api.readTask).mockResolvedValue(scheduled);
+}
+
+const note = {
+  id: 'memo-a', title: 'Field notes', content: 'First line\nSecond line', version: 1,
+  created_at: task.created_at, updated_at: task.updated_at,
+};
+
+test('quick notes is a standalone entry above the default to-do group and only searches notes', async () => {
+  vi.mocked(api.listQuickNotes).mockResolvedValue([note]);
+  mount();
+  await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
+  const nav = within(screen.getByRole('navigation'));
+  const notes = nav.getByRole('button', { name: 'Quick notes' });
+  expect(nav.getAllByRole('button')[0]).toBe(notes);
+  expect(notes).not.toHaveAttribute('aria-expanded');
+  expect(nav.getByRole('button', { name: 'All to-dos' })).toHaveAttribute('aria-pressed', 'true');
+  vi.mocked(api.listTasks).mockClear();
+  fireEvent.click(notes);
+  expect(notes).toHaveAttribute('aria-pressed', 'true');
+  expect(nav.queryByRole('group')).toBeNull();
+  expect(await screen.findByRole('button', { name: 'Open note: Field notes' })).toBeVisible();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Complete task/ })).toBeNull();
+  vi.mocked(api.listQuickNotes).mockResolvedValue([]);
+  fireEvent.change(screen.getByLabelText('Search note titles or text'), { target: { value: 'no match' } });
+  await screen.findByText('No matching notes');
+  expect(api.listQuickNotes).toHaveBeenLastCalledWith('no match', 0, 25);
+  expect(api.listTasks).not.toHaveBeenCalled();
+  fireEvent.click(nav.getByRole('button', { name: /^To-dos/ }));
+  expect(screen.getByLabelText('Search titles or notes')).toHaveValue('');
+});
+
+test('quick note creation supports a body alone, IME input, and recovery after a failed save', async () => {
+  vi.mocked(api.listQuickNotes).mockResolvedValue([]);
+  vi.mocked(api.saveQuickNote).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(note);
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Quick notes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'New note' }));
+  const body = screen.getByLabelText('Note text');
+  expect(body).toHaveFocus();
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeDisabled();
+  fireEvent.change(body, { target: { value: note.content } });
+  fireEvent.keyDown(body, { key: 'Enter', ctrlKey: true, isComposing: true });
+  expect(api.saveQuickNote).not.toHaveBeenCalled();
+  fireEvent.keyDown(body, { key: 'Enter', ctrlKey: true });
+  await screen.findByText(/Could not save/);
+  expect(body).toHaveValue(note.content);
+  fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(api.saveQuickNote).toHaveBeenLastCalledWith({ title: '', content: note.content }, undefined);
+  expect(api.createTask).not.toHaveBeenCalled();
+});
+
+test('note details fetch the full text, edit with a version and confirm deletion', async () => {
+  vi.mocked(api.listQuickNotes).mockResolvedValue([{ ...note, content: 'Preview' }]);
+  vi.mocked(api.readQuickNote).mockResolvedValue(note);
+  vi.mocked(api.saveQuickNote).mockResolvedValue(note);
+  vi.mocked(api.deleteQuickNote).mockResolvedValue(undefined);
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Quick notes' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open note: Field notes' }));
+  expect(await screen.findByRole('article')).toHaveTextContent('Second line');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  expect(screen.getByLabelText('Note text')).toHaveValue(note.content);
+  fireEvent.change(screen.getByLabelText('Note text'), { target: { value: 'Revised' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(api.saveQuickNote).toHaveBeenCalledWith({ title: note.title, content: 'Revised' }, note));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(await screen.findByRole('button', { name: 'Open note: Field notes' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+  expect(api.deleteQuickNote).not.toHaveBeenCalled();
+  const prompt = await screen.findByRole('alertdialog');
+  fireEvent.click(within(prompt).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(api.deleteQuickNote).toHaveBeenCalledWith(note));
+  expect(api.deleteTask).not.toHaveBeenCalled();
+  expect(api.listTaskRuns).not.toHaveBeenCalled();
+});
+
+test('to-dos open by default with all items selected and counts on the expanded filters', async () => {
   vi.mocked(api.taskSummary).mockResolvedValue({
-    automatic: 2, open: 3, done: 4, total: 9, today: 5,
+    manual: 2, manual_with_runs: 2, manual_without_runs: 0,
+    scheduled: 3, automatic: 1, paused: 2, ended: 0,
+    todo: 4, open: 3, done: 1, total: 9, today: 5,
     added_today: 2, completed_today: 1,
   });
   const { container } = mount();
   const main = container.querySelector('.main-pane') as HTMLElement;
   const filters = screen.getByRole('region', { name: 'Task filters' });
-  const tabs = await within(filters).findAllByRole('tab');
-  await waitFor(() => expect(tabs.map((tab) => tab.querySelector('.ui-tab-count')?.textContent)).toEqual(['9', '2', '3', '4']));
-  expect(tabs.map((tab) => tab.querySelector('.ui-tab-label')?.textContent)).toEqual(['All', 'Automatic', 'Unfinished', 'Done']);
-  expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false']);
-  const header = main.querySelector<HTMLElement>('.tasks-page-header')!;
-  expect(within(header).getByRole('heading', { name: 'Tasks' })).toBeVisible();
-  expect(within(header).getByText('2 added today · 1 completed today')).toBeVisible();
+  const categories = within(filters).getAllByRole('button', { expanded: false });
+  expect(categories).toHaveLength(2);
+  expect(categories[0]).toHaveAccessibleName(/^Manual tasks/);
+  expect(categories[1]).toHaveAccessibleName(/^Scheduled tasks/);
+  const open = within(filters).getByRole('button', { expanded: true });
+  expect(open).toHaveAccessibleName(/^To-dos/);
+  const badges = (element: HTMLElement) => Array.from(element.querySelectorAll('.task-category-count'), (badge) => badge.textContent);
+  await waitFor(() => expect(badges(filters)).toEqual(['4', '3', '1', '2', '3']));
+  expect(badges(open)).toEqual([]);
+  expect(badges(within(filters).getByRole('group'))).toEqual(['4', '3', '1']);
+  expect(within(filters).getByRole('button', { name: 'All to-dos', pressed: true })).toBeVisible();
+  expect(within(main).getByRole('heading', { name: 'To-dos' })).toBeVisible();
+  expect(within(main).queryByRole('button', { name: 'Done' })).toBeNull();
+  fireEvent.click(open);
+  expect(badges(filters)).toEqual(['4', '2', '3']);
+  fireEvent.click(categories[0]);
+  expect(badges(categories[0])).toEqual([]);
+  expect(badges(within(filters).getByRole('group'))).toEqual(['2', '2', '0']);
+  fireEvent.click(categories[1]);
+  expect(badges(categories[1])).toEqual([]);
+  expect(badges(within(filters).getByRole('group'))).toEqual(['3', '1', '2', '0']);
 });
 
-test('manual tasks show creation time and a manual badge in the list and editor', async () => {
+test('manual tasks show run status in the list and execution controls in details', async () => {
   mount();
-  const row = await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
-  expect(within(row).getByText('Created ' + formatTaskTime(task.created_at, 'en'))).toBeVisible();
-  expect(within(row).getByText('Created manually')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /^Manual tasks/ }));
+  const row = await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
+  expect(within(row).getByText('No runs yet')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Refresh tasks' })).toBeNull();
+  expect(screen.getByRole('listitem').querySelector('.task-kind-icon')).toBeNull();
+  expect(within(screen.getByRole('listitem')).getAllByRole('button')).toEqual([row]);
   fireEvent.click(row);
-  const editor = await screen.findByRole('form', { name: 'To-do details' });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
+  const editor = await screen.findByRole('form', { name: 'Task details' });
   expect(within(editor).getByText('Created manually')).toBeVisible();
   expect(within(editor).queryByRole('button', { name: 'Open original chat' })).not.toBeInTheDocument();
   expect(editor.querySelector('input[type="datetime-local"]')).toBeNull();
@@ -108,7 +215,7 @@ test('chat tasks open the creating conversation even when a different agent exec
     : []);
   const onOpenConversation = vi.fn();
   mount({ agents: taskAgents, onOpenConversation });
-  expect(await screen.findByText('Created in chat')).toBeVisible();
+
   await openTask();
   expect(screen.queryByText('Created manually')).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: 'Open original chat' }));
@@ -124,68 +231,77 @@ test('rows show the result channel after the executor', async () => {
   };
   vi.mocked(api.listTasks).mockResolvedValue([scheduled, { ...task, title: 'No channel', seq: 2 }]);
   mount({ agents: taskAgents });
-  const row = await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
+  const row = await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
   const channel = await within(row).findByTitle('Send run results to · Family group');
   expect(within(channel).getByText('Family group')).toBeVisible();
   expect(row).toHaveAccessibleDescription('Send run results to · Family group');
   expect(channel.previousElementSibling).toHaveTextContent('Lesson planner');
   expect(within(row).queryByText('Work group')).not.toBeInTheDocument();
-  const plain = screen.getByRole('button', { name: 'Open to-do: No channel' });
+  const plain = screen.getByRole('button', { name: 'Open task: No channel' });
   expect(plain.querySelector('.task-row-channel')).toBeNull();
   expect(api.listChannels).toHaveBeenCalledTimes(1);
 });
 
 test('selecting a task view requests the matching server filter', async () => {
   mount();
-  await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
-  expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'all' }));
-  for (const [label, view] of [['Automatic', 'automatic'], ['Unfinished', 'inbox'], ['Done', 'done'], ['All', 'all']] as const) {
-    fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${label}`) }));
-    await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view })));
+  await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
+  const nav = within(screen.getByRole('navigation', { name: 'Task filters' }));
+  expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'todo' }));
+  for (const [label, view] of [
+    ['Manual tasks', 'manual'], ['With runs', 'manual_with_runs'], ['Never run', 'manual_without_runs'],
+    ['Scheduled tasks', 'scheduled'], ['Active', 'automatic'], ['Paused', 'paused'], ['Ended', 'ended'],
+    ['To-dos', 'todo'], ['Unfinished', 'inbox'], ['Done', 'done'], ['All to-dos', 'todo'],
+  ]) {
+    fireEvent.click(nav.getByRole('button', { name: new RegExp(`^${label}`) }));
+    await waitFor(() => expect(api.listTasks).toHaveBeenLastCalledWith(expect.objectContaining({ view })));
+    expect(nav.getAllByRole('button', { expanded: true })).toHaveLength(1);
   }
+  const todos = nav.getByRole('button', { name: /^To-dos/ });
+  fireEvent.click(todos);
+  expect(nav.queryByRole('button', { name: 'Done' })).toBeNull();
+  fireEvent.click(todos);
+  expect(nav.getByRole('button', { name: 'All to-dos', pressed: true })).toBeVisible();
 });
 
-test.each(['Done', 'Automatic'])('adding a task from %s clears search and returns to All', async (label) => {
+test('adding a to-do from Done returns to unfinished items', async () => {
   mount();
-  fireEvent.click(await screen.findByRole('tab', { name: new RegExp(label) }));
-  await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: label.toLowerCase() })));
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
   const search = screen.getByRole('textbox', { name: 'Search titles or notes' });
   const input = screen.getByRole('textbox', { name: 'Add a to-do' });
   fireEvent.change(search, { target: { value: 'keep' } });
   fireEvent.change(input, { target: { value: 'New follow-up' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add' }));
   await waitFor(() => expect(api.createTask).toHaveBeenCalledWith({ title: 'New follow-up' }));
-  await waitFor(() => expect(screen.getByRole('tab', { name: /All/ })).toHaveAttribute('aria-selected', 'true'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Unfinished' })).toHaveAttribute('aria-pressed', 'true'));
   expect(search).toHaveValue('');
-  expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'all' }));
 });
 
 test('summary failures hide stale counts and retry without blocking the task list', async () => {
   vi.mocked(api.taskSummary).mockRejectedValueOnce(new Error('summary offline'));
   mount();
-  expect(await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Open task: Prepare the lesson' })).toBeVisible();
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent('summary offline');
-  expect(screen.getAllByRole('tab').every((tab) => tab.querySelector('.ui-tab-count') === null)).toBe(true);
-  vi.mocked(api.taskSummary).mockResolvedValue({ automatic: 0, open: 1, done: 0, total: 1, today: 1, added_today: 1, completed_today: 0 });
+  expect(screen.getByRole('navigation').querySelector('.task-category-count') === null).toBe(true);
+  vi.mocked(api.taskSummary).mockResolvedValue({ manual: 0, scheduled: 0, todo: 1, automatic: 0, open: 1, done: 0, total: 1, today: 1, added_today: 1, completed_today: 0 });
   fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect(screen.getByRole('tab', { name: /All/ }).querySelector('.ui-tab-count')?.textContent).toBe('1'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Unfinished' })).toHaveAccessibleDescription('1'));
 });
 
 test('search and keyboard-navigable vertical filters share the sidebar, leaving capture in the main pane', async () => {
   const { container } = mount();
-  await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
+  await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
   const filters = within(container.querySelector<HTMLElement>('.context-pane')!);
   const main = within(container.querySelector<HTMLElement>('.main-pane')!);
   expect(filters.getByRole('search')).toBeVisible();
-  expect(filters.getByRole('tablist')).toHaveAttribute('aria-orientation', 'vertical');
+  expect(filters.getByRole('navigation')).toBeVisible();
   expect(filters.queryByRole('checkbox')).toBeNull();
   expect(main.queryByRole('tablist')).toBeNull();
   expect(main.getByRole('textbox', { name: 'Add a to-do' })).toBeVisible();
-  fireEvent.keyDown(filters.getByRole('tab', { name: /^All/ }), { key: 'ArrowDown' });
-  expect(filters.getByRole('tab', { name: /^Automatic/ })).toHaveFocus();
-  fireEvent.keyDown(filters.getByRole('tab', { name: /^Automatic/ }), { key: 'ArrowUp' });
-  expect(filters.getByRole('tab', { name: /^All/ })).toHaveFocus();
+  fireEvent.keyDown(filters.getByRole('button', { name: /^Manual tasks/ }), { key: 'ArrowDown' });
+  expect(filters.getByRole('button', { name: /^Scheduled tasks/ })).toHaveFocus();
+  fireEvent.keyDown(filters.getByRole('button', { name: /^Scheduled tasks/ }), { key: 'ArrowUp' });
+  expect(filters.getByRole('button', { name: /^Manual tasks/ })).toHaveFocus();
   expect((await runA11yCheck(container)).violations).toHaveLength(0);
 });
 
@@ -196,10 +312,10 @@ test('searching from a task detail returns to results without stealing focus', a
   search.focus();
   fireEvent.change(search, { target: { value: 'lesson' } });
   expect(search).toHaveFocus();
-  expect(screen.queryByRole('form', { name: 'To-do details' })).toBeNull();
+  expect(screen.queryByRole('form', { name: 'Task details' })).toBeNull();
   await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ search: 'lesson' })));
   await openTask();
-  fireEvent.click(screen.getByRole('tab', { name: /^Done/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
   await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'done', search: 'lesson' })));
 });
 
@@ -211,26 +327,26 @@ test('old searches cannot replace a newer result', async () => {
     return [task];
   });
   mount();
-  await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
+  await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
   const search = screen.getByRole('textbox', { name: 'Search titles or notes' });
   fireEvent.change(search, { target: { value: 'old' } });
   await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ search: 'old' })));
   fireEvent.change(search, { target: { value: 'new' } });
-  await screen.findByRole('button', { name: 'Open to-do: New result' });
+  await screen.findByRole('button', { name: 'Open task: New result' });
   await act(async () => old.resolve([{ ...task, title: 'Old result' }]));
-  expect(screen.getByRole('button', { name: 'Open to-do: New result' })).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Open to-do: Old result' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Open task: New result' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Open task: Old result' })).not.toBeInTheDocument();
 });
 
 test('empty search explains the result and offers clearing without changing the selected view', async () => {
   vi.mocked(api.listTasks).mockImplementation(async (query) => query?.search ? [] : [task]);
   mount();
-  await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
+  await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles or notes' }), { target: { value: 'missing' } });
-  expect(await screen.findByRole('heading', { name: 'No matching to-dos' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: 'No matching tasks' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-  expect(await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' })).toBeVisible();
-  expect(screen.getByRole('tab', { name: /All/ })).toHaveAttribute('aria-selected', 'true');
+  expect(await screen.findByRole('button', { name: 'Open task: Prepare the lesson' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'All to-dos' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('load more fetches the next page and preserves earlier tasks', async () => {
@@ -238,33 +354,26 @@ test('load more fetches the next page and preserves earlier tasks', async () => 
   vi.mocked(api.listTasks).mockImplementation(async (query) => query?.offset ? [{ ...task, title: 'The next page' }] : firstPage);
   mount();
   fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
-  expect(await screen.findByRole('button', { name: 'Open to-do: The next page' })).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Open to-do: Task 0' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Open task: The next page' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Open task: Task 0' })).toBeVisible();
   expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ offset: 100 }));
 });
 
-test('detail drafts survive polling, back navigation and reopening', async () => {
+test('back flushes pending edits before returning to the list', async () => {
   mount();
   await openTask();
-  await screen.findByRole('textbox', { name: /Title/ });
   fireEvent.change(screen.getByRole('textbox', { name: /Title/ }), { target: { value: 'Keep this draft' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Back to to-dos' }));
-  await openTask();
-  expect(screen.getByRole('textbox', { name: /Title/ })).toHaveValue('Keep this draft');
-  const before = vi.mocked(api.readTask).mock.calls.length;
-  vi.mocked(api.readTask).mockResolvedValue({ ...task, title: 'Changed remotely', updated_at: '2026-12-15T03:00:00Z' });
-  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
-  await waitFor(() => expect(api.readTask).toHaveBeenCalledTimes(before + 1));
-  expect(screen.getByRole('textbox', { name: /Title/ })).toHaveValue('Keep this draft');
+  fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('1', expect.objectContaining({ title: 'Keep this draft' })));
+  await screen.findByRole('button', { name: /Open task/ });
 });
 
 test('detail header uses an icon back button and auto-saves edits with status in the header', async () => {
   mount({ agents: taskAgents });
   await openTask();
-  const form = await screen.findByRole('form', { name: 'To-do details' });
-  const runPanel = screen.getByRole('complementary', { name: 'Ask AI to execute' });
-  await waitFor(() => expect(within(runPanel).getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
-  const back = screen.getByRole('button', { name: 'Back to to-dos' });
+  const form = await screen.findByRole('form', { name: 'Task details' });
+  await waitFor(() => expect(within(form).getByRole('button', { name: 'Run now' })).toBeEnabled());
+  const back = screen.getByRole('button', { name: 'Back to tasks' });
   const header = back.closest('header');
   expect(header).not.toBeNull();
   expect(back.querySelector('svg')).not.toBeNull();
@@ -290,30 +399,30 @@ test('detail header uses an icon back button and auto-saves edits with status in
   expect(within(form).getByRole('textbox', { name: /Title/ })).toHaveValue('Prepare the revised lesson');
 });
 
-test('detail keeps task editing and execution in separate top regions with full-width history below and saves execution settings before running', async () => {
+test('one form contains task content, schedule and execution above history and saves settings before running', async () => {
+  useScheduled();
   mount({ agents: taskAgents });
   await openTask();
-  const form = await screen.findByRole('form', { name: 'To-do details' });
-  const runPanel = screen.getByRole('complementary', { name: 'Ask AI to execute' });
+  const form = await screen.findByRole('form', { name: 'Task details' });
+  const runPanel = screen.getByRole('region', { name: 'Ask AI to execute' });
   const runsCard = screen.getByRole('heading', { name: 'Runs' }).closest('section');
   expect(runsCard).not.toBeNull();
-  expect(form.parentElement).toBe(runPanel.parentElement);
+  expect(form).toContainElement(runPanel);
   expect(runsCard?.parentElement).toBe(form.parentElement);
-  expect(form.parentElement).toHaveClass('task-detail-grid');
   expect(runsCard).toHaveClass('task-runs-card');
-  expect(form.compareDocumentPosition(runPanel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(runPanel.compareDocumentPosition(runsCard as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const schedule = within(form).getByRole('radiogroup', { name: 'Schedule' });
+  expect(within(form).getByLabelText('Notes').compareDocumentPosition(schedule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(runPanel.compareDocumentPosition(schedule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(schedule.compareDocumentPosition(runsCard as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getAllByRole('combobox', { name: 'Executor' })).toHaveLength(1);
   expect(screen.getAllByRole('textbox', { name: 'Execution instructions' })).toHaveLength(1);
-  expect(within(form).queryByRole('combobox', { name: 'Executor' })).not.toBeInTheDocument();
-  expect(within(form).queryByRole('textbox', { name: 'Execution instructions' })).not.toBeInTheDocument();
   const agentSelect = within(runPanel).getByRole('combobox', { name: 'Executor' });
   const instructions = within(runPanel).getByRole('textbox', { name: 'Execution instructions' });
-  await waitFor(() => expect(within(runPanel).getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
   fireEvent.change(agentSelect, { target: { value: 'agent-b' } });
   fireEvent.change(instructions, { target: { value: 'Keep the summary short.' } });
   expect(screen.getByText('Waiting to save')).toBeVisible();
-  fireEvent.click(within(runPanel).getByRole('button', { name: 'Run once now (manual)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
   await waitFor(() => expect(api.runTask).toHaveBeenCalledWith(String(task.seq), { agent_id: 'agent-b' }));
   expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), expect.objectContaining({
     executor_agent_id: 'agent-b',
@@ -325,7 +434,7 @@ test('executor dropdown groups agents and group chats, saves and runs with a sel
   vi.mocked(api.listGroups).mockResolvedValue([chatGroup]);
   mount({ agents: taskAgents });
   await openTask();
-  const runPanel = await screen.findByRole('complementary', { name: 'Ask AI to execute' });
+  const runPanel = await screen.findByRole('region', { name: 'Ask AI to execute' });
   const select = within(runPanel).getByRole('combobox', { name: 'Executor' });
   await waitFor(() => expect(within(select).getByRole('option', { name: 'Study group' })).toBeInTheDocument());
   const optgroups = within(select).getAllByRole('group');
@@ -334,8 +443,8 @@ test('executor dropdown groups agents and group chats, saves and runs with a sel
   expect(within(optgroups[1]).getByRole('option', { name: 'Study group' })).toBeInTheDocument();
 
   fireEvent.change(select, { target: { value: 'group:group-a' } });
-  await waitFor(() => expect(within(runPanel).getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
-  fireEvent.click(within(runPanel).getByRole('button', { name: 'Run once now (manual)' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
   await waitFor(() => expect(api.runTask).toHaveBeenCalledWith(String(task.seq), { group_id: 'group-a' }));
   expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), expect.objectContaining({
     executor_agent_id: null,
@@ -355,7 +464,7 @@ test('group executor appears in task rows and run history, and opens the group c
   vi.mocked(api.listTaskRuns).mockResolvedValue([groupRun]);
   const onOpenConversation = vi.fn();
   mount({ agents: taskAgents, onOpenConversation });
-  const rowButton = await screen.findByRole('button', { name: 'Open to-do: Prepare the lesson' });
+  const rowButton = await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
   await waitFor(() => expect(rowButton).toHaveTextContent('Study group'));
   fireEvent.click(rowButton);
   const runEntry = (await screen.findByText('Completed')).closest('.task-run-entry') as HTMLElement;
@@ -441,25 +550,28 @@ test('unavailable long results retain the saved preview and empty runs still lin
 });
 
 test('detail requires an execution agent before running', async () => {
-  const unassigned = { ...task, executor_agent_id: null };
+  const unassigned: AssistantTask = { ...task, kind: 'manual', executor_agent_id: null };
   vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [] : [unassigned]);
   vi.mocked(api.readTask).mockResolvedValue(unassigned);
   mount({ agents: taskAgents });
   await openTask();
-  const runPanel = await screen.findByRole('complementary', { name: 'Ask AI to execute' });
-  expect(within(runPanel).getByText('Choose an agent or group before running.')).toHaveClass('task-field-warning');
-  const execute = within(runPanel).getByRole('button', { name: 'Run once now (manual)' });
+  const runPanel = await screen.findByRole('region', { name: 'Ask AI to execute' });
+  const executor = within(runPanel).getByRole('combobox', { name: 'Executor' });
+  expect(executor).toBeRequired();
+  expect(executor).toHaveAttribute('aria-invalid', 'true');
+  expect(executor).toHaveDisplayValue('Choose an agent or group chat');
+  const execute = screen.getByRole('button', { name: 'Run now' });
   await waitFor(() => expect(execute).toBeDisabled());
   fireEvent.change(within(runPanel).getByRole('combobox', { name: 'Executor' }), { target: { value: 'agent-a' } });
-  await waitFor(() => expect(within(runPanel).getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
 });
 
 test('detail header keeps completion status and creation time without internal metadata', async () => {
   mount({ agents: taskAgents });
   await openTask();
-  const header = screen.getByRole('button', { name: 'Back to to-dos' }).closest('header')!;
+  const header = screen.getByRole('button', { name: 'Back to tasks' }).closest('header')!;
   const meta = header.querySelector<HTMLElement>('.task-detail-meta')!;
-  expect(within(meta).getByText('Unfinished')).toHaveClass('task-status');
+  expect(within(meta).getByText('Manual tasks')).toHaveClass('task-status');
   expect(within(meta).getByText(`Created ${formatTaskTime(task.created_at, 'en')}`)).toBeVisible();
   expect(meta).not.toHaveTextContent('abc123');
   expect(meta).not.toHaveTextContent('Source');
@@ -468,7 +580,7 @@ test('detail header keeps completion status and creation time without internal m
 test('detail view has no structural accessibility violations', async () => {
   const { container } = mount({ agents: taskAgents });
   await openTask();
-  await screen.findByRole('form', { name: 'To-do details' });
+  await screen.findByRole('form', { name: 'Task details' });
   expect((await runA11yCheck(container)).violations).toHaveLength(0);
 });
 
@@ -479,9 +591,9 @@ test('dirty edits are saved before running, while double clicks still produce on
   mount();
   await openTask();
   const input = screen.getByRole('textbox', { name: /Title/ });
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
   fireEvent.change(input, { target: { value: 'Updated task' } });
-  const execute = screen.getByRole('button', { name: 'Run once now (manual)' });
+  const execute = screen.getByRole('button', { name: 'Run now' });
   fireEvent.click(execute); fireEvent.click(execute);
   await waitFor(() => expect(order).toEqual(['save', 'run']));
   expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), expect.objectContaining({ title: 'Updated task' }));
@@ -491,19 +603,70 @@ test('failed saves never start execution and keep the draft', async () => {
   vi.mocked(api.updateTask).mockRejectedValueOnce(new Error('save offline'));
   mount();
   await openTask();
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
   const title = screen.getByRole('textbox', { name: /Title/ });
   fireEvent.change(title, { target: { value: 'My unsaved task' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Run once now (manual)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
   expect(await screen.findByText('save offline')).toBeVisible();
   expect(screen.getByText('Auto save failed; retrying')).toBeVisible();
   expect(api.runTask).not.toHaveBeenCalled();
   expect(title).toHaveValue('My unsaved task');
-  const header = screen.getByRole('button', { name: 'Back to to-dos' }).closest('header')!;
+  const header = screen.getByRole('button', { name: 'Back to tasks' }).closest('header')!;
   fireEvent.click(within(header).getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(api.updateTask).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(within(header).getByText('Auto saved')).toBeVisible());
   expect(api.runTask).not.toHaveBeenCalled();
+});
+
+test('the history arrow appends ten older runs and preserves expanded rows across polls', async () => {
+  const rows = Array.from({ length: 23 }, (_, i) => ({
+    ...run, id: String(i), status: 'completed' as const, started_at: new Date(Date.parse(run.started_at) - i * 60000).toISOString(),
+  }));
+  vi.mocked(api.listTaskRuns).mockImplementation(async (_, limit, before) => {
+    const start = before ? rows.findIndex(item => item.id === before) + 1 : 0;
+    return rows.slice(start, start + limit);
+  });
+  mount();
+  await openTask();
+  const arrow = await screen.findByRole('button', { name: 'Load older runs' });
+  const times = () => Array.from(document.querySelectorAll('.task-run-entry time'), node => node.getAttribute('datetime'));
+  expect(times()).toEqual(rows.slice(0, 10).map(item => item.started_at));
+  fireEvent.click(arrow);
+  await waitFor(() => expect(times()).toEqual(rows.slice(0, 20).map(item => item.started_at)));
+  rows.unshift({ ...rows[0], id: 'new', started_at: '2026-12-16T00:00:00Z' });
+  fireEvent(document, new Event('visibilitychange'));
+  await waitFor(() => expect(times()).toEqual(rows.slice(0, 21).map(item => item.started_at)));
+  fireEvent.click(arrow);
+  await waitFor(() => expect(times()).toEqual(rows.map(item => item.started_at)));
+  expect(arrow).not.toBeInTheDocument();
+});
+
+test('full history responses from older servers do not duplicate earlier pages', async () => {
+  vi.mocked(api.listTaskRuns).mockResolvedValue(Array.from({ length: 13 }, (_, i) => ({
+    ...run, id: String(i), status: 'completed' as const,
+  })));
+  mount();
+  await openTask();
+  const arrow = await screen.findByRole('button', { name: 'Load older runs' });
+  fireEvent.click(arrow);
+  await waitFor(() => expect(arrow).not.toBeInTheDocument());
+  expect(document.querySelectorAll('.task-run-entry')).toHaveLength(13);
+});
+
+test('a failed page can be retried without losing rows or disabling manual execution', async () => {
+  const runs = Array.from({ length: 20 }, (_, i) => ({ ...run, id: String(i), status: 'completed' as const }));
+  vi.mocked(api.listTaskRuns).mockResolvedValueOnce(runs.slice(0, 11))
+    .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(runs.slice(10));
+  mount({ agents: taskAgents });
+  await openTask();
+  const history = within(await screen.findByRole('region', { name: 'Runs' }));
+  fireEvent.click(await history.findByRole('button', { name: 'Load older runs' }));
+  const retry = await history.findByRole('button', { name: 'Retry' });
+  expect(history.getAllByRole('listitem')).toHaveLength(10);
+  expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled();
+  fireEvent.click(retry);
+  await waitFor(() => expect(history.getAllByRole('listitem')).toHaveLength(20));
+  expect(history.queryByRole('button', { name: 'Load older runs' })).toBeNull();
 });
 
 test('run-history errors expose retry and do not claim an empty history', async () => {
@@ -511,20 +674,22 @@ test('run-history errors expose retry and do not claim an empty history', async 
   mount();
   await openTask();
   expect(await screen.findByText('history offline')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Mark done' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Change type' })).toBeDisabled();
   expect(screen.queryByText('No runs yet.')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Run once now (manual)' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();
   vi.mocked(api.listTaskRuns).mockResolvedValue([]);
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
 });
 
 test('completed tasks can reopen', async () => {
-  vi.mocked(api.listTasks).mockResolvedValue([{ ...task, status: 'done' }]);
-  vi.mocked(api.readTask).mockResolvedValue({ ...task, status: 'done' });
+  const done: AssistantTask = { ...task, executor_agent_id: null, status: 'done' };
+  vi.mocked(api.listTasks).mockResolvedValue([done]);
+  vi.mocked(api.readTask).mockResolvedValue(done);
+  vi.mocked(api.updateTask).mockResolvedValue({ ...done, status: 'open' });
   mount();
   await openTask();
-  const header = screen.getByRole('button', { name: 'Back to to-dos' }).closest('header')!;
+  const header = screen.getByRole('button', { name: 'Back to tasks' }).closest('header')!;
   expect(within(header).getByText('Done')).toHaveClass('task-status');
   const reopen = await screen.findByRole('button', { name: 'Reopen' });
   await waitFor(() => expect(reopen).toBeEnabled());
@@ -545,45 +710,44 @@ test('delete requires confirmation and cancellation leaves the task intact', asy
 });
 
 
-test('manual completion while history is loading keeps the result and the new status', async () => {
-  const history = deferred<AssistantTaskRun[]>();
-  vi.mocked(api.listTaskRuns).mockReturnValueOnce(history.promise);
+test('a to-do has only content and completion, without AI settings or history polling', async () => {
+  const todo: AssistantTask = { ...task, executor_agent_id: null, kind: 'todo' };
+  vi.mocked(api.listTasks).mockResolvedValue([todo]);
+  vi.mocked(api.readTask).mockResolvedValue(todo);
   mount();
   await openTask();
+  expect(api.listTaskRuns).not.toHaveBeenCalled();
+  expect(screen.queryByRole('radiogroup')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
+  expect(screen.queryByRole('combobox')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));
-  expect(await screen.findByRole('button', { name: 'Reopen' })).toBeVisible();
-  await act(async () => history.resolve([{ ...run, status: 'failed' }]));
-  expect(screen.getByText('Failed', { selector: '.task-status' })).toBeVisible();
-  expect(screen.getByText('Done', { selector: '.task-status' })).toBeVisible();
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('1', { status: 'done' }));
 });
 
-test('a running execution allows manual completion and cancellation but blocks deletion', async () => {
+test('a running execution allows cancellation but blocks conversion and deletion', async () => {
   vi.mocked(api.listTaskRuns).mockResolvedValueOnce([]).mockResolvedValue([run]);
   vi.mocked(api.cancelTaskRun).mockResolvedValue({ ...run, status: 'cancelled' });
   mount();
   await openTask();
-  const execute = screen.getByRole('button', { name: 'Run once now (manual)' });
+  const execute = screen.getByRole('button', { name: 'Run now' });
   await waitFor(() => expect(execute).toBeEnabled());
   fireEvent.click(execute);
   const cancel = await screen.findByRole('button', { name: 'Cancel run' });
   expect(api.updateTask).not.toHaveBeenCalled();
-  expect(screen.getByText('Unfinished', { selector: '.task-status' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Change type' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));
-  await waitFor(() => expect(cancel).toBeEnabled());
-  expect(screen.getByText('Done', { selector: '.task-status' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Mark done' })).toBeNull();
   vi.mocked(api.listTaskRuns).mockResolvedValue([{ ...run, status: 'cancelled' }]);
   fireEvent.click(cancel);
   await waitFor(() => expect(api.cancelTaskRun).toHaveBeenCalledWith(String(task.seq), run.id));
   expect(await screen.findByText('Cancelled')).toBeVisible();
-  expect(screen.getByText('Done', { selector: '.task-status' })).toBeVisible();
-  expect(api.updateTask).toHaveBeenCalledTimes(1);
+  expect(api.updateTask).not.toHaveBeenCalled();
 });
 
 test('a blank title cannot be saved automatically', async () => {
   mount();
   await openTask();
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Run once now (manual)' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
   const title = screen.getByRole('textbox', { name: 'Title' });
   fireEvent.change(title, { target: { value: '  ' } });
   const message = 'Enter a title of up to 200 characters.';
@@ -591,7 +755,7 @@ test('a blank title cannot be saved automatically', async () => {
   expect(title).toHaveAttribute('aria-invalid', 'true');
   expect(title.closest('.form-field')?.querySelector('.form-field-heading small.task-field-warning')).toHaveTextContent(message);
   expect(screen.getByText('Complete the required fields to save')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Run once now (manual)' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();
   expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
   await act(async () => { await sleep(AUTO_SAVE_DELAY_MS + 150); });
   expect(api.updateTask).not.toHaveBeenCalled();
@@ -601,16 +765,57 @@ test('a blank title cannot be saved automatically', async () => {
 });
 
 
-test('a completed execution leaves the task unfinished until the user marks it done', async () => {
-  vi.mocked(api.listTaskRuns).mockResolvedValue([{ ...run, status: 'completed' }]);
+test('a completed manual run can be repeated from details without duplicate submissions', async () => {
+  const started = deferred<AssistantTaskRun>();
+  vi.mocked(api.runTask).mockReturnValue(started.promise);
+  vi.mocked(api.listTasks).mockResolvedValue([{ ...task, last_run: { ...run, status: 'completed' } }]);
   mount();
+  expect(await screen.findByText('Succeeded')).toBeVisible();
   await openTask();
-  const complete = screen.getByRole('button', { name: 'Mark done' });
-  await waitFor(() => expect(complete).toBeEnabled());
-  expect(await screen.findByText('Completed')).toBeVisible();
-  expect(screen.getByText('Unfinished', { selector: '.task-status' })).toBeVisible();
-  fireEvent.click(complete);
-  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), { status: 'done' }));
+  const execute = screen.getByRole('button', { name: 'Run now' });
+  await waitFor(() => expect(execute).toBeEnabled());
+  fireEvent.click(execute);
+  fireEvent.click(execute);
+  await waitFor(() => expect(api.runTask).toHaveBeenCalledTimes(1));
+  expect(api.updateTask).not.toHaveBeenCalled();
+  await act(async () => started.resolve(run));
+});
+
+test('required markers follow the active timing rule and leave optional fields unmarked', async () => {
+  useScheduled();
+  mount({ agents: taskAgents });
+  await openTask();
+  const form = screen.getByRole('form', { name: 'Task details' });
+  const marked = () => Array.from(form.querySelectorAll('.required-marker'), (marker) => marker.parentElement?.textContent);
+  expect(screen.getAllByRole('radio')).toHaveLength(3);
+  fireEvent.click(screen.getByRole('radio', { name: 'Fixed interval' }));
+  expect(marked()).toEqual(['Title*', 'Executor*', 'Schedule *', 'Check interval*']);
+  expect(screen.getByRole('spinbutton', { name: 'Check interval' })).toBeRequired();
+  fireEvent.click(screen.getByRole('radio', { name: 'Calendar repeat' }));
+  const frequency = screen.getByRole('combobox', { name: 'Frequency' });
+  expect(marked()).toEqual(['Title*', 'Executor*', 'Schedule *', 'Frequency*', 'Time*', 'Timezone offset*']);
+  fireEvent.change(frequency, { target: { value: 'weekly' } });
+  expect(marked()).toContain('Day of week*');
+  fireEvent.change(frequency, { target: { value: 'monthly' } });
+  expect(marked()).toContain('Days of the month*');
+  fireEvent.change(frequency, { target: { value: 'custom' } });
+  expect(marked()).toEqual(['Title*', 'Executor*', 'Schedule *', 'Frequency*', 'Run time*', 'Timezone offset*']);
+});
+
+test('calendar plans show the next run as the frequency hint without a summary banner', async () => {
+  const next = '2030-01-22T01:00:00Z';
+  const scheduled: AssistantTask = { ...task, schedule: {
+    rule: { kind: 'cron', expression: '0 9 * * *', timezone: '+08:00' },
+    next_at: next, conversation_id: null, notify_channel_id: null,
+  } };
+  vi.mocked(api.listTasks).mockResolvedValue([scheduled]);
+  vi.mocked(api.readTask).mockResolvedValue(scheduled);
+  mount({ agents: taskAgents });
+  await openTask();
+  const form = screen.getByRole('form', { name: 'Task details' });
+  expect(within(form).getByRole('combobox', { name: 'Frequency' })).toHaveAccessibleDescription('Next run ' + formatTaskTime(next, 'en'));
+  expect(form.querySelector('.cron-summary')).toBeNull();
+  expect(within(form).getAllByText(/^Next run /)).toHaveLength(1);
 });
 
 test('recurring plans show the next run under Schedule without execution switches', async () => {
@@ -622,19 +827,19 @@ test('recurring plans show the next run under Schedule without execution switche
   vi.mocked(api.readTask).mockResolvedValue(scheduled);
   mount({ agents: taskAgents });
   await openTask();
-  const manual = await screen.findByRole('button', { name: 'Run once now (manual)' });
+  const manual = await screen.findByRole('button', { name: 'Run now' });
   await waitFor(() => expect(manual).toBeEnabled());
-  const execution = screen.getByRole('complementary', { name: 'Ask AI to execute' });
-  expect(screen.getByText('Automatic', { selector: '.task-status' })).toBeVisible();
+  const execution = screen.getByRole('region', { name: 'Ask AI to execute' });
+  expect(screen.getByRole('checkbox', { name: 'Pause schedule' })).toBeChecked();
   expect(within(execution).queryByRole('checkbox')).not.toBeInTheDocument();
-  expect(within(screen.getByRole('form', { name: 'To-do details' })).getByText(/^Next run /)).toBeVisible();
+  expect(within(screen.getByRole('form', { name: 'Task details' })).getByText(/^Next run /)).toBeVisible();
   expect(api.runTask).not.toHaveBeenCalled();
 });
 
 test.each([
-  ['zh', '单次任务', '重复任务'],
-  ['en', 'One-time task', 'Recurring task'],
-])('scheduled rows show the timestamp directly after the task type in %s', async (locale, single, recurring) => {
+  ['zh', '仅一次', '下次执行'],
+  ['en', 'Once', 'Next run'],
+])('scheduled rows distinguish once and recurring schedules in %s', async (locale, single, recurring) => {
   localStorage.setItem('weiagent-locale', locale);
   const at = '2030-01-22T02:30:00Z';
   const schedule = { conversation_id: null, notify_channel_id: null };
@@ -647,36 +852,34 @@ test.each([
   mount();
   const time = formatTaskTime(at, locale);
   expect(await screen.findByText(single + ' · ' + time)).toBeVisible();
-  expect(screen.getAllByText(recurring + ' · ' + time)).toHaveLength(2);
+  expect(screen.getAllByText(recurring + ' ' + time)).toHaveLength(2);
   expect(screen.getByText(task.title).closest('.task-row-open')?.querySelector('.task-plan-meta')).toBeNull();
 });
 
-test('Done keeps the original schedule visible without implying a future run', async () => {
+test('ended schedules retain their original rule without a future run or checkoff', async () => {
   const at = '2026-12-24T03:50:00Z';
-  const done: AssistantTask = { ...task, status: 'done', completed_at: '2026-12-24T03:51:00Z' };
-  const schedule = { enabled: false, conversation_id: null, notify_channel_id: null };
-  vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [
-    done,
-    { ...done, seq: 2, title: 'Once', schedule: { ...schedule, rule: { kind: 'once', at }, next_at: null } },
-    { ...done, seq: 3, title: 'Interval', schedule: { ...schedule, rule: { kind: 'interval', seconds: 600 }, next_at: at } },
-  ] : []);
+  vi.mocked(api.listTasks).mockResolvedValue([{ ...task, status: 'done', schedule: {
+    enabled: false, conversation_id: null, notify_channel_id: null, rule: { kind: 'once', at }, next_at: null,
+  } }]);
   mount();
-  fireEvent.click(await screen.findByRole('tab', { name: /Done/ }));
-  const time = formatTaskTime(at, 'en');
-  expect(await screen.findByText('One-time task · ' + time)).toHaveClass('task-plan-meta');
-  expect(screen.getByText('Recurring task · Previously scheduled for ' + time)).toHaveClass('task-plan-meta');
-  expect(screen.getByRole('button', { name: 'Open to-do: Prepare the lesson' }).querySelector('.task-plan-meta')).toBeNull();
+  expect(await screen.findByText('Once · ' + formatTaskTime(at, 'en'))).toBeVisible();
+  expect(within(screen.getByRole('listitem')).getByText('Ended')).toBeVisible();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByText(/^Next run/)).toBeNull();
 });
 
 test.each([
-  ['zh', '时间安排', '执行时间', '执行时间必须晚于当前时间。'],
-  ['en', 'Schedule', 'Time', 'Choose an execution time in the future.'],
-])('a past time blocks queued saves and shows a localized toast in %s', async (locale, schedule, time, message) => {
+  ['zh', '仅一次', '执行时间', '执行时间必须晚于当前时间。'],
+  ['en', 'Once', 'Time', 'Choose an execution time in the future.'],
+])('a past time blocks queued saves and shows a localized toast in %s', async (locale, once, time, message) => {
   localStorage.setItem('weiagent-locale', locale);
+  useScheduled();
   mount({ agents: taskAgents });
   fireEvent.click(await screen.findByText(task.title, { selector: '.task-row-title' }));
-  fireEvent.change(await screen.findByLabelText(schedule), { target: { value: 'once' } });
-  const input = screen.getByLabelText(time);
+  fireEvent.click(await screen.findByRole('radio', { name: once }));
+  const input = screen.getByLabelText(time + '*');
+  expect(input).toBeRequired();
+  expect(input.closest('.form-field')?.querySelector('label .required-marker')).toHaveTextContent('*');
   fireEvent.change(input, { target: { value: '2001-01-01T12:00' } });
   expect(screen.getByText(message).closest('.toast-error')).toBeVisible();
   expect(input.closest('form')).not.toHaveTextContent(message);
@@ -690,51 +893,148 @@ test.each([
 
 test('a time rejected by the server is shown in the current language', async () => {
   localStorage.setItem('weiagent-locale', 'zh');
+  useScheduled();
   vi.mocked(api.updateTask).mockRejectedValueOnce(new Error('invalid request: choose a future execution time'));
   mount({ agents: taskAgents });
   fireEvent.click(await screen.findByRole('button', { name: '打开任务：Prepare the lesson' }));
-  fireEvent.change(await screen.findByLabelText('时间安排'), { target: { value: 'once' } });
+  fireEvent.click(await screen.findByRole('radio', { name: '仅一次' }));
   expect((await screen.findByText('执行时间必须晚于当前时间。')).closest('.toast-error')).toBeVisible();
   expect(screen.queryByText(/invalid request/)).not.toBeInTheDocument();
 });
 
-test('the executor moves below each schedule and returns to the AI card when unscheduled', async () => {
+test('a new manual task waits for explicit creation and a valid executor', async () => {
+  mount({ agents: taskAgents });
+  fireEvent.click(screen.getByRole('button', { name: /^Manual tasks/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'New manual task' }));
+  const create = screen.getByRole('button', { name: 'Create task' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), { target: { value: 'Inspect configuration' } });
+  expect(create).toBeDisabled();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Executor' }), { target: { value: 'agent-a' } });
+  expect(screen.queryByRole('radiogroup')).toBeNull();
+  expect(api.createTask).not.toHaveBeenCalled();
+  fireEvent.click(create);
+  await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'Inspect configuration', kind: 'manual', executor_agent_id: 'agent-a', schedule: null,
+  })));
+  expect(api.runTask).not.toHaveBeenCalled();
+});
+
+test('manual tasks run in the selected conversation without creating a schedule', async () => {
+  vi.mocked(api.readTask).mockResolvedValueOnce(task).mockResolvedValue({ ...task, execution_conversation_id: 'lesson' });
+  vi.mocked(api.listConversations).mockResolvedValue([{
+    id: 'lesson', agent_id: 'agent-a', title: 'Lesson review', message_count: 1,
+    is_pinned: false, created_at: task.created_at, updated_at: task.updated_at,
+  }]);
   mount({ agents: taskAgents });
   await openTask();
-  const editor = screen.getByRole('form', { name: 'To-do details' });
-  const execution = screen.getByRole('complementary', { name: 'Ask AI to execute' });
-  const schedule = within(editor).getByLabelText('Schedule');
-  for (const kind of ['once', 'cron', 'interval', '']) {
-    fireEvent.change(schedule, { target: { value: kind } });
-    const executor = screen.getByRole('combobox', { name: 'Executor' });
-    expect(kind ? editor : execution).toContainElement(executor);
-    expect(executor).toHaveValue('agent-a');
-    if (kind) {
-      expect(executor).toBeRequired();
-      expect(schedule.compareDocumentPosition(executor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    } else {
-      expect(executor).not.toBeRequired();
-    }
-  }
+  const context = screen.getByLabelText('Run in');
+  expect(context).toHaveDisplayValue('New conversation each time');
+  const notification = screen.getByLabelText('Send run results to');
+  expect(notification).toHaveValue('');
+  expect(context.compareDocumentPosition(notification) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(notification.compareDocumentPosition(screen.getByLabelText('Execution instructions')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await within(context).findByRole('option', { name: 'Lesson review' });
+  fireEvent.change(context, { target: { value: 'lesson' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+  await openTask();
+  await waitFor(() => expect(screen.getByLabelText('Run in')).toHaveDisplayValue('Lesson review'));
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+  await waitFor(() => expect(api.runTask).toHaveBeenCalledWith('1', { agent_id: 'agent-a', conversation_id: 'lesson' }));
+  expect(api.updateTask).toHaveBeenCalledWith('1', expect.objectContaining({ execution_conversation_id: 'lesson' }));
+});
+
+test('manual execution saves the selected result channel before starting and can turn it off', async () => {
+  mount({ agents: taskAgents });
+  await openTask();
+  const notification = screen.getByLabelText('Send run results to');
+  expect(await within(notification).findByRole('option', { name: pausedChannel.name })).toBeDisabled();
+  fireEvent.change(notification, { target: { value: familyChannel.id } });
+  const execute = screen.getByRole('button', { name: 'Run now' });
+  await waitFor(() => expect(execute).toBeEnabled());
+  fireEvent.click(execute);
+  await waitFor(() => expect(api.runTask).toHaveBeenCalledTimes(1));
+  expect(api.updateTask).toHaveBeenCalledWith('1', expect.objectContaining({
+    notify_channel_id: familyChannel.id, schedule: null,
+  }));
+  expect(api.updateTask).toHaveBeenCalledBefore(vi.mocked(api.runTask));
+  await waitFor(() => expect(screen.getByLabelText('Send run results to')).toBeEnabled());
+  fireEvent.change(screen.getByLabelText('Send run results to'), { target: { value: '' } });
+  await waitFor(() => expect(api.updateTask).toHaveBeenLastCalledWith('1', expect.objectContaining({
+    notify_channel_id: null, schedule: null,
+  })));
+});
+
+test('changing executor resets the conversation and lists the new group chats', async () => {
+  vi.mocked(api.listGroups).mockResolvedValue([chatGroup]);
+  vi.mocked(api.listConversations).mockImplementation(async (scope) => [{
+    id: scope + '-chat', agent_id: scope, title: scope + ' chat', message_count: 1,
+    is_pinned: false, created_at: task.created_at, updated_at: task.updated_at,
+  }]);
+  mount({ agents: taskAgents });
+  await openTask();
+  await screen.findByRole('option', { name: 'agent-a chat' });
+  fireEvent.change(screen.getByLabelText('Run in'), { target: { value: 'agent-a-chat' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Executor' }), { target: { value: 'group:group-a' } });
+  const context = screen.getByLabelText('Run in');
+  expect(context).toHaveValue('');
+  expect(screen.queryByRole('option', { name: 'agent-a chat' })).not.toBeInTheDocument();
+  await within(context).findByRole('option', { name: 'group:group-a chat' });
+  fireEvent.change(context, { target: { value: 'group:group-a-chat' } });
+
+  expect(context).toHaveValue('group:group-a-chat');
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('1', expect.objectContaining({
+    executor_group_id: 'group-a',
+    execution_conversation_id: 'group:group-a-chat',
+  })));
+});
+
+test('switching a scheduled task to manual clears its schedule before running', async () => {
+  const scheduled: AssistantTask = { ...task, schedule: {
+    rule: { kind: 'interval', seconds: 3600 }, conversation_id: 'lesson', notify_channel_id: familyChannel.id,
+  } };
+  vi.mocked(api.listTasks).mockResolvedValue([scheduled]);
+  vi.mocked(api.readTask).mockResolvedValue(scheduled);
+  mount({ agents: taskAgents });
+  await openTask();
+  const runNow = screen.getByRole('button', { name: 'Run now' });
+  await waitFor(() => expect(runNow).toBeEnabled());
+  expect(screen.getByRole('radio', { name: 'Fixed interval' })).toBeChecked();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Change type' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /Convert to manual task/ }));
+  const convert = await screen.findByRole('button', { name: 'Convert' });
+  expect(screen.getByLabelText('Run in')).toHaveValue('lesson');
+  expect(screen.getByLabelText('Send run results to')).toHaveValue(familyChannel.id);
+  expect(api.updateTask).not.toHaveBeenCalled();
+  vi.mocked(api.readTask).mockResolvedValue({ ...task, execution_conversation_id: 'lesson', notify_channel_id: familyChannel.id });
+  fireEvent.click(convert);
+  const execute = await screen.findByRole('button', { name: 'Run now' });
+  await waitFor(() => expect(execute).toBeEnabled());
+  fireEvent.click(execute);
+  await waitFor(() => expect(api.runTask).toHaveBeenCalledWith('1', { agent_id: 'agent-a', conversation_id: 'lesson' }));
+  expect(api.updateTask).toHaveBeenCalledWith('1', expect.objectContaining({ schedule: null, executor_agent_id: 'agent-a', notify_channel_id: familyChannel.id }));
+  expect(api.updateTask).toHaveBeenCalledBefore(vi.mocked(api.runTask));
 });
 
 test('scheduled tasks keep execution options visible and retain the chosen channel until an executor is assigned', async () => {
-  const unassigned = { ...task, executor_agent_id: null };
+  const unassigned: AssistantTask = { ...task, executor_agent_id: null, schedule: {
+    rule: { kind: 'interval', seconds: 600 }, conversation_id: null, notify_channel_id: null,
+  } };
   vi.mocked(api.listTasks).mockResolvedValue([unassigned]);
   vi.mocked(api.readTask).mockResolvedValue(unassigned);
   mount({ agents: taskAgents });
   await openTask();
-  const execution = within(screen.getByRole('complementary', { name: 'Ask AI to execute' }));
-  const schedule = await screen.findByLabelText('Schedule');
-  expect(execution.queryByLabelText('Run in')).not.toBeInTheDocument();
-  for (const kind of ['interval', 'cron', 'once']) {
-    fireEvent.change(schedule, { target: { value: kind } });
+  const execution = within(screen.getByRole('form', { name: 'Task details' }));
+  expect(execution.getByLabelText('Run in')).toBeDisabled();
+  for (const name of ['Fixed interval', 'Calendar repeat', 'Once']) {
+    fireEvent.click(screen.getByRole('radio', { name }));
     expect(execution.getByLabelText('Run in')).toBeDisabled();
     expect(execution.getByLabelText('Send run results to')).toBeEnabled();
-    expect(execution.getByRole('button', { name: 'Run once now (manual)' })).toBeDisabled();
+    expect(execution.getByRole('button', { name: 'Run now' })).toBeDisabled();
   }
   const executor = screen.getByRole('combobox', { name: 'Executor' });
-  const hint = 'Choose an agent or group to save this schedule and run it automatically.';
+  const hint = 'Choose an agent or group chat.';
   expect(executor).toHaveAttribute('aria-invalid', 'true');
   expect(executor).toHaveAccessibleDescription(hint);
   expect(executor.closest('.form-field')?.querySelector('.form-field-heading small.task-field-warning')).toHaveTextContent(hint);
@@ -754,33 +1054,77 @@ test('scheduled tasks keep execution options visible and retain the chosen chann
   });
 });
 
-test('configures weekly automation on the same task and finishes only one occurrence', async () => {
+test('the schedule filter shows paused tasks and resumes without rewriting the rule', async () => {
+  const paused: AssistantTask = { ...task, schedule: {
+    rule: { kind: 'interval', seconds: 600 }, conversation_id: null, notify_channel_id: null, enabled: false,
+  } };
+  vi.mocked(api.listTasks).mockResolvedValue([paused]);
+  vi.mocked(api.readTask).mockResolvedValue(paused);
   mount({ agents: taskAgents });
+  fireEvent.click(screen.getByRole('button', { name: /^Scheduled tasks/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Paused' }));
+  const row = await screen.findByRole('listitem');
+  expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'paused' }));
+  expect(within(row).getByText('Paused')).toBeVisible();
+  expect(within(row).queryByRole('checkbox')).toBeNull();
   await openTask();
-  fireEvent.change(await screen.findByLabelText('Schedule'), { target: { value: 'cron' } });
-  fireEvent.change(document.getElementById('scheduling-frequency')!, { target: { value: 'weekly' } });
-  fireEvent.change(document.getElementById('scheduling-weekday')!, { target: { value: '5' } });
-  fireEvent.change(document.getElementById('scheduling-time')!, { target: { value: '16:00' } });
-  expect(screen.queryByRole('checkbox', { name: 'Automatic' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Complete occurrence' }));
-  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('1', { complete_occurrence: true }));
-  expect(api.updateTask).toHaveBeenNthCalledWith(1, '1', expect.objectContaining({
-    executor_agent_id: 'agent-a', schedule: expect.objectContaining({
-      rule: expect.objectContaining({ kind: 'cron', expression: '0 16 * * 5' }),
-      conversation_id: null, notify_channel_id: null,
-    }),
-  }));
-  expect(api.runTask).not.toHaveBeenCalled();
-  expect(api.createTask).not.toHaveBeenCalled();
+  const toggle = await screen.findByRole('checkbox', { name: 'Enable schedule' });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('1', { schedule_enabled: true }));
 });
 
-test('Automatic is a standalone tab with counts and its own empty state', async () => {
-  vi.mocked(api.listTasks).mockResolvedValue([]);
+test('choosing a scheduled task carries the title into a draft and creates only after confirmation', async () => {
+  mount({ agents: taskAgents });
+  fireEvent.change(screen.getByPlaceholderText('Add a to-do'), { target: { value: 'Weekly review' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Choose task type' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /Scheduled tasks/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Configure' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Executor' }), { target: { value: 'agent-a' } });
+  fireEvent.click(screen.getByRole('radio', { name: 'Calendar repeat' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Frequency' }), { target: { value: 'weekly' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Day of week' }), { target: { value: '5' } });
+  expect(api.createTask).not.toHaveBeenCalled();
+  expect(api.updateTask).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Create and enable' }));
+  await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'scheduled', title: 'Weekly review', executor_agent_id: 'agent-a',
+    schedule: expect.objectContaining({ rule: expect.objectContaining({ expression: '0 9 * * 5' }) }),
+  })));
+});
+
+test('leaving an unconfirmed conversion keeps the original schedule', async () => {
+  useScheduled();
   mount();
-  expect(screen.queryByRole('button', { name: 'Automatic' })).not.toBeInTheDocument();
-  const tab = await screen.findByRole('tab', { name: /Automatic/ });
-  fireEvent.click(tab);
-  expect(await screen.findByText('No automatic tasks yet')).toBeVisible();
-  expect(tab).toHaveAttribute('aria-selected', 'true');
-  expect(screen.getAllByRole('tab').map((item) => item.querySelector('.ui-tab-count')?.textContent)).toEqual(['1', '0', '1', '0']);
+  await openTask();
+  const menu = screen.getByRole('button', { name: 'Change type' });
+  await waitFor(() => expect(menu).toBeEnabled());
+  fireEvent.click(menu);
+  fireEvent.click(screen.getByRole('menuitem', { name: /Convert to to-do/ }));
+  await screen.findByRole('button', { name: 'Convert' });
+  expect(screen.queryByRole('radiogroup')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+  expect(await screen.findByRole('radio', { name: 'Fixed interval' })).toBeChecked();
+  expect(api.updateTask).not.toHaveBeenCalled();
+});
+
+test('scheduled rows open details without a refresh button, leading badge or row controls', async () => {
+  useScheduled();
+  mount({ agents: taskAgents });
+  fireEvent.click(screen.getByRole('button', { name: /^Scheduled tasks/ }));
+  const row = await screen.findByRole('listitem');
+  expect(screen.queryByRole('button', { name: 'Refresh tasks' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'New scheduled task' })).toBeVisible();
+  expect(row.querySelector('.task-kind-icon')).toBeNull();
+  expect(within(row).getAllByRole('button')).toHaveLength(1);
+  expect(within(row).queryByRole('checkbox')).toBeNull();
+  expect(row.querySelector('.task-plan-meta')).toBeVisible();
+  await openTask();
+  expect(screen.getByRole('region', { name: 'Runs' })).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: 'Pause schedule' })).toBeChecked();
+  const execute = screen.getByRole('button', { name: 'Run now' });
+  await waitFor(() => expect(execute).toBeEnabled());
+  fireEvent.click(execute);
+  await waitFor(() => expect(api.runTask).toHaveBeenCalledWith('1', { agent_id: 'agent-a' }));
+  expect(api.updateTask).not.toHaveBeenCalled();
 });

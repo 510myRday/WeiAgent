@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use chrono::Utc;
 use uuid::Uuid;
@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::{
     app::{AppState, scheduler},
     domain::{
-        ConversationHeartbeat, CreateScheduledTaskRequest, HeartbeatRequest, ScheduledTask,
+        scheduling::ExecutionPage, ConversationHeartbeat, CreateScheduledTaskRequest,
+        HeartbeatRequest, ScheduledTask,
         ScheduledTaskExecution, UpdateScheduledTaskRequest,
     },
     error::{AppError, AppResult},
@@ -189,20 +190,22 @@ pub async fn delete_cron_task(
 pub async fn list_cron_executions(
     State(state): State<AppState>,
     Path(task_id): Path<Uuid>,
+    Query(page): Query<ExecutionPage>,
 ) -> AppResult<Json<Vec<ScheduledTaskExecution>>> {
     Ok(Json(
-        state.store.list_scheduled_task_executions(task_id).await?,
+        state.store.list_scheduled_task_executions(task_id, page).await?,
     ))
 }
 
 pub async fn list_heartbeat_executions(
     State(state): State<AppState>,
     Path(conversation_id): Path<Uuid>,
+    Query(page): Query<ExecutionPage>,
 ) -> AppResult<Json<Vec<crate::domain::ConversationHeartbeatExecution>>> {
     Ok(Json(
         state
             .store
-            .list_conversation_heartbeat_executions(conversation_id)
+            .list_conversation_heartbeat_executions(conversation_id, page)
             .await?,
     ))
 }

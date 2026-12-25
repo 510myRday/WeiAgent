@@ -207,7 +207,11 @@ If `PROMPT` is omitted, the CLI reads it from stdin. Without `--conversation`, t
 
 ### Task planning and Plan Mode
 
-Normal Agent runs may expose the `task_planning` tool when the Agent's tool settings enable it. For a multi-step task, the model should create one ordered plan before other tools, keep the first unfinished item `in_progress`, update items in order, and pass the six-character `planning_id` returned by `create` to later tool calls. The service rejects tool calls that omit or misuse the active plan ID.
+When enabled, `task_planning` manages the active plan in the current conversation. Follow the tool schema even for a single step.
+
+- If a tool requires `planning_id` and there is no active plan, call `task_planning` with `action=create`, `explanation` and `plan`. Omit `planning_id`. Set the first step to `in_progress` and all remaining steps to `pending`.
+- Use the same six-character `planning_id` from the result for calls that require it while the plan is active. Omit it from tools that do not declare it.
+- Update steps in order with `task_planning` using `action=set_status`, `planning_id`, `item` (1-based) and `status`. Completing all steps retires the ID.
 
 The UI's **Plan Mode** is a separate interactive workflow. It exposes `plan_mode_interaction`, requires at least two focused clarification questions, permits inspection without changes, and waits for explicit UI approval before execution. Plan Mode disables `task_planning` for that turn; never mix the two protocols or emit their JSON/XML protocol payloads as ordinary assistant text.
 

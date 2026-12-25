@@ -2454,7 +2454,7 @@ fn parse_interval_seconds(value: &str) -> AppResult<u64> {
 pub enum TaskCommand {
     /// List inbox tasks with optional view, search, and pagination.
     List {
-        #[arg(long, value_parser = ["automatic", "today", "inbox", "done", "all"], default_value = "inbox")]
+        #[arg(long, value_parser = ["manual", "scheduled", "automatic", "paused", "ended", "todo", "today", "inbox", "done", "all"], default_value = "inbox")]
         view: String,
         #[arg(long)]
         search: Option<String>,
@@ -2476,7 +2476,7 @@ pub enum TaskCommand {
         fields: TaskFields,
     },
     /// Update supplied fields only. Use clear flags to remove times or the executor.
-    /// Use --status open to reopen a task.
+    /// Use --status open to reopen a to-do.
     Update {
         #[arg(value_parser = parse_task_seq)]
         id: String,
@@ -2488,6 +2488,9 @@ pub enum TaskCommand {
         fields: TaskFields,
         #[arg(long, conflicts_with = "executor_agent")]
         clear_executor_agent: bool,
+        /// Pause or resume a schedule without replacing its rule.
+        #[arg(long, conflicts_with = "clear_schedule")]
+        schedule_enabled: Option<bool>,
     },
     /// Start a managed Agent run for a task and return the run record.
     Run {
@@ -2533,7 +2536,7 @@ pub struct TaskFields {
     /// Repeat automatically at this interval, e.g. 15m or 2h.
     #[arg(long, conflicts_with = "clear_schedule")]
     interval: Option<String>,
-    /// Reuse this conversation for the new schedule.
+    /// Reuse this conversation for a manual task or a new schedule.
     #[arg(long)]
     run_conversation: Option<Uuid>,
     /// Remove the task schedule without deleting the task or its run history.
@@ -2603,6 +2606,16 @@ fn build_task_body(
     status: Option<&str>,
     clear_executor: bool,
 ) -> AppResult<Value> {
+    build_task_body_with_timer(title, fields, status, clear_executor, None)
+}
+
+fn build_task_body_with_timer(
+    title: Option<&str>,
+    fields: &TaskFields,
+    status: Option<&str>,
+    clear_executor: bool,
+    enabled: Option<bool>,
+) -> AppResult<Value> {
     validate_task_status(status)?;
     if (fields.executor_agent.is_some() || fields.executor_group.is_some()) && clear_executor {
         return Err(AppError::BadRequest(
@@ -2626,6 +2639,7 @@ fn build_task_body(
         body.insert("executor_group_id".into(), json!(id));
     } else if clear_executor {
         body.insert("executor_agent_id".into(), Value::Null);
+        body.insert("executor_group_id".into(), Value::Null);
     }
     let rule = if let Some(value) = &fields.run_at {
         Some(json!({"kind":"once", "at":parse_task_time(value)?}))
@@ -2648,12 +2662,16 @@ fn build_task_body(
                 "rule":rule, "conversation_id":fields.run_conversation
             }),
         );
-    } else if fields.run_conversation.is_some() {
-        return Err(AppError::BadRequest(
-            "--run-conversation needs --run-at, --cron or --interval".into(),
-        ));
-    } else if fields.clear_schedule {
-        body.insert("schedule".into(), Value::Null);
+    } else {
+        if let Some(id) = fields.run_conversation {
+            body.insert("execution_conversation_id".into(), json!(id));
+        }
+        if fields.clear_schedule {
+            body.insert("schedule".into(), Value::Null);
+        }
+    }
+    if let Some(enabled) = enabled {
+        body.insert("schedule_enabled".into(), json!(enabled));
     }
     if body.is_empty() {
         return Err(AppError::BadRequest(
@@ -2734,14 +2752,16 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
             status,
             fields,
             clear_executor_agent,
+            schedule_enabled,
         } => (
             Method::PATCH,
             format!("/api/tasks/{}", task_path_id(&id)),
-            Some(build_task_body(
+            Some(build_task_body_with_timer(
                 title.as_deref(),
                 &fields,
                 status.as_deref(),
                 clear_executor_agent,
+                schedule_enabled,
             )?),
             Some(id),
         ),
@@ -3466,7 +3486,7 @@ mod tests {
         assert!(build_task_body(None, &fields, None, false).is_err());
         assert_eq!(
             build_task_body(None, &fields, Some("open"), true).unwrap(),
-            json!({"status":"open", "executor_agent_id":null})
+            json!({"status":"open", "executor_agent_id":null, "executor_group_id":null})
         );
     }
 

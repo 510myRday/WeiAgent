@@ -5,6 +5,7 @@ import type {
   ScheduledTaskExecution,
 } from '../types';
 import { request } from './client';
+import { listExecutions } from './executionHistory';
 
 export function listScheduledTasks(): Promise<ScheduledTask[]> {
   return request<ScheduledTask[]>('/api/cron');
@@ -43,16 +44,16 @@ export function deleteScheduledTask(taskId: string): Promise<void> {
   return request<void>(`/api/cron/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
 }
 
-export function listScheduledTaskExecutions(taskId: string): Promise<ScheduledTaskExecution[]> {
-  return request<ScheduledTaskExecution[]>(`/api/cron/${encodeURIComponent(taskId)}/executions`);
+export function listScheduledTaskExecutions(taskId: string, limit: number, before?: string): Promise<ScheduledTaskExecution[]> {
+  return listExecutions(`/api/cron/${encodeURIComponent(taskId)}/executions`, limit, before);
 }
 
 export function listHeartbeats(): Promise<ConversationHeartbeat[]> {
   return request<ConversationHeartbeat[]>('/api/heartbeats');
 }
 
-export function listHeartbeatExecutions(conversationId: string): Promise<ConversationHeartbeatExecution[]> {
-  return request<ConversationHeartbeatExecution[]>(`/api/conversations/${encodeURIComponent(conversationId)}/heartbeat/executions`);
+export function listHeartbeatExecutions(conversationId: string, limit: number, before?: string): Promise<ConversationHeartbeatExecution[]> {
+  return listExecutions(`/api/conversations/${encodeURIComponent(conversationId)}/heartbeat/executions`, limit, before);
 }
 
 export function setHeartbeat(conversationId: string, payload: { conversation_id?: string; interval_seconds: number; prompt: string }): Promise<ConversationHeartbeat> {

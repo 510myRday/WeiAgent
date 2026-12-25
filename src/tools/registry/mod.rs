@@ -126,7 +126,12 @@ impl ToolRegistry {
         };
         let Some(tool) = self.tools.get(canonical_name) else {
             return ToolResult::Error {
-                message: format!("Unknown tool: {name}"),
+                // Correct the spelling for the next call without registering or executing an alias.
+                message: if context.tools_config.task_planning.enabled && name == "task_planing" {
+                    format!("Unknown tool. Retry with the exact function name `{TASK_PLANNING_TOOL_NAME}`.")
+                } else {
+                    format!("Unknown tool: {name}")
+                },
             };
         };
         if canonical_name == READ_IMAGES_TOOL_NAME && !context.supports_multimodal {
@@ -174,26 +179,22 @@ impl ToolRegistry {
                     Some(active_plan) if has_provided_id => (
                         "PlanningIdInvalid",
                         format!(
-                            "本次工具调用的 planning_id 无效，或不属于当前会话。请使用当前 active 计划的 planning_id 重试：{}",
+                            "planning_id 无效。请使用当前会话中正在执行的计划编号重试，planning_id={}",
                             active_plan.public_id()
                         ),
                     ),
                     Some(active_plan) => (
                         "PlanningRequired",
                         format!(
-                            "当前会话已有 active 任务计划，但本次工具调用缺少 planning_id。请使用下面的 planning_id 重试：{}",
+                            "本次调用缺少 planning_id。请使用当前会话中正在执行的计划编号重试，planning_id={}",
                             active_plan.public_id()
                         ),
                     ),
-                    None if has_provided_id => (
-                        "PlanningIdInvalid",
-                        "本次工具调用提供的 planning_id 无效，当前会话也没有 active 任务计划。请先调用 task_planning 创建计划，再使用新返回的 planning_id 重试。"
-                            .to_string(),
-                    ),
                     None => (
-                        "PlanningRequired",
-                        "当前会话没有 active 任务计划，请先调用 task_planning 创建计划，再重试本次工具调用。"
-                            .to_string(),
+                        if has_provided_id { "PlanningIdInvalid" } else { "PlanningRequired" },
+                        format!(
+                            "当前会话没有进行中的计划。请先调用 {TASK_PLANNING_TOOL_NAME}，使用 action=create 创建计划，省略 planning_id。拿到返回的 planning_id 后再重试本次调用。"
+                        ),
                     ),
                 };
                 return ToolResult::Blocked {
@@ -258,7 +259,7 @@ pub(crate) fn add_planning_id_parameter(definition: &mut ToolDefinition) {
         serde_json::json!({
             "type": "string",
             "pattern": "^[0-9a-z]{6}$",
-            "description": "Required when task planning is enabled. Use the six-character lowercase alphanumeric planning_id returned by task_planning."
+            "description": format!("Use the same six-character planning_id returned by {TASK_PLANNING_TOOL_NAME} while the plan is active in this conversation.")
         }),
     );
     let required = schema
@@ -1098,7 +1099,9 @@ mod tests {
         else {
             panic!("expected missing planning id to be blocked");
         };
-        assert!(reason.contains("没有 active 任务计划"));
+        assert!(reason.contains("没有进行中的计划"));
+        assert!(reason.contains("task_planning"));
+        assert!(reason.contains("action=create"));
         assert_eq!(code.as_deref(), Some("PlanningRequired"));
         assert_eq!(details.unwrap()["required_argument"], "planning_id");
 

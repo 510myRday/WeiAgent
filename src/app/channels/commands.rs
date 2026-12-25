@@ -37,10 +37,10 @@ pub const HELP: &str = r#"╭━ 🧭 WeiAgent 指令卡 ━╮
 ┃
 ┣━ 📝 任务收件箱
 ┃ 「/task」「/任务」内容 → 记下一条任务
-┃ 「/tasks」「/任务列表」[automatic|today|done|all] → 查看任务
-┃ 「/done」「/完成」#编号 → 标记完成
+┃ 「/tasks」「/任务列表」[manual|scheduled|todo|today|done|all] → 查看任务
+┃ 「/done」「/完成」#编号 → 勾选待办事项
 ┃ 「/reopen」「/重开」#编号 → 重新打开
-┃ 「/run」「/执行」#编号 → 交给 AI 执行
+┃ 「/run」「/执行」#编号 → 执行手动或定时任务
 ┃
 ┣━ ⚙️ 扩展（仅英文）
 ┃ 「/skill」#编号|名称 内容 → 选择 Skill
@@ -605,18 +605,32 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
     use chrono::Local;
     let view = match args.trim().to_ascii_lowercase().as_str() {
         "" | "inbox" | "收件箱" | "未完成" => AssistantTaskView::Inbox,
+        "manual" | "手动任务" => AssistantTaskView::Manual,
+        "manual_with_runs" => AssistantTaskView::ManualWithRuns,
+        "manual_without_runs" => AssistantTaskView::ManualWithoutRuns,
+        "scheduled" | "定时任务" => AssistantTaskView::Scheduled,
+        "paused" | "已暂停" => AssistantTaskView::Paused,
+        "ended" | "已结束" => AssistantTaskView::Ended,
+        "todo" | "待办事项" => AssistantTaskView::Todo,
         "automatic" | "自动执行" => AssistantTaskView::Automatic,
         "today" | "今日" | "今天" => AssistantTaskView::Today,
         "done" | "已完成" => AssistantTaskView::Done,
         "all" | "全部" => AssistantTaskView::All,
         other => {
             return Err(AppError::BadRequest(format!(
-                "未知任务视图 '{other}'。可用：automatic、today、inbox、done、all"
+                "未知任务视图 '{other}'。可用：manual、manual_with_runs、manual_without_runs、scheduled、automatic、paused、ended、todo、inbox、done、today、all"
             )))
         }
     };
     let tasks = state.store.list_tasks(view, None, 20, 0).await?;
     let title = match view {
+        AssistantTaskView::Manual => "手动任务",
+        AssistantTaskView::ManualWithRuns => "有执行记录的手动任务",
+        AssistantTaskView::ManualWithoutRuns => "从未执行的手动任务",
+        AssistantTaskView::Scheduled => "定时任务",
+        AssistantTaskView::Paused => "已暂停的定时任务",
+        AssistantTaskView::Ended => "已结束的定时任务",
+        AssistantTaskView::Todo => "待办事项",
         AssistantTaskView::Automatic => "自动执行任务",
         AssistantTaskView::Today => "今日任务",
         AssistantTaskView::Inbox => "任务收件箱",
@@ -640,7 +654,17 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
             format!(
                 "#{} · {} · {}\n创建于 {}{}",
                 task.seq,
-                task_status_label(task.status),
+                match task.kind {
+                    crate::domain::tasks::TaskKind::Todo => task_status_label(task.status),
+                    crate::domain::tasks::TaskKind::Manual => "手动任务",
+                    crate::domain::tasks::TaskKind::Scheduled
+                        if task.status == AssistantTaskStatus::Done =>
+                        "已结束",
+                    crate::domain::tasks::TaskKind::Scheduled
+                        if task.schedule.as_ref().is_some_and(|p| p.enabled) =>
+                        "定时任务",
+                    _ => "已暂停",
+                },
                 task.title,
                 task.created_at.with_timezone(&Local).format("%m-%d %H:%M"),
                 notes
@@ -649,7 +673,7 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
         .collect::<Vec<_>>()
         .join("\n\n");
     Ok(format!(
-        "📝 {title} · {} 条\n\n{items}\n\n完成 → 「/done」#编号\n执行 → 「/run」#编号",
+        "📝 {title} · {} 条\n\n{items}\n\n完成待办 → 「/done」#编号\n运行手动或定时任务 → 「/run」#编号",
         tasks.len()
     ))
 }
@@ -972,30 +996,19 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 }));
             }
             let task = state.store.find_task(reference).await?;
+            let todo = task.kind == crate::domain::tasks::TaskKind::Todo;
             match command {
+                "/done" | "/reopen" if !todo => "只有待办事项可以勾选完成或重新打开。".into(),
+                "/run" if todo => "请先在任务详情中把待办事项转换为手动任务或定时任务。".into(),
                 "/done" => {
                     if task.status == AssistantTaskStatus::Done {
                         format!("任务 #{} 已经是完成状态。", task.seq)
                     } else {
-                        if task.schedule.as_ref().is_some_and(|s| {
-                            !matches!(s.rule, crate::domain::tasks::TaskRule::Once { .. })
-                        }) {
-                            let request = crate::domain::UpdateTaskRequest {
-                                complete_occurrence: true,
-                                ..Default::default()
-                            };
-                            let done = state.store.update_task(task.id, request).await?;
-                            format!(
-                                "✅ 已完成本次任务 #{}：{}，下次仍按计划进行。",
-                                done.seq, done.title
-                            )
-                        } else {
-                            let done = state
-                                .store
-                                .set_task_status(task.id, AssistantTaskStatus::Done)
-                                .await?;
-                            format!("✅ 已完成任务 #{}：{}", done.seq, done.title)
-                        }
+                        let done = state
+                            .store
+                            .set_task_status(task.id, AssistantTaskStatus::Done)
+                            .await?;
+                        format!("✅ 已完成任务 #{}：{}", done.seq, done.title)
                     }
                 }
                 "/reopen" => {
@@ -1006,29 +1019,16 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     format!("🔄 已重新打开任务 #{}：{}", reopened.seq, reopened.title)
                 }
                 _ => {
-                    let fallback_agent_id = if task.executor_agent_id.is_none()
-                        && task.executor_group_id.is_none()
-                    {
-                        Some(
-                            state
-                                .store
-                                .get_group(channel.group_id)
-                                .await?
-                                .coordinator_agent_id,
-                        )
-                    } else {
-                        None
-                    };
                     let run = crate::app::handlers::tasks::run_task_record(
                         state.clone(),
                         task,
                         RunTaskRequest::default(),
                         Some(channel.id),
-                        fallback_agent_id,
+                        None,
                     )
                     .await?;
                     format!(
-                        "🤖 已交给 AI 执行任务\n\n执行编号：{}\n执行结束后会在这里通知你，待办状态不会自动改变。",
+                        "🤖 已交给 AI 执行任务\n\n执行编号：{}\n执行结束后会在这里通知你。",
                         run.id
                     )
                 }

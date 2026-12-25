@@ -86,7 +86,19 @@ async function checkViewport(browser, url, width) {
   const mobile = width <= 920;
   const language = width === 1440 || width === 768 ? 'zh' : 'en';
   const data = fixtures(language);
-  Object.assign(data.get('/api/tasks/summary'), { total: 111, automatic: 23, open: 17, done: 71 });
+  const skillRows = [
+    { name: 'weiagentcli', description: 'Built in', is_builtin: true, group_id: 'builtin', skill_md: '/local/skills/weiagentcli/SKILL.md' },
+    { name: 'design', description: 'Design skill for websites and applications', skill_md: '/local/skills/前端 设计/SKILL.md', source_url: 'https://example.invalid/design' },
+  ];
+  data.set('/api/skills', { ...skills, defaults: skillRows, groups: [{ id: 'builtin', is_builtin: true }] });
+  data.set('/api/skills/weiagentcli/content', {
+    path: 'SKILL.md', cwd: '/local/skills/weiagentcli', content: '# CLI', media_type: 'text/markdown', updated_at: time,
+    files: [], scripts: [], references: [], examples: [],
+  });
+  Object.assign(data.get('/api/tasks/summary'), {
+    quick_notes: 6, total: 111, manual: 23, manual_with_runs: 20, manual_without_runs: 3,
+    scheduled: 17, automatic: 12, paused: 5, ended: 0, todo: 71, open: 46, done: 25,
+  });
   if (width === 1440) {
     data.set('/api/conversations/example/task-plans', [{
       conversation_id: 'example', planning_id: 'plan', conversation_message_id: null, active: true,
@@ -120,24 +132,45 @@ async function checkViewport(browser, url, width) {
       const panes = page.locator('.main-pane:visible, .context-pane:visible');
       assert(await panes.count() > 0, label);
       const visibleLayout = page.locator([
-        '.main-pane', '.context-pane', '.rail-nav-label', '.agent-config-tabs', '.task-view-tabs',
+        '.main-pane', '.context-pane', '.rail-nav-label', '.agent-config-tabs', '.task-categories',
         '.conversation-mode-tabs', '.composer-box', '.chat-main-header',
       ].map((selector) => `${selector}:visible`).join(', '));
       const overflow = await visibleLayout.evaluateAll((nodes) => nodes.filter((node) => node.scrollWidth > node.clientWidth + 2).map((node) => node.className));
       assert.deepEqual(overflow, [], label);
+      if (nav === 'skills' && !mobile) {
+        await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async (text) => { globalThis.copiedPath = text; } },
+        }));
+        for (const skill of skillRows) {
+          const actions = page.locator('.skills-list-item-row').filter({ hasText: skill.name }).locator('.skills-list-item-actions');
+          const move = await actions.getByRole('button').first().boundingBox();
+          const copy = actions.getByRole('button', { name: /SKILL\.md/ });
+          const box = await copy.boundingBox();
+          assert(box.x === move.x && box.y >= move.y + move.height, label);
+          await copy.click();
+          assert.equal(await page.evaluate(() => globalThis.copiedPath), skill.skill_md, label);
+          await page.getByText(language === 'zh' ? 'skill本地路径已复制' : 'Local skill path copied', { exact: true }).first().waitFor();
+        }
+        assert.equal(await page.locator('.skills-list-item.is-active strong').innerText(), 'weiagentcli', label);
+        assert.equal(await page.getByRole('dialog').count(), 0, label);
+      }
       if (nav === 'tasks' || nav === 'scheduling') {
-        const tabs = page.locator('.task-view-tabs');
-        assert.equal(await tabs.getAttribute('aria-orientation'), 'vertical', label);
-        assert.equal(await page.locator('.main-pane .task-view-tabs, .main-pane .search-input').count(), 0, label);
+        const categories = page.locator('.task-categories');
+        assert.equal(await page.locator('.main-pane .task-categories, .main-pane .search-input').count(), 0, label);
         assert.equal(await page.locator('.task-filter-pane .search-input').count(), 1, label);
-        const selected = nav === 'scheduling' ? 'automatic' : 'all';
-        assert.equal(await tabs.locator('[aria-selected=true]').getAttribute('id'), 'tasks-list-tab-' + selected, label);
-        assert.deepEqual(await tabs.locator('.ui-tab-count').allTextContents(), ['111', '23', '17', '71'], label);
+        const selected = nav === 'scheduling' ? 'scheduled' : 'todo';
+        assert.equal(await categories.locator('.task-category').first().getAttribute('id'), 'task-category-notes', label);
+        assert.equal(await categories.locator('#task-filters-' + selected + ' button').first().getAttribute('aria-pressed'), 'true', label);
+        assert.equal(await categories.locator('[aria-expanded=true]').getAttribute('id'), 'task-category-' + selected, label);
+        assert.deepEqual(await categories.locator('.task-category .task-category-count').allTextContents(),
+          selected === 'todo' ? ['6', '23', '17'] : ['6', '71', '23'], label);
+        assert.deepEqual(await categories.locator('.task-subfilters .task-category-count').allTextContents(),
+          selected === 'todo' ? ['71', '46', '25'] : ['17', '12', '5', '0'], label);
         if (nav === 'tasks') {
           if (mobile) await page.locator('.task-filter-button').click();
           const search = page.locator('.task-filter-pane .search-input input');
           await search.fill('report');
-          const positions = await tabs.locator('.ui-tab').evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
+          const positions = await categories.locator('.task-category').evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
           assert(positions.every((y, i) => !i || y > positions[i - 1]), label);
           await search.press('Enter');
           await page.locator('.task-composer').waitFor();
@@ -148,9 +181,29 @@ async function checkViewport(browser, url, width) {
             await search.press('Escape');
           }
           assert.equal(await search.inputValue(), '', label);
-          await tabs.locator('#tasks-list-tab-automatic').click();
-          await page.locator('.task-composer').waitFor();
-          assert.equal(await tabs.locator('[aria-selected=true]').getAttribute('id'), 'tasks-list-tab-automatic', label);
+          await categories.locator('#task-category-scheduled').click();
+          const scheduled = categories.locator('#task-filters-scheduled');
+          await scheduled.waitFor();
+          assert.equal(await scheduled.locator('button').count(), 4, label);
+          await scheduled.locator('button').first().click();
+          await page.locator('.task-create').waitFor();
+          assert.equal(await categories.locator('[aria-expanded=true]').getAttribute('id'), 'task-category-scheduled', label);
+          if (mobile) await page.locator('.task-filter-button').click();
+          await categories.locator('#task-category-notes').click();
+          await page.locator('.quick-notes .task-create').waitFor();
+          const emptyNotes = page.locator('.quick-notes .empty-state');
+          await emptyNotes.waitFor();
+          const centered = await emptyNotes.evaluate((node) => {
+            const pane = node.closest('.main-pane');
+            const bounds = pane.getBoundingClientRect();
+            const icon = node.querySelector('.empty-state-icon').getBoundingClientRect();
+            const group = node.getBoundingClientRect();
+            return Math.abs(icon.x + icon.width / 2 - bounds.x - pane.clientWidth / 2) < 1
+              && Math.abs(group.y + group.height / 2 - bounds.y - pane.clientHeight / 2) < 1;
+          });
+          assert(centered, 'Quick notes empty state should be centered in the main pane ' + label);
+          assert.equal(await categories.locator('[aria-expanded=true]').count(), 0, label);
+          assert.equal(await page.locator('.task-composer, .task-complete-button').count(), 0, label);
           assert(!requests.includes('/api/tasks/settings'), label);
         }
       }
@@ -449,7 +502,7 @@ async function checkShortcuts(browser, url) {
     const search = page.locator('[role="dialog"] input[type="search"]');
     await search.fill('Scheduled tasks');
     await search.press('Enter');
-    await page.locator('#tasks-list-tab-automatic[aria-selected="true"]').waitFor();
+    await page.locator('#task-category-scheduled[aria-expanded="true"]').waitFor();
     await page.keyboard.press('Control+/');
     await search.fill('providers');
     await search.press('Enter');
@@ -473,16 +526,42 @@ async function checkShortcuts(browser, url) {
     await page.keyboard.press('Escape');
     await nav.getByRole('button', { name: 'Tasks', exact: true }).click();
     await page.locator('.task-row-open').click();
-    await page.getByLabel('Schedule', { exact: true }).selectOption('cron');
+    assert.equal(await page.locator('.task-execution, .task-runs-card').count(), 0);
+    await page.getByRole('button', { name: 'Change type' }).click();
+    await page.getByRole('menuitem', { name: /Convert to scheduled task/ }).click();
+    const schedule = page.getByRole('radiogroup', { name: 'Schedule' });
+    await schedule.waitFor();
+    assert.equal(await schedule.getByRole('radio').count(), 3);
+    await schedule.getByRole('radio', { name: 'Calendar repeat' }).check();
     await page.locator('#scheduling-frequency').selectOption('weekly');
     await page.locator('#scheduling-weekday').selectOption('5');
     await page.locator('#scheduling-time').fill('16:00');
     const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().endsWith('/api/tasks/1'));
     await page.getByRole('combobox', { name: 'Executor', exact: true }).selectOption('a');
-    assert.equal(await page.locator('.task-run-card input[type=checkbox]').count(), 0);
+    assert.equal(await page.locator('.task-execution input[type=checkbox]').count(), 0);
+    await page.getByRole('button', { name: 'Convert', exact: true }).click();
     await saved;
+    await page.locator('.auto-save-status').waitFor();
+    await page.locator('.task-content textarea').fill('Review before releasing');
     assert.equal(data.get('/api/tasks/1').schedule.rule.expression, '0 16 * * 5');
     assert.equal(data.get('/api/tasks/1').schedule.enabled, undefined);
+
+    const header = page.locator('.task-detail-header');
+    const indicator = header.locator('.auto-save-status.is-saved');
+    await indicator.waitFor();
+    const content = await page.locator('.task-content').boundingBox();
+    const execution = await page.locator('.task-execution').boundingBox();
+    assert.equal(content.y, execution.y);
+    assert(content.x + content.width <= execution.x);
+    assert((await schedule.boundingBox()).width > content.width);
+
+    await page.setViewportSize({ width: 1280, height: 540 });
+    const pane = page.locator('.tasks-main');
+    const top = (await header.boundingBox()).y;
+    await pane.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    assert(await pane.evaluate((node) => node.scrollTop > 0));
+    assert.equal((await header.boundingBox()).y, top);
+    assert(await indicator.isVisible());
     assert.deepEqual(errors, []);
     console.log('Keyboard navigation, task creation, skill import dialog and schedule editor passed');
   } finally {

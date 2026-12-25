@@ -12,7 +12,7 @@ const EMPTY_SUMMARY: AssistantTaskSummary = {
 };
 
 /** A query owns its responses. Late searches, polling and page loads cannot replace a newer query. */
-export function useTaskList(view: AssistantTaskView, search: string) {
+export function useTaskList(view: AssistantTaskView | null, search: string) {
   const { t } = useI18n();
   const settledSearch = useDebouncedValue(search.trim(), 200);
   const key = JSON.stringify([view, settledSearch]);
@@ -44,6 +44,7 @@ export function useTaskList(view: AssistantTaskView, search: string) {
   }, [t]);
 
   const refresh = useCallback(async () => {
+    if (!view) return;
     const version = ++request.current;
     setSnapshot((current) => ({ ...current, loading: true }));
     try {
@@ -66,7 +67,7 @@ export function useTaskList(view: AssistantTaskView, search: string) {
 
   useEffect(() => { void refresh(); return () => { request.current += 1; }; }, [refresh]);
   useEffect(() => { void refreshSummary(); }, [refreshSummary]);
-  usePolling(refresh, 20_000, true, false);
+  usePolling(refresh, snapshot.items.some((task) => task.last_run?.status === 'running') ? 3000 : 20_000, Boolean(view), false);
   usePolling(refreshSummary, 20_000, true, false);
 
   const current = snapshot.key === key;
@@ -77,7 +78,7 @@ export function useTaskList(view: AssistantTaskView, search: string) {
     error: current ? snapshot.error : '',
     hasMore: current && snapshot.more,
     summary, summaryError, summaryLoaded,
-    refresh,
+    refresh, refreshSummary,
     refreshAll: async () => { await Promise.all([refresh(), refreshSummary()]); },
     loadMore: () => setPagination({ key, pages: pages + 1 }),
   };

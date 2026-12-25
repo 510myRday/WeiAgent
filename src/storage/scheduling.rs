@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::{store::Store, task_schedules as plans};
 use crate::{
     domain::{
-        ConversationHeartbeat, ConversationHeartbeatExecution, ScheduledTask,
+        scheduling::ExecutionPage, ConversationHeartbeat, ConversationHeartbeatExecution, ScheduledTask,
         ScheduledTaskExecution,
     },
     error::{AppError, AppResult},
@@ -520,24 +520,49 @@ pub(crate) fn delete_task_conn(conn: &Connection, task_id: Uuid) -> AppResult<()
 pub(crate) fn list_executions_conn(
     conn: &Connection,
     task_id: Uuid,
+    page: ExecutionPage,
 ) -> AppResult<Vec<ScheduledTaskExecution>> {
     // Route historical runs by their conversation even after the executor changes.
     let mut statement = conn.prepare(&format!(
         "SELECT {EXECUTION_COLUMNS} FROM scheduled_task_executions e
          JOIN conversations c ON c.id = e.conversation_id
          LEFT JOIN group_conversations gc ON gc.conversation_id = e.conversation_id
-         WHERE e.task_id = ?1 ORDER BY e.scheduled_at DESC LIMIT 200"
+         WHERE e.task_id = ?1 AND (?2 IS NULL OR (e.scheduled_at, e.id) < (
+             SELECT scheduled_at, id FROM scheduled_task_executions WHERE task_id = ?1 AND id = ?2
+         ))
+         ORDER BY e.scheduled_at DESC, e.id DESC LIMIT ?3"
     ))?;
-    let rows = statement.query_map([task_id.to_string()], execution_from_row)?;
+    let rows = statement.query_map(
+        params![
+            task_id.to_string(),
+            page.before.map(|id| id.to_string()),
+            page.bounded_limit(200)
+        ],
+        execution_from_row,
+    )?;
     rows.map(|row| row.map_err(AppError::from)).collect()
 }
 
 pub(crate) fn list_heartbeat_executions_conn(
     conn: &Connection,
     conversation_id: Uuid,
+    page: ExecutionPage,
 ) -> AppResult<Vec<ConversationHeartbeatExecution>> {
-    let mut statement = conn.prepare(&format!("SELECT {HEARTBEAT_EXECUTION_COLUMNS} FROM conversation_heartbeat_executions e WHERE e.conversation_id = ?1 ORDER BY e.scheduled_at DESC LIMIT 200"))?;
-    let rows = statement.query_map([conversation_id.to_string()], heartbeat_execution_from_row)?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT {HEARTBEAT_EXECUTION_COLUMNS} FROM conversation_heartbeat_executions e
+         WHERE e.conversation_id = ?1 AND (?2 IS NULL OR (e.scheduled_at, e.id) < (
+             SELECT scheduled_at, id FROM conversation_heartbeat_executions WHERE conversation_id = ?1 AND id = ?2
+         ))
+         ORDER BY e.scheduled_at DESC, e.id DESC LIMIT ?3"
+    ))?;
+    let rows = statement.query_map(
+        params![
+            conversation_id.to_string(),
+            page.before.map(|id| id.to_string()),
+            page.bounded_limit(200)
+        ],
+        heartbeat_execution_from_row,
+    )?;
     rows.map(|row| row.map_err(AppError::from)).collect()
 }
 
@@ -922,20 +947,22 @@ impl Store {
     pub async fn list_scheduled_task_executions(
         &self,
         task_id: Uuid,
+        page: ExecutionPage,
     ) -> AppResult<Vec<ScheduledTaskExecution>> {
         self.get_scheduled_task(task_id).await?;
         self.database
-            .read(move |conn| list_executions_conn(conn, task_id))
+            .read(move |conn| list_executions_conn(conn, task_id, page))
             .await
     }
 
     pub async fn list_conversation_heartbeat_executions(
         &self,
         conversation_id: Uuid,
+        page: ExecutionPage,
     ) -> AppResult<Vec<ConversationHeartbeatExecution>> {
         self.get_conversation_heartbeat(conversation_id).await?;
         self.database
-            .read(move |conn| list_heartbeat_executions_conn(conn, conversation_id))
+            .read(move |conn| list_heartbeat_executions_conn(conn, conversation_id, page))
             .await
     }
 

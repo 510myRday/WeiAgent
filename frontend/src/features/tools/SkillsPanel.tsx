@@ -1,12 +1,13 @@
 import '../../styles/configuration.css';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Copy, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
 
 import type { SkillContent, SkillGroupState, SkillImportTask, SkillManifest, SkillSettings } from '../../toolTypes';
 import { assignSkillGroup, cleanupSkillOrphans, createSkillGroup, deleteSkill, deleteSkillGroup, importSkill, listIpProxies, listSkillImportTasks, listSkills, pickDirectory, readAgentSkillsConfig, readSkillChanges, readSkillContent, renameSkillGroup, reorderSkillGroupItems, reorderSkillGroups, retrySkillImportTask, updateAgentSkillsConfig, updateSkill, updateSkillSettings } from '../../api';
 import type { IpProxy } from '../../types';
 import { Menu } from '../../components/ui/Menu';
+import { useClipboard } from '../../hooks/useClipboard';
 import { pollWhileVisible } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useI18n } from '../../i18n';
@@ -38,6 +39,7 @@ type ActiveSkill =
 export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embeddedAgentId, onManageSkills, onOpenIpProxies }: SkillsPanelProps) {
   const { t } = useI18n();
   const { confirm, toast } = useFeedback();
+  const { copy } = useClipboard();
   const [settings, setSettings] = useState<SkillSettings | null>(null);
   const [importTasks, setImportTasks] = useState<SkillImportTask[]>([]);
   const [agentSettings, setAgentSettings] = useState<SkillSettings | null>(null);
@@ -717,10 +719,13 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                       <ListItem className="skills-list-item" type="button" active={active?.kind === 'skill' && active.name === skill.name} title={<span className="tool-list-title"><span>{skill.name}</span></span>} subtitle={<span className="skills-list-description" title={skill.description}><SkillSourceBadge sourceSkill={skill.source_skill} />{skill.description}</span>} leading={<SkillIcon skillName={skill.name} iconUrl={skill.icon_url} iconProxyUrl={skill.icon_proxy_url} size={19} />} onClick={() => selectSkill(skill.name)} />
                       {!embedded ? (
                         <span className="skills-list-item-actions">
-
-                          <IconButton size="sm" className="skills-move-action" variant="ghost" type="button" label={t('skills.moveSkill')} onClick={() => openMoveSkillDialog(skill)} disabled={busy || skill.is_builtin}>
+                          <IconButton size="sm" variant="ghost" label={t('skills.moveSkill')} onClick={() => openMoveSkillDialog(skill)} disabled={busy || skill.is_builtin}>
                             <FolderInput size={16} />
-                          </IconButton>                        </span>
+                          </IconButton>
+                          <IconButton size="sm" variant="ghost" label={t('skills.copyFilePath', { name: skill.name })} onClick={() => void copy(skill.skill_md, t('skills.localPathCopied'))}>
+                            <Copy size={16} />
+                          </IconButton>
+                        </span>
                       ) : null}
                     </div>
                   </div>

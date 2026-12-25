@@ -103,7 +103,7 @@ test('monthly dates share one time and save as a sorted list with at least one d
   vi.mocked(api.updateScheduledTask).mockResolvedValue({ ...task, schedule_expr: '5 18 15,31 * *' });
   mount();
   fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
-  fireEvent.change(screen.getByLabelText('Frequency'), { target: { value: 'monthly' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Frequency' }), { target: { value: 'monthly' } });
   const day = (value: number) => screen.getByRole('button', { name: String(value) });
   expect(day(1)).toHaveAttribute('aria-pressed', 'true');
   fireEvent.click(day(1));
@@ -111,7 +111,7 @@ test('monthly dates share one time and save as a sorted list with at least one d
   fireEvent.click(day(31));
   fireEvent.click(day(15));
   fireEvent.click(day(1));
-  fireEvent.change(screen.getByLabelText('Time'), { target: { value: '18:05' } });
+  fireEvent.change(screen.getByLabelText('Time*'), { target: { value: '18:05' } });
   expect(screen.getByText('Monthly on 15, 31 at 18:05 · UTC+08:00')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(api.updateScheduledTask).toHaveBeenCalledWith(task.id, expect.objectContaining({
@@ -125,28 +125,28 @@ test('opening a monthly task restores its dates and switching to weekly clears t
   }]);
   mount();
   fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
-  const setFrequency = (value: string) => fireEvent.change(screen.getByLabelText('Frequency'), { target: { value } });
+  const setFrequency = (value: string) => fireEvent.change(screen.getByRole('combobox', { name: 'Frequency' }), { target: { value } });
   setFrequency('custom');
   fireEvent.click(screen.getByRole('button', { name: /Monthly report/ }));
-  expect(screen.getByLabelText('Frequency')).toHaveValue('monthly');
-  expect(screen.getByLabelText('Time')).toHaveValue('07:30');
+  expect(screen.getByRole('combobox', { name: 'Frequency' })).toHaveValue('monthly');
+  expect(screen.getByLabelText('Time*')).toHaveValue('07:30');
   expect(screen.getAllByRole('button', { pressed: true }).map((button) => button.textContent)).toEqual(['1', '29', '31']);
   setFrequency('custom');
-  expect(screen.getByLabelText('Run time')).toHaveValue('30 7 1,29,31 * *');
+  expect(screen.getByRole('textbox', { name: 'Run time' })).toHaveValue('30 7 1,29,31 * *');
   setFrequency('monthly');
   expect(screen.getByText('Monthly on 1, 29, 31 at 07:30 · UTC+08:00')).toBeVisible();
   setFrequency('weekly');
-  expect(screen.getByLabelText('Day of week')).toHaveValue('1');
+  expect(screen.getByRole('combobox', { name: 'Day of week' })).toHaveValue('1');
   setFrequency('custom');
-  expect(screen.getByLabelText('Run time')).toHaveValue('30 7 * * 1');
+  expect(screen.getByRole('textbox', { name: 'Run time' })).toHaveValue('30 7 * * 1');
 });
 
 test.each(['0 9 1,15 * 1', '0 9 1-5 * *', '0 9 1,32 * *'])('keeps %s in the advanced editor', async (schedule_expr) => {
   vi.mocked(api.listScheduledTasks).mockResolvedValue([{ ...task, schedule_expr }]);
   mount();
   fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
-  expect(screen.getByLabelText('Frequency')).toHaveValue('custom');
-  expect(screen.getByLabelText('Run time')).toHaveValue(schedule_expr);
+  expect(screen.getByRole('combobox', { name: 'Frequency' })).toHaveValue('custom');
+  expect(screen.getByRole('textbox', { name: 'Run time' })).toHaveValue(schedule_expr);
 });
 
 test('dirty task edits are saved before running and double clicks cannot run twice', async () => {
@@ -174,6 +174,25 @@ test('task input survives leaving and reopening the panel', async () => {
   first.unmount();
   mount();
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'What should it do?' })).toHaveValue('Keep this draft'));
+});
+
+test('schedule history loads only ten executions at first and resets on selection change', async () => {
+  vi.mocked(api.listScheduledTasks).mockResolvedValue([task, { ...task, id: 'other', prompt: 'Other task' }]);
+  const rows = Array.from({ length: 11 }, (_, i) => ({
+    id: String(i), task_id: task.id, conversation_id: 'chat', scheduled_at: task.next_run_at,
+    started_at: null, finished_at: null, status: 'completed', error: null,
+  }));
+  vi.mocked(api.listScheduledTaskExecutions).mockImplementation(async (_, limit, before) => before ? rows.slice(10) : rows.slice(0, limit));
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
+  const arrow = await screen.findByRole('button', { name: 'Load older runs' });
+  expect(screen.getAllByRole('article')).toHaveLength(10);
+  fireEvent.click(arrow);
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(11));
+  expect(arrow).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Other task/ }));
+  await screen.findByRole('button', { name: 'Load older runs' });
+  expect(screen.getAllByRole('article')).toHaveLength(10);
 });
 
 test('execution history failures have a retry instead of an empty history claim', async () => {

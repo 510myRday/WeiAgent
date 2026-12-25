@@ -12,6 +12,7 @@ pub mod llm_logs;
 mod mcp;
 mod migrations;
 mod providers;
+mod quick_notes;
 mod scheduling;
 mod skills;
 mod sql_util;

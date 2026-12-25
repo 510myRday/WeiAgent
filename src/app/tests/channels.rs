@@ -2357,6 +2357,55 @@ async fn task_result_queues_one_notice_when_the_reply_repeats_the_title() {
 }
 
 #[tokio::test]
+async fn manual_task_persists_and_clears_its_result_channel_without_a_schedule() {
+    let (state, group, channel) = channel_test_state().await;
+    let app = build_router(state.clone());
+    let (status, task) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title": "Manual review", "kind": "manual",
+            "executor_agent_id": group.member_ids[0], "notify_channel_id": channel.id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    assert!(task["schedule"].is_null());
+    assert_eq!(task["notify_channel_id"], json!(channel.id));
+    let path = format!("/api/tasks/{}", task["seq"]);
+    let (status, _) = json_api_request(
+        &app, "PATCH", &path, Some(json!({"notify_channel_id": Uuid::new_v4()})),
+    ).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, saved) = json_api_request(&app, "PATCH", &path, Some(json!({"notes":"Review"}))).await;
+    assert_eq!(saved["notify_channel_id"], json!(channel.id));
+
+    let (status, run) = json_api_request(&app, "POST", &format!("{path}/runs"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["notify_channel_id"], json!(channel.id));
+    let delivery = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(item) = state.store.next_channel_delivery(channel.id).await.unwrap() {
+                break item;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(delivery.id, format!("task-run:{}:0", run["id"].as_str().unwrap()));
+    assert!(delivery.text.contains("Manual review"));
+
+    let (status, cleared) = json_api_request(
+        &app, "PATCH", &path, Some(json!({"notify_channel_id": null})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cleared["notify_channel_id"].is_null());
+    let (_, run) = json_api_request(&app, "POST", &format!("{path}/runs"), Some(json!({}))).await;
+    assert!(run["id"].is_string());
+    assert!(run["notify_channel_id"].is_null());
+}
+
+#[tokio::test]
 async fn cron_manual_run_only_notifies_the_selected_channel_and_can_clear_it() {
     let (state, group, channel) = channel_test_state().await;
     let mut other = channel.clone();

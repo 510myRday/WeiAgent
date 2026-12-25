@@ -148,7 +148,7 @@ impl super::Store {
                 if let Some(active_plan) = active_plan {
                     let active_plan_json = serde_json::to_string(&active_plan)?;
                     return Err(AppError::Conflict(format!(
-                        "An active task plan already exists for this conversation. Do not create a new plan yet. Inspect the existing tasks and statuses. If all tasks are actually complete, use set_status to mark any remaining tasks as completed. If any task is still incomplete and the user has not decided to abandon it, ask the user whether to continue the existing plan. Only after the user confirms they do not want to continue may you mark the remaining tasks completed with set_status and create a new plan. active_task_plan={active_plan_json}"
+                        "An active task plan already exists for this conversation. Do not create a new plan yet. Inspect the existing tasks and statuses. Use the planning_id in active_task_plan for this work. If all tasks are actually complete, call task_planning with action=set_status to mark any remaining tasks as completed. If any task is still incomplete and the user has not decided to abandon it, ask the user whether to continue the existing plan. Only after the user confirms they do not want to continue may you mark the remaining tasks completed with action=set_status and create a new plan. active_task_plan={active_plan_json}"
                     )));
                 }
                 let mut nonce = 0;

@@ -51,6 +51,8 @@ import { Button, EmptyState, FormField, IconButton, ListItem, PaneHeader, useFee
 import { useNow } from '../../hooks/useNow';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
+import { OlderExecutions } from '../../components/OlderExecutions';
+import { useExecutionHistory } from '../../hooks/useExecutionHistory';
 import { usePolling } from '../../hooks/usePolling';
 import { mapConcurrent } from '../../utils/async';
 import { ScheduleTimeFields, HeartbeatIntervalField } from './ScheduleTimeFields';
@@ -98,8 +100,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [heartbeats, setHeartbeats] = useState<ConversationHeartbeat[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [executions, setExecutions] = useState<ScheduledTaskExecution[]>([]);
-  const [heartbeatExecutions, setHeartbeatExecutions] = useState<ConversationHeartbeatExecution[]>([]);
   const [selectedId, setSelectedId] = useSessionState('schedule-selected', '');
   const [creating, setCreating] = useSessionState('schedule-creating', false);
   const [loading, setLoading] = useState(true);
@@ -108,8 +108,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   const [heartbeatForm, setHeartbeatForm] = useSessionState('schedule-heartbeat-form', EMPTY_HEARTBEAT);
   const [drafts, setDrafts] = useSessionState<Record<string, CronForm | HeartbeatForm>>('schedule-drafts', {});
   const [loadError, setLoadError] = useState('');
-  const [historyError, setHistoryError] = useState('');
-  const [historyLoading, setHistoryLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [pendingToggles, setPendingToggles] = useState<Set<string>>(new Set());
@@ -120,15 +118,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   selectionRef.current = { mode, selectedId };
   const refreshInFlightRef = useRef(false);
   const refreshRequestIdRef = useRef(0);
-  const taskExecutionsRequestIdRef = useRef(0);
-  const heartbeatExecutionsRequestIdRef = useRef(0);
-  const invalidateTaskExecutions = useCallback(() => {
-    ++taskExecutionsRequestIdRef.current;
-  }, []);
-  const invalidateHeartbeatExecutions = useCallback(() => {
-    ++heartbeatExecutionsRequestIdRef.current;
-  }, []);
-
   const selectedTask = mode === 'cron' ? tasks.find((task) => task.id === selectedId) : undefined;
   const selectedHeartbeat = mode === 'heartbeat'
     ? heartbeats.find((heartbeat) => heartbeat.conversation_id === selectedId)
@@ -211,60 +200,10 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   useEffect(() => { if (mode === 'heartbeat') void refresh({ silent: true }); }, [mode, refresh]);
   useEffect(() => () => { ++refreshRequestIdRef.current; }, []);
 
-  const selectedTaskId = selectedTask?.id;
-  const refreshExecutions = useCallback(async (taskId: string) => {
-    const requestId = ++taskExecutionsRequestIdRef.current;
-    try {
-      const next = await listScheduledTaskExecutions(taskId);
-      if (requestId === taskExecutionsRequestIdRef.current) { setExecutions(next); setHistoryError(''); }
-    } catch {
-      if (requestId === taskExecutionsRequestIdRef.current) setHistoryError(t('scheduling.loadFailed'));
-    } finally { if (requestId === taskExecutionsRequestIdRef.current) setHistoryLoading(false); }
-  }, [t]);
-
-  useEffect(() => {
-    if (!selectedTaskId) {
-      invalidateTaskExecutions();
-      setExecutions([]);
-      return;
-    }
-    void refreshExecutions(selectedTaskId);
-    setHistoryLoading(true);
-    setExecutions([]);
-
-    return () => {
-      invalidateTaskExecutions();
-    };
-  }, [invalidateTaskExecutions, refreshExecutions, selectedTaskId]);
-
-  const selectedHeartbeatId = selectedHeartbeat?.conversation_id;
-  const refreshHeartbeatExecutions = useCallback(async (conversationId: string) => {
-    const requestId = ++heartbeatExecutionsRequestIdRef.current;
-    try {
-      const next = await listHeartbeatExecutions(conversationId);
-      if (requestId === heartbeatExecutionsRequestIdRef.current) { setHeartbeatExecutions(next); setHistoryError(''); }
-    } catch {
-      if (requestId === heartbeatExecutionsRequestIdRef.current) setHistoryError(t('scheduling.loadFailed'));
-    } finally { if (requestId === heartbeatExecutionsRequestIdRef.current) setHistoryLoading(false); }
-  }, [t]);
-
-  useEffect(() => {
-    if (!selectedHeartbeatId) {
-      invalidateHeartbeatExecutions();
-      setHeartbeatExecutions([]);
-      return;
-    }
-    void refreshHeartbeatExecutions(selectedHeartbeatId);
-    setHistoryLoading(true);
-    setHeartbeatExecutions([]);
-
-    return () => {
-      invalidateHeartbeatExecutions();
-    };
-  }, [invalidateHeartbeatExecutions, refreshHeartbeatExecutions, selectedHeartbeatId]);
-
-  usePolling(() => selectedTaskId ? refreshExecutions(selectedTaskId) : Promise.resolve(), 3000, Boolean(selectedTaskId), false);
-  usePolling(() => selectedHeartbeatId ? refreshHeartbeatExecutions(selectedHeartbeatId) : Promise.resolve(), 3000, Boolean(selectedHeartbeatId), false);
+  const cronHistory = useExecutionHistory(selectedTask?.id, listScheduledTaskExecutions, t('scheduling.loadFailed'));
+  const heartbeatHistory = useExecutionHistory(selectedHeartbeat?.conversation_id, listHeartbeatExecutions, t('scheduling.loadFailed'));
+  const history = mode === 'cron' ? cronHistory : heartbeatHistory;
+  usePolling(history.refresh, 3000, Boolean(activeItem), false);
 
   function rememberDraft() {
     const key = `${mode}:${creating ? 'new' : selectedId}`;
@@ -280,7 +219,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
   function selectMode(nextMode: Mode) {
     if (savingRef.current || busyRef.current) return;
     rememberDraft();
-    setHistoryError('');
     setShowErrors(false);
     setMode(nextMode);
     setCreating(false);
@@ -292,7 +230,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
     if (savingRef.current || busyRef.current) return;
     if (mode === 'cron' && selectedId === task.id && !creating) { onOpenMain(); return; }
     rememberDraft();
-    setHistoryError('');
     setShowErrors(false);
     setMode('cron');
     setCreating(false);
@@ -305,7 +242,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
     if (savingRef.current || busyRef.current) return;
     if (mode === 'heartbeat' && selectedId === heartbeat.conversation_id && !creating) { onOpenMain(); return; }
     rememberDraft();
-    setHistoryError('');
     setShowErrors(false);
     setMode('heartbeat');
     setCreating(false);
@@ -318,7 +254,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
     if (savingRef.current || busyRef.current) return;
     if (mode === 'cron' && creating) { onOpenMain(); return; }
     rememberDraft();
-    setHistoryError('');
     setShowErrors(false);
     setMode('cron');
     setSelectedId('');
@@ -331,7 +266,6 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
     if (savingRef.current || busyRef.current) return;
     if (mode === 'heartbeat' && creating) { onOpenMain(); return; }
     rememberDraft();
-    setHistoryError('');
     setShowErrors(false);
     setMode('heartbeat');
     setSelectedId('');
@@ -469,13 +403,13 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
         if (!task) return;
         const updated = await runScheduledTask(task.id);
         setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
-        void refreshExecutions(task.id);
+        void cronHistory.refresh();
       } else {
         const heartbeat = isDirty ? await saveHeartbeat() : selectedHeartbeat;
         if (!heartbeat) return;
         const updated = await runHeartbeatRequest(heartbeat.conversation_id);
         setHeartbeats((current) => current.map((item) => item.conversation_id === updated.conversation_id ? updated : item));
-        void refreshHeartbeatExecutions(heartbeat.conversation_id);
+        void heartbeatHistory.refresh();
       }
       toast.success(t('ux.runStarted'));
     } catch (error) { toast.error(error instanceof Error ? error.message : t('scheduling.saveFailed')); }
@@ -582,10 +516,10 @@ export function SchedulingPanel({ agents, providers, onOpenMain, onBackToList, o
               {creating && headerActions}
             </div>
           )}
-          {historyError ? <div className="page-recovery" role="alert"><span>{historyError}</span><Button onClick={() => { if (selectedTaskId) void refreshExecutions(selectedTaskId); if (selectedHeartbeatId) void refreshHeartbeatExecutions(selectedHeartbeatId); }}>{t('common.retry')}</Button></div> : null}
-          {historyLoading && selectedId ? <p role="status">{t('sidebar.loading')}</p> : null}
-          {mode === 'cron' && selectedTask && !creating && !historyLoading && (!historyError || executions.length > 0) ? <ExecutionHistory executions={executions} locale={locale} t={t} task={selectedTask} agents={agents} groups={groups} providers={providers} onOpenConversation={onOpenConversation} /> : null}
-          {mode === 'heartbeat' && selectedHeartbeat && !creating && !historyLoading && (!historyError || heartbeatExecutions.length > 0) ? <HeartbeatExecutionHistory executions={heartbeatExecutions} locale={locale} t={t} heartbeat={selectedHeartbeat} agent={selectedHeartbeatAgent} provider={selectedHeartbeatProvider} onOpenConversation={onOpenConversation} /> : null}
+          {history.error ? <div className="page-recovery" role="alert"><span>{history.error}</span><Button onClick={() => void history.refresh()}>{t('common.retry')}</Button></div> : null}
+          {history.loading && selectedId ? <p role="status">{t('sidebar.loading')}</p> : null}
+          {mode === 'cron' && selectedTask && !creating && !history.loading && (!history.error || history.items.length > 0) ? <ExecutionHistory executions={cronHistory.items} more={history.more} locale={locale} t={t} task={selectedTask} agents={agents} groups={groups} providers={providers} onOpenConversation={onOpenConversation} /> : null}
+          {mode === 'heartbeat' && selectedHeartbeat && !creating && !history.loading && (!history.error || history.items.length > 0) ? <HeartbeatExecutionHistory executions={heartbeatHistory.items} more={history.more} locale={locale} t={t} heartbeat={selectedHeartbeat} agent={selectedHeartbeatAgent} provider={selectedHeartbeatProvider} onOpenConversation={onOpenConversation} /> : null}
         </div>
       )}
     />
@@ -755,7 +689,7 @@ function HeartbeatEditor({
       </div>
       <div className="card-body scheduling-card-body">
         <div className="form-grid two-column scheduling-fields-grid">
-          <FormField className="scheduling-conversation" label={t('scheduling.conversation')} htmlFor="scheduling-conversation" hint={conversations.length === 0 ? t('scheduling.noConversations') : t('scheduling.conversationHint')}>
+          <FormField required className="scheduling-conversation" label={t('scheduling.conversation')} htmlFor="scheduling-conversation" hint={conversations.length === 0 ? t('scheduling.noConversations') : t('scheduling.conversationHint')}>
             <select id="scheduling-conversation" value={form.conversationId} onChange={(event) => onChange({ ...form, conversationId: event.target.value })}>
               <option value="">{t('scheduling.conversation')}</option>
               {conversationsByAgent.map(([agentId, items]) => <optgroup key={agentId} label={agentName(agents, agentId, t)}>{items.map((conversation) => <option key={conversation.id} value={conversation.id}>{conversation.title}</option>)}</optgroup>)}
@@ -789,6 +723,7 @@ function EditorActions({ saving, t, dirty, creating, onSave, onRun, onRemove }: 
 
 function ExecutionHistory({
   executions,
+  more,
   locale,
   t,
   task,
@@ -798,6 +733,7 @@ function ExecutionHistory({
   onOpenConversation,
 }: {
   executions: ScheduledTaskExecution[];
+  more: React.ComponentProps<typeof OlderExecutions>;
   locale: string;
   t: Translate;
   task: ScheduledTask;
@@ -844,12 +780,14 @@ function ExecutionHistory({
           {execution.error ? <p className="scheduling-error"><AlertCircle size={14} />{execution.error}</p> : null}
         </article>;
       })}</div>}
+      <OlderExecutions {...more} />
     </div>
   </section>;
 }
 
 function HeartbeatExecutionHistory({
   executions,
+  more,
   locale,
   t,
   heartbeat,
@@ -858,6 +796,7 @@ function HeartbeatExecutionHistory({
   onOpenConversation,
 }: {
   executions: ConversationHeartbeatExecution[];
+  more: React.ComponentProps<typeof OlderExecutions>;
   locale: string;
   t: Translate;
   heartbeat: ConversationHeartbeat;
@@ -898,6 +837,7 @@ function HeartbeatExecutionHistory({
           {execution.error ? <p className="scheduling-error"><AlertCircle size={14} />{execution.error}</p> : null}
         </article>;
       })}</div>}
+      <OlderExecutions {...more} />
     </div>
   </section>;
 }

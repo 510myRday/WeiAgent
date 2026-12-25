@@ -64,7 +64,32 @@ impl AssistantTaskSource {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Todo,
+    Manual,
+    Scheduled,
+}
+
+impl TaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Manual => "manual",
+            Self::Scheduled => "scheduled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum AssistantTaskView {
+    Manual,
+    ManualWithRuns,
+    ManualWithoutRuns,
+    Scheduled,
+    Paused,
+    Ended,
+    Todo,
     Automatic,
     Today,
     Inbox,
@@ -75,6 +100,13 @@ pub enum AssistantTaskView {
 impl AssistantTaskView {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
+            "manual_with_runs" => Some(Self::ManualWithRuns),
+            "manual_without_runs" => Some(Self::ManualWithoutRuns),
+            "manual" => Some(Self::Manual),
+            "scheduled" => Some(Self::Scheduled),
+            "paused" => Some(Self::Paused),
+            "ended" => Some(Self::Ended),
+            "todo" => Some(Self::Todo),
             "automatic" => Some(Self::Automatic),
             "today" => Some(Self::Today),
             "inbox" => Some(Self::Inbox),
@@ -85,7 +117,28 @@ impl AssistantTaskView {
     }
 }
 
-/// Saving a timing rule schedules the task. The service owns the timer state.
+/// Input distinguishes omission (preserve a pause on edit) from explicit activation.
+/// Clients cannot choose the service-owned next occurrence.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScheduleInput {
+    pub rule: TaskRule,
+    pub enabled: Option<bool>,
+    pub conversation_id: Option<Uuid>,
+    pub notify_channel_id: Option<Uuid>,
+}
+
+impl ScheduleInput {
+    pub fn into_plan(self) -> TaskSchedule {
+        TaskSchedule {
+            rule: self.rule,
+            enabled: self.enabled.unwrap_or(true),
+            conversation_id: self.conversation_id,
+            notify_channel_id: self.notify_channel_id,
+            next_at: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskSchedule {
     pub rule: TaskRule,
@@ -113,7 +166,18 @@ pub enum TaskRule {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskRunSummary {
+    pub status: String,
+    pub started_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssistantTask {
+    pub kind: TaskKind,
+    pub execution_conversation_id: Option<Uuid>,
+    pub notify_channel_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<TaskRunSummary>,
     #[serde(skip_serializing)]
     pub id: Uuid,
     pub seq: i64,
@@ -153,6 +217,15 @@ pub struct AssistantTaskRun {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssistantTaskSummary {
+    #[serde(default)]
+    pub quick_notes: usize,
+    pub manual: usize,
+    pub manual_with_runs: usize,
+    pub manual_without_runs: usize,
+    pub scheduled: usize,
+    pub paused: usize,
+    pub ended: usize,
+    pub todo: usize,
     pub automatic: usize,
     pub open: usize,
     pub done: usize,
@@ -164,7 +237,10 @@ pub struct AssistantTaskSummary {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateTaskRequest {
-    pub schedule: Option<TaskSchedule>,
+    pub kind: Option<TaskKind>,
+    pub execution_conversation_id: Option<Uuid>,
+    pub notify_channel_id: Option<Uuid>,
+    pub schedule: Option<ScheduleInput>,
     pub title: String,
     #[serde(default)]
     pub notes: String,
@@ -194,8 +270,15 @@ pub struct NewAssistantTask {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateTaskRequest {
+    pub kind: Option<TaskKind>,
+    pub schedule_enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_some")]
-    pub schedule: Option<Option<TaskSchedule>>,
+    pub execution_conversation_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub notify_channel_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub schedule: Option<Option<ScheduleInput>>,
+    // Reject obsolete completion requests instead of silently accepting a no-op.
     #[serde(default)]
     pub complete_occurrence: bool,
     #[serde(default)]
@@ -214,6 +297,9 @@ pub struct UpdateTaskRequest {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RunTaskRequest {
+    /// Use an existing conversation for this run without changing the task's schedule.
+    #[serde(default)]
+    pub conversation_id: Option<Uuid>,
     #[serde(default)]
     pub agent_id: Option<Uuid>,
     #[serde(default)]

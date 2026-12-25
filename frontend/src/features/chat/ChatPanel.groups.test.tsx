@@ -157,8 +157,8 @@ test('quick navigation mirrors the rail and keeps nested chat and task views sea
   fireEvent.click(sessions);
   expect(navigate).toHaveBeenLastCalledWith('groups');
   for (const [term, target] of [
-    ['单聊', ['chat']], ['群聊', ['groups']], ['定时任务', ['tasks', 'automatic']],
-    ['待办事项', ['tasks']], ['未完成', ['tasks', 'inbox']], ['已完成', ['tasks', 'done']],
+    ['单聊', ['chat']], ['群聊', ['groups']], ['定时任务', ['tasks', 'scheduled']],
+    ['手动任务', ['tasks', 'manual']], ['待办事项', ['tasks', 'todo']], ['未完成', ['tasks', 'inbox']], ['已完成', ['tasks', 'done']],
   ] as const) {
     fireEvent.click(open);
     const input = await screen.findByRole('searchbox');

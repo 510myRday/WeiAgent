@@ -873,9 +873,14 @@ export function ChatPanel({
     if (command === '/tasks' || command === '/任务列表' || command === '/任务清单') {
       const requested = args.toLowerCase();
       if (['today', '今日', '今天'].includes(requested)) onOpenTasks?.('today');
+      else if (['manual', '手动任务'].includes(requested)) onOpenTasks?.('manual');
+      else if (['scheduled', '定时任务'].includes(requested)) onOpenTasks?.('scheduled');
+      else if (['', 'todo', '待办事项'].includes(requested)) onOpenTasks?.('todo');
+      else if (['paused', '已暂停'].includes(requested)) onOpenTasks?.('paused');
+      else if (['ended', '已结束'].includes(requested)) onOpenTasks?.('ended');
       else if (['automatic', '自动执行'].includes(requested)) onOpenTasks?.('automatic');
       else if (['done', '已完成'].includes(requested)) onOpenTasks?.('done');
-      else if (['', 'all', '全部'].includes(requested)) onOpenTasks?.('all');
+      else if (['all', '全部'].includes(requested)) onOpenTasks?.('all');
       else onOpenTasks?.('inbox');
       return true;
     }
@@ -896,7 +901,10 @@ export function ChatPanel({
       }
       const status = command === '/done' || command === '/完成' ? 'done' : 'open';
       void readTaskRequest(taskSeq)
-        .then((task) => updateTaskRequest(String(task.seq), { status }))
+        .then((task) => {
+          if (task.kind && task.kind !== 'todo') throw new Error(t('tasks.onlyTodo'));
+          return updateTaskRequest(String(task.seq), { status });
+        })
         .then(() => toast.success(t(status === 'done' ? 'tasks.commandDone' : 'tasks.commandReopened')))
         .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.saveFailed')));
       return true;
@@ -907,13 +915,16 @@ export function ChatPanel({
         return true;
       }
       void readTaskRequest(taskSeq)
-        .then((task) => runTaskRequest(String(task.seq), activeAgent ? { agent_id: activeAgent.id } : {}))
+        .then((task) => {
+          if (task.kind === 'todo') throw new Error(t('tasks.notRunnable'));
+          return runTaskRequest(String(task.seq), {});
+        })
         .then(() => toast.success(t('tasks.runStarted')))
         .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.runFailed')));
       return true;
     }
     return false;
-  }, [activeAgent, activeConversationId, onOpenTasks, t, toast]);
+  }, [activeConversationId, onOpenTasks, t, toast]);
 
   const handleSendMessage = useCallback((
     content: string,

@@ -30,7 +30,7 @@ Load only the relevant Skill/reference via `skill_view`, or through the service:
 weiagent --format json skill content weiagentcli --path references/FILE.md
 ```
 
-For multi-step work, follow the runtime's `task_planning` protocol when enabled, including its returned `planning_id`. Plan Mode instead uses `plan_mode_interaction`; see the Agent reference. Do not load unrelated references or repeat runtime protocols in ordinary chat output.
+When a tool requires `planning_id`, use the active plan in this conversation. If none exists, call `task_planning` with `action=create` and wait for its ID. Plan Mode uses `plan_mode_interaction` without a plan ID. See the Agent reference. Do not load unrelated references or repeat runtime protocols in ordinary chat output.
 
 ## References
 

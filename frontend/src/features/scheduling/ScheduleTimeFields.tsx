@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Button, FormField } from '../../components/ui';
 import { useI18n } from '../../i18n';
 
@@ -7,7 +7,7 @@ type Frequency = 'daily' | 'weekdays' | 'weekly' | 'monthly';
 const MONTH_DAYS = Array.from({ length: 31 }, (_, index) => index + 1);
 
 /** Only interpret expressions whose complete meaning is known. Preserve every other Cron unchanged. */
-function simpleSchedule(schedule: string) {
+export function simpleSchedule(schedule: string) {
   const match = schedule.match(/^(\d{1,2}) (\d{1,2}) (\*|\d{1,2}(?:,\d{1,2})*) \* (\*|1-5|[0-6])$/);
   if (!match || Number(match[1]) >= 60 || Number(match[2]) >= 24) return null;
   const [, minute, hour, dates, weekday] = match;
@@ -18,9 +18,11 @@ function simpleSchedule(schedule: string) {
   return { frequency, monthDays, weekday, time };
 }
 
-export function ScheduleTimeFields({ schedule, timezone, onChange }: {
+export function ScheduleTimeFields({ schedule, timezone, frequencyHint, showSummary = true, onChange }: {
   schedule: string;
   timezone: string;
+  frequencyHint?: ReactNode;
+  showSummary?: boolean;
   onChange: (patch: SchedulePatch) => void;
 }) {
   const { t, locale } = useI18n();
@@ -53,7 +55,7 @@ export function ScheduleTimeFields({ schedule, timezone, onChange }: {
   }
 
   return <>
-    <FormField label={t('ux.frequency')} htmlFor="scheduling-frequency">
+    <FormField required label={t('ux.frequency')} htmlFor="scheduling-frequency" hint={frequencyHint}>
       <select id="scheduling-frequency" value={advanced ? 'custom' : parsed.frequency} onChange={(event) => changeFrequency(event.target.value)}>
         {['daily', 'weekdays', 'weekly', 'monthly', 'custom'].map((key) => (
           <option key={key} value={key}>{t(`ux.frequencyOptions.${key}`)}</option>
@@ -61,16 +63,16 @@ export function ScheduleTimeFields({ schedule, timezone, onChange }: {
       </select>
     </FormField>
     {advanced ? (
-      <FormField label={t('scheduling.schedule')} htmlFor="scheduling-schedule" hint={t('scheduling.scheduleHint')}>
+      <FormField required label={t('scheduling.schedule')} htmlFor="scheduling-schedule" hint={t('scheduling.scheduleHint')}>
         <input id="scheduling-schedule" value={schedule} onChange={(event) => onChange({ schedule: event.target.value })} placeholder="0 9 * * *" />
       </FormField>
     ) : (
-      <FormField label={t('ux.executionTime')} htmlFor="scheduling-time">
+      <FormField required label={t('ux.executionTime')} htmlFor="scheduling-time">
         <input id="scheduling-time" type="time" value={time} onChange={(event) => changeTime(event.target.value)} />
       </FormField>
     )}
     {!advanced && parsed.frequency === 'weekly' ? (
-      <FormField label={t('ux.weekday')} htmlFor="scheduling-weekday">
+      <FormField required label={t('ux.weekday')} htmlFor="scheduling-weekday">
         <select id="scheduling-weekday" value={parsed.weekday} onChange={(event) => changeTime(time, [], event.target.value)}>
           {['0', '1', '2', '3', '4', '5', '6'].map((day) => <option key={day} value={day}>{t(`ux.weekdays.${day}`)}</option>)}
         </select>
@@ -78,7 +80,9 @@ export function ScheduleTimeFields({ schedule, timezone, onChange }: {
     ) : null}
     {!advanced && parsed.frequency === 'monthly' ? (
       <fieldset className="form-field scheduling-month-days" aria-describedby="scheduling-month-days-hint">
-        <legend className="form-field-heading">{t('ux.monthDays')}</legend>
+        <legend className="form-field-heading">
+          <span>{t('ux.monthDays')}<span className="required-marker" aria-hidden="true">*</span></span>
+        </legend>
         <div className="scheduling-day-grid">
           {MONTH_DAYS.map((day) => {
             const selected = parsed.monthDays.includes(day);
@@ -97,12 +101,10 @@ export function ScheduleTimeFields({ schedule, timezone, onChange }: {
         <p className="form-field-hint" id="scheduling-month-days-hint">{t('ux.monthDaysHint')}</p>
       </fieldset>
     ) : null}
-    <FormField label={t('scheduling.timezone')} htmlFor="scheduling-timezone" hint={t('ux.timezoneHint')}>
+    <FormField required label={t('scheduling.timezone')} htmlFor="scheduling-timezone" hint={t('ux.timezoneHint')}>
       <input id="scheduling-timezone" value={timezone} onChange={(event) => onChange({ timezone: event.target.value })} placeholder="+08:00" />
     </FormField>
-    <p className="cron-summary">
-      {summary()} · UTC{timezone}
-    </p>
+    {showSummary && <p className="cron-summary">{summary()} · UTC{timezone}</p>}
   </>;
 }
 
@@ -110,10 +112,10 @@ export function HeartbeatIntervalField({ value, onChange }: { value: string; onC
   const { t } = useI18n();
   const amount = value.match(/^\d+/)?.[0] ?? '';
   const unit = value.match(/[smhd]$/i)?.[0].toLowerCase() ?? 's';
-  return <FormField label={t('scheduling.interval')} htmlFor="scheduling-interval" hint={t('scheduling.intervalHint')}>
+  return <FormField required label={t('scheduling.interval')} htmlFor="scheduling-interval" hint={t('scheduling.intervalHint')}>
     <div className="form-grid two-column">
       <input id="scheduling-interval" type="number" min={1} value={amount} onChange={(event) => onChange(`${event.target.value}${unit}`)} />
-      <select aria-label={t('ux.intervalUnit')} value={unit} onChange={(event) => onChange(`${amount || '1'}${event.target.value}`)}>
+      <select required aria-label={t('ux.intervalUnit')} value={unit} onChange={(event) => onChange(`${amount || '1'}${event.target.value}`)}>
         {['s', 'm', 'h', 'd'].map((key) => <option key={key} value={key}>{t(`ux.units.${key}`)}</option>)}
       </select>
     </div>

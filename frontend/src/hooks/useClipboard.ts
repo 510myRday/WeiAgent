@@ -42,13 +42,13 @@ export function useClipboard(resetDelayMs = 1600) {
     };
   }, []);
 
-  const copy = useCallback(async (text: string) => {
+  const copy = useCallback(async (text: string, successMessage?: string) => {
     if (!text) return false;
     try {
       await writeClipboardText(text);
       if (!mountedRef.current) return true;
       setCopied(true);
-      toast.success(t('notification.copied'));
+      toast.success(successMessage ?? t('notification.copied'));
       if (resetTimerRef.current !== undefined) {
         window.clearTimeout(resetTimerRef.current);
       }

@@ -12,7 +12,7 @@ use crate::app::{
     AppState,
     handlers::{
         agents, assets, channels, conversations, groups, ip_proxies, llm_logs, providers,
-        scheduling, settings, skills, tasks, tools,
+        quick_notes, scheduling, settings, skills, tasks, tools,
     },
     security::enforce_api_security,
     static_assets::serve_frontend,
@@ -91,6 +91,11 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
         .route(
             "/api/conversations/{conversation_id}/group-stop",
             post(groups::stop),
+        )
+        .route("/api/quick-notes", get(quick_notes::list).post(quick_notes::create))
+        .route(
+            "/api/quick-notes/{id}",
+            get(quick_notes::read).put(quick_notes::update).delete(quick_notes::delete),
         )
         .route("/api/tasks", get(tasks::list_tasks).post(tasks::create_task))
         .route("/api/tasks/summary", get(tasks::task_summary))

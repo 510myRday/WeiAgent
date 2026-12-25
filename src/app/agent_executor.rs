@@ -1138,16 +1138,8 @@ async fn append_task_plan_progress_to_result(
     conversation_id: Uuid,
     mut result: ToolResult,
 ) -> AppResult<ToolResult> {
-    let plan = match state.store.read_task_plan(conversation_id).await? {
-        Some(plan) => Some(plan),
-        None => state
-            .store
-            .read_task_plans(conversation_id)
-            .await?
-            .into_iter()
-            .next(),
-    };
-    let Some(plan) = plan else {
+    // The last call in the batch may have just completed the plan.
+    let Some(plan) = state.store.read_task_plan(conversation_id).await? else {
         return Ok(result);
     };
     let notice = format_task_plan_progress(&plan);
@@ -1176,12 +1168,12 @@ fn append_progress_to_stdout(stdout: &mut String, notice: &str) {
 }
 
 fn format_task_plan_progress(plan: &TaskPlan) -> String {
-    let current = plan
-        .plan
-        .iter()
-        .find(|item| item.status == TaskPlanItemStatus::InProgress)
-        .map(|item| item.step.as_str())
-        .unwrap_or("无");
+    let Some(index) = plan.plan.iter().position(|item| item.status != TaskPlanItemStatus::Completed) else {
+        return String::new();
+    };
+    let current = &plan.plan[index].step;
+    let item = index + 1;
+    let planning_id = plan.public_id();
     let steps = plan
         .plan
         .iter()
@@ -1198,7 +1190,7 @@ fn format_task_plan_progress(plan: &TaskPlan) -> String {
         .join("\n");
 
     format!(
-        "\n\n【任务规划进度提醒】\n当前进度：\n{steps}\n当前步骤：{current}\n请只判断当前步骤是否完成：如果当前步骤已完成，请立即调用 task_planning 将当前步骤更新为 completed；如果当前步骤尚未完成，请继续执行当前步骤，不要开始其他计划步骤。"
+        "\n\n【任务规划进度提醒】\n当前进度：\n{steps}\n当前步骤：{current}\n请只判断当前步骤是否完成：如果当前步骤已完成，请调用 {TASK_PLANNING_TOOL_NAME}，传入 action=set_status、planning_id={planning_id}、item={item}、status=completed；如果当前步骤尚未完成，请继续执行当前步骤，不要开始其他计划步骤。"
     )
 }
 
@@ -2268,7 +2260,8 @@ mod tests {
         let notice = format_task_plan_progress(&plan);
         assert!(notice.contains("当前步骤：实现功能"));
         assert!(notice.contains("请只判断当前步骤是否完成"));
-        assert!(notice.contains("立即调用 task_planning 将当前步骤更新为 completed"));
+        assert!(notice.contains("调用 task_planning"));
+        assert!(notice.contains("action=set_status、planning_id=123456、item=1、status=completed"));
         assert!(notice.contains("继续执行当前步骤，不要开始其他计划步骤"));
         assert!(!notice.contains("下一步："));
         assert!(!notice.contains("\n是否完成："));

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, CircleAlert, Clock, LoaderCircle, RotateCcw } from 'lucide-react';
+import { Check, CircleAlert, Clock, LoaderCircle, RotateCcw, Save } from 'lucide-react';
 
 import type { AutoSaveStatus } from '../../hooks/useSerializedAutoSave';
 
@@ -9,15 +9,17 @@ interface AutoSaveIndicatorProps {
   status: AutoSaveStatus;
   t: (path: string) => string;
   onRetry?: () => void;
+  persistent?: boolean;
 }
 
 const SAVED_STATUS_VISIBILITY_MS = 1800;
 
-/** Keep active save states visible and retire a successful result after it has been acknowledged. */
-export function AutoSaveIndicator({ status, t, onRetry }: AutoSaveIndicatorProps) {
+/** Persistent indicators also show idle and last saved states between edits. */
+export function AutoSaveIndicator({ status, t, onRetry, persistent = false }: AutoSaveIndicatorProps) {
   const [showSavedStatus, setShowSavedStatus] = useState(status === 'saved');
 
   useEffect(() => {
+    if (persistent) return;
     if (status !== 'saved') {
       setShowSavedStatus(false);
       return;
@@ -26,21 +28,22 @@ export function AutoSaveIndicator({ status, t, onRetry }: AutoSaveIndicatorProps
     setShowSavedStatus(true);
     const timer = window.setTimeout(() => setShowSavedStatus(false), SAVED_STATUS_VISIBILITY_MS);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [persistent, status]);
 
-  if (status === 'idle' || (status === 'saved' && !showSavedStatus)) return null;
+  if (!persistent && (status === 'idle' || (status === 'saved' && !showSavedStatus))) return null;
 
-  const icon = status === 'saving'
-    ? <LoaderCircle size={15} className="is-spinning" />
-    : status === 'error' || status === 'invalid'
-      ? <CircleAlert size={15} />
-      : status === 'saved'
-        ? <Check size={15} />
-        : <Clock size={15} />;
+  const Icon = {
+    idle: Save,
+    saving: LoaderCircle,
+    pending: Clock,
+    error: CircleAlert,
+    invalid: CircleAlert,
+    saved: Check,
+  }[status];
 
   return (
     <span className={`auto-save-status is-${status}`} role="status" aria-live="polite">
-      {icon}
+      <Icon size={15} aria-hidden="true" className={status === 'saving' ? 'is-spinning' : undefined} />
       {t(`tools.autoSave.${status}`)}
       {status === 'error' && onRetry ? (
         <button className="auto-save-retry" type="button" onClick={onRetry}>

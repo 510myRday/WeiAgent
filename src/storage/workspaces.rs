@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::{
     domain::{Agent, AgentWorkspace},
     error::AppResult,
+    tools::task_planning::TASK_PLANNING_TOOL_NAME,
     storage::{
         BUILTIN_CEO_COLOR, BUILTIN_CEO_ICON, WORKSPACE_INSTRUCTIONS, WORKSPACE_MEMORY,
         WORKSPACE_PERSONALITY, files::ensure_text_file, store::Store,
@@ -15,8 +16,16 @@ const BUILTIN_AGENT_NAME: &str = "Wei Sir";
 const BUILTIN_AGENT_DESCRIPTION: &str =
     "Coordinates tasks, delegates work, and drives complex jobs to completion.";
 const WEB_SEARCH_POLICY: &str = "Use web search for current or source-backed information, verify important claims with original pages, and cite the supporting links.";
-const TASK_PLANNING_POLICY: &str = "## Task Planning Policy\n\
-Task planning is mandatory when enabled. Before calling any tool other than task_planning, create or update the active plan with task_planning and obtain its planning_id. Every non-planning tool call must include the current conversation's planning_id; never invent, reuse, or omit it. Keep the plan synchronized with actual progress, and mark tasks completed as work finishes.";
+
+fn task_planning_policy() -> String {
+    format!(
+        "## Task Planning Policy\n\
+Use the exact function name `{TASK_PLANNING_TOOL_NAME}`. Before calling a tool that requires `planning_id`, even for one step, check for an active plan in this conversation.\n\
+- If none exists, call `{TASK_PLANNING_TOOL_NAME}` with action=create, explanation and plan. Omit planning_id. Set the first step to in_progress and all remaining steps to pending. Wait for the result.\n\
+- While the plan is active, use the same six-character planning_id for every call that requires it. Never invent an ID or use one from another conversation or a finished plan. Omit it from tools whose schema does not declare it.\n\
+- Update progress in order with `{TASK_PLANNING_TOOL_NAME}` using action=set_status, planning_id, item (1-based) and status. Completing the last step retires the ID."
+    )
+}
 
 impl Store {
     pub async fn read_agent_workspace(&self, id: Uuid) -> AppResult<AgentWorkspace> {
@@ -71,9 +80,9 @@ The current local system date is today's date and is authoritative.\n\
             ""
         };
         let task_planning_policy = if tools_config.task_planning.enabled {
-            TASK_PLANNING_POLICY
+            task_planning_policy()
         } else {
-            ""
+            String::new()
         };
         let terminal_file_discovery_policy = if tools_config.terminal.enabled {
             crate::tools::prompt::TERMINAL_FILE_DISCOVERY_POLICY
@@ -85,7 +94,7 @@ The current local system date is today's date and is authoritative.\n\
             agent_identity.as_str(),
             runtime_date.as_str(),
             web_search_policy,
-            task_planning_policy,
+            task_planning_policy.as_str(),
             terminal_file_discovery_policy,
             agent_sections.as_str(),
         ]

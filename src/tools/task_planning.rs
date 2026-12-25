@@ -47,7 +47,7 @@ impl AgentTool for TaskPlanningTool {
     fn definition(&self, _config: &AgentToolsConfig) -> crate::llm::types::ToolDefinition {
         super::registry::tool_definition(
             TASK_PLANNING_TOOL_NAME,
-            "Create and maintain the active task plan for the current conversation. Before using any other tool, create a plan when the task has multiple steps or meaningful dependencies. When creating a plan, include a clear explanation of the user's requirements, objective, completion criteria, and key constraints so it can be reused in task summaries. Keep the plan updated as work progresses. Complete tasks in order: a later task may be completed in the same call only when every earlier incomplete task is included in the item array; skipped tasks are rejected with a corrective error.",
+            "Manage the active plan for this conversation. Before using any other tool that requires planning_id, use the active plan or create one, even for a single step. For action=create, send explanation and plan without planning_id. Wait for the result and use the returned planning_id while active. For action=set_status, include planning_id, item and status. Complete steps in order. A batch must include every earlier unfinished step through the last requested step. Completing the final step deactivates the plan.",
             json!({
                 "type": "object",
                 "properties": {
@@ -64,7 +64,9 @@ impl AgentTool for TaskPlanningTool {
                     },
                     "plan": {
                         "type": "array",
-                        "description": "The complete ordered task list. Required for create.",
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "description": "Required for create. Set the first step to in_progress and every later step to pending.",
                         "items": {
                             "type": "object",
                             "additionalProperties": false,
@@ -87,7 +89,7 @@ impl AgentTool for TaskPlanningTool {
                     "planning_id": {
                         "type": "string",
                         "pattern": "^[0-9a-z]{6}$",
-                        "description": "The six-character lowercase alphanumeric active plan ID returned by create. Required for set_status."
+                        "description": "For set_status, use the active plan ID from this conversation (six lowercase letters or digits). Omit for create."
                     },
                     "item": {
                         "oneOf": [
@@ -269,23 +271,13 @@ impl AgentTool for TaskPlanningTool {
                     .await
                 {
                     Ok(Some(updated)) => plan_result("Plan item updated", &updated),
-                    Ok(None) => ToolResult::Blocked {
-                        reason: "当前 active 任务计划已发生变化，planning_id 不再有效。请读取当前计划后重试。"
-                            .to_string(),
-                        code: Some("PlanningIdInvalid".to_string()),
-                        details: Some(serde_json::json!({
-                            "tool": TASK_PLANNING_TOOL_NAME,
-                            "provided_planning_id": planning_id,
-                            "active_planning_id": context
-                                .store
-                                .read_task_plan(context.conversation_id)
-                                .await
-                                .ok()
-                                .flatten()
-                                .map(|plan| plan.public_id().to_string()),
-                            "required_argument": "planning_id"
-                        })),
-                    },
+                    Ok(None) => {
+                        let active = match context.store.read_task_plan(context.conversation_id).await {
+                            Ok(active) => active,
+                            Err(error) => return ToolResult::Error { message: error.to_string() },
+                        };
+                        plan_identity_blocked(provided_planning_id, active.as_ref())
+                    }
                     Err(error) => ToolResult::Error {
                         message: error.to_string(),
                     },
@@ -320,25 +312,22 @@ fn plan_identity_blocked(
         Some(active_plan) if has_provided_id => (
             "PlanningIdInvalid",
             format!(
-                "本次 set_status 的 planning_id 无效，或不属于当前会话。请使用当前 active 计划的 planning_id 重试：{}",
+                "本次 set_status 的 planning_id 无效。请使用当前会话的 planning_id 重试：{}",
                 active_plan.public_id()
             ),
         ),
         Some(active_plan) => (
             "PlanningRequired",
             format!(
-                "本次 set_status 缺少 planning_id。请使用当前 active 计划的 planning_id 重试：{}",
+                "本次 set_status 缺少 planning_id。请使用当前会话的 planning_id 重试：{}",
                 active_plan.public_id()
             ),
         ),
-        None if has_provided_id => (
-            "PlanningIdInvalid",
-            "本次 set_status 提供的 planning_id 无效，当前会话也没有 active 任务计划。请先调用 task_planning 创建计划，再使用新返回的 planning_id 重试。"
-                .to_string(),
-        ),
         None => (
-            "PlanningRequired",
-            "当前会话没有 active 任务计划，请先调用 task_planning 创建计划。".to_string(),
+            if has_provided_id { "PlanningIdInvalid" } else { "PlanningRequired" },
+            format!(
+                "当前会话没有进行中的计划。已结束的计划无法更新。如仍有工作需要规划，请调用 {TASK_PLANNING_TOOL_NAME}，使用 action=create 创建计划，省略 planning_id。"
+            ),
         ),
     };
     ToolResult::Blocked {
@@ -373,7 +362,7 @@ fn parse_task_planning_args(arguments: Value) -> Result<TaskPlanningArgs, String
                     );
                 }
             }
-            Err("Invalid task_planning arguments. For set_status, provide planning_id, item (a 1-based JSON integer or array of integers), and status (pending, in_progress, or completed).".to_string())
+            Err("Invalid task_planning arguments. For action=create, provide explanation and plan (first step in_progress, others pending). For action=set_status, provide planning_id, item (a 1-based JSON integer or array of integers), and status (pending, in_progress, or completed).".to_string())
         }
     }
 }
@@ -594,6 +583,38 @@ mod tests {
             llm_registry: Arc::new(crate::llm::registry::DefaultLlmRegistry::new(logger)),
             mcp_manager: Arc::new(crate::tools::mcp::McpManager::new_for_tests(store.clone())),
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_registered_spelling_can_create_a_plan() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(root.path()).await.unwrap());
+        let conversation = Uuid::new_v4();
+        let registry = crate::tools::registry::ToolRegistry::with_builtin_tools();
+        let args = json!({
+            "action": "create",
+            "explanation": "Check the registered tool name",
+            "plan": [{"step": "Verify registration", "status": "in_progress"}]
+        });
+        let result = registry
+            .execute("task_planing", args.clone(), context(store.clone(), conversation))
+            .await;
+        let ToolResult::Error { message } = result else {
+            panic!("a misspelling must not execute");
+        };
+        assert!(message.contains("`task_planning`"));
+        assert!(store.read_task_plan(conversation).await.unwrap().is_none());
+
+        let result = registry
+            .execute("task_planning", args, context(store.clone(), conversation))
+            .await;
+        let ToolResult::Completed { stdout, .. } = result else {
+            panic!("the registered tool should create a plan");
+        };
+        let output: Value = serde_json::from_str(&stdout).unwrap();
+        let plan = store.read_task_plan(conversation).await.unwrap().unwrap();
+        assert_eq!(output["tool"], "task_planning");
+        assert_eq!(output["planning_id"], plan.public_id());
     }
 
     #[test]

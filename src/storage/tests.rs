@@ -1969,9 +1969,12 @@ async fn creates_workspace_and_composes_markdown_prompt() {
     assert!(prompt.contains("node_modules"));
     assert!(prompt.contains("target"));
     assert!(prompt.contains(".venv"));
-    assert!(prompt.contains(
-        "Every non-planning tool call must include the current conversation's planning_id"
-    ));
+    let planning_tool = crate::tools::task_planning::TASK_PLANNING_TOOL_NAME;
+    assert!(prompt.contains(&format!("exact function name `{planning_tool}`")));
+    assert!(prompt.contains("even for one step"));
+    assert!(prompt.contains("action=create, explanation and plan. Omit planning_id"));
+    assert!(prompt.contains("same six-character planning_id"));
+    assert!(prompt.contains("action=set_status, planning_id, item (1-based) and status"));
     assert!(prompt.contains(&format!("- Date: {}", crate::tools::prompt::today_date())));
     assert!(prompt.contains("The current local system date is today's date and is authoritative."));
     assert!(!prompt.contains("Trust: absolute"));

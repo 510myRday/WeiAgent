@@ -32,3 +32,12 @@ test('retires the saved state after the confirmation window', () => {
   });
   expect(screen.queryByText('tools.autoSave.saved')).not.toBeInTheDocument();
 });
+
+test('persistent indicators keep the current status visible between edits', () => {
+  vi.useFakeTimers();
+  const view = render(<AutoSaveIndicator persistent status="idle" t={t} />);
+  expect(screen.getByRole('status')).toHaveTextContent('tools.autoSave.idle');
+  view.rerender(<AutoSaveIndicator persistent status="saved" t={t} />);
+  act(() => { vi.advanceTimersByTime(6000); });
+  expect(screen.getByRole('status')).toHaveTextContent('tools.autoSave.saved');
+});

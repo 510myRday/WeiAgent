@@ -9,6 +9,7 @@ pub mod groups;
 pub mod ip_proxies;
 pub mod mcp;
 pub mod providers;
+pub mod quick_notes;
 pub mod runtime;
 pub mod scheduling;
 pub mod serde_defaults;
