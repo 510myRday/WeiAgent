@@ -81,7 +81,7 @@ An Agent command waits for a terminal event in both output modes. A non-streamin
 
 Use the returned HTTP/connection error for diagnostics. Use `--no-start` to distinguish a service startup problem from a command or API problem.
 
-The CLI has no general `conversation list/show` command. Conversation creation and run streaming are part of `agent run`; use an explicit conversation UUID only when the caller already has one.
+Look up conversations with `agent conversations AGENT_ID` or `group conversations GROUP_ID`. These are separate scopes. Use the matching conversation UUID when reusing context. There is no top-level `conversation` resource.
 
 ## Scheduling command output
 

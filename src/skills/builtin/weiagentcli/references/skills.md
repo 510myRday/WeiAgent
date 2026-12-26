@@ -65,4 +65,6 @@ Do not delete or replace the built-in `weiagentcli` Skill. It is materialized fr
 
 ## Skill groups
 
+Imports can include attached Skills. Inspect `source_skill` in `skill list` and verify the main and attached names and group IDs. Attached Skills share the source icon. An import into a group applies that group to eligible attachments while preserving manual moves. Enable each needed Skill on its intended agent and check `agent skill show AGENT_ID` for effective access.
+
 Group IDs are returned by `skill list` in the `groups` section. Groups only organize the Skill catalog in the UI; they do not grant or revoke Agent access. Preserve individual Skill entries when editing the full `skills` document.

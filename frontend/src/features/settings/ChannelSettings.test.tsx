@@ -109,6 +109,12 @@ test('shows the bilingual command guide and English-only extension commands', as
   expect(await navigator.clipboard.readText()).toBe('/guide');
   expect(screen.getByText('/guide · /引导 [内容|#N]')).toBeInTheDocument();
   expect(screen.getByText('/goal · /目标 内容')).toBeInTheDocument();
+  await user.click(screen.getByRole('tab', { name: '任务清单' }));
+  expect(screen.getByText(/默认查看未完成待办/)).toBeVisible();
+  for (const command of ['/task', '/tasks', '/done', '/reopen', '/run']) {
+    await user.click(screen.getByRole('button', { name: '复制 ' + command }));
+    expect(await navigator.clipboard.readText()).toBe(command);
+  }
   await user.click(screen.getByRole('tab', { name: '扩展' }));
   expect(screen.getByText('/skill #编号|名称 内容')).toBeVisible();
   expect(screen.getByText('/mcp #编号|名称 内容')).toBeInTheDocument();

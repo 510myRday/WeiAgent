@@ -17,6 +17,11 @@ const groups = [
     ['remove', '/remove · /删除 #N'], ['stop', '/stop · /停止'],
     ['plan', '/plan · /规划 内容'], ['goal', '/goal · /目标 内容'],
   ] },
+  { key: 'inbox', commands: [
+    ['task', '/task · /任务 内容'], ['tasks', '/tasks · /任务列表 [视图]'],
+    ['done', '/done · /完成 #编号'], ['reopen', '/reopen · /重开 #编号'],
+    ['run', '/run · /执行 #编号'],
+  ] },
   { key: 'extensions', commands: [
     ['skill', '/skill #编号|名称 内容'], ['mcp', '/mcp #编号|名称 内容'], ['tool', '/tool #编号|名称 内容'],
   ] },

@@ -559,7 +559,7 @@ pub(in crate::app) async fn process_inbox(state: &AppState, id: Uuid) -> AppResu
                 .store
                 .resolve_channel_input(id, input.clone(), "processing")
                 .await?;
-            commands::control(state, &target, &input.text).await
+            commands::control_with_context(state, &target, &input.text, &input.context_token).await
         } else if let Some(f) = channel
             .feishu
             .as_ref()

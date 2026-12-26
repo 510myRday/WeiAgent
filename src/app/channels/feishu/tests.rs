@@ -1078,3 +1078,219 @@ async fn card_limits_tables_and_preserves_oversized_rows_as_source() {
     );
     assert_eq!(huge.join("").matches('测').count(), 20000);
 }
+
+#[tokio::test]
+async fn command_help_reflects_feishu_permissions() {
+    let (state, c, client) = fixture().await;
+    let mut c = bind(&state, &c, &client).await;
+    let chat = commands::channel_help(&c, "member:chat:dm:ou_member:oc_member");
+    assert!(chat.contains("/help"));
+    assert!(!chat.contains("/run"));
+    for context in ["member:execute:dm:ou_member:oc_member", "oc_group"] {
+        let help = commands::channel_help(&c, context);
+        assert!(help.contains("/run") && help.contains("/members"));
+        assert!(!help.contains("/tasks") && !help.contains("/approve"));
+    }
+    let options = &mut c.feishu.as_mut().unwrap().options;
+    options.sessions = false;
+    options.shortcuts = false;
+    options.approvals = false;
+    let help = commands::channel_help(&c, c.destination());
+    assert!(help.contains("/tasks") && help.contains("manual_without_runs"));
+    for command in ["/approve", "/new", "/switch", "/skill", "/shortcuts"] {
+        assert!(!help.contains(command));
+    }
+}
+
+#[tokio::test]
+async fn cli_configures_group_task_and_feishu_delivery_without_running_it() {
+    use crate::cli::Cli;
+    use clap::Parser;
+
+    let (state, c, client) = fixture().await;
+    let channel = bind(&state, &c, &client).await;
+    let app = crate::app::build_router(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let cli = |args: &[&str]| {
+        Cli::try_parse_from(
+            [
+                "weiagent",
+                "--server",
+                &url,
+                "--token",
+                "test",
+                "--no-start",
+                "--quiet",
+            ]
+            .into_iter()
+            .chain(args.iter().copied()),
+        )
+        .unwrap()
+        .run()
+    };
+    let member = state
+        .store
+        .list_agents()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| !a.is_builtin)
+        .unwrap();
+    let provider = member.model_provider_id.to_string();
+    cli(&[
+        "agent",
+        "create",
+        "--name",
+        "月报整理",
+        "--description",
+        "按项目汇总当月进展",
+        "--provider-id",
+        &provider,
+        "--model",
+        &member.model_id,
+        "--avatar-icon",
+        "compass",
+        "--avatar-color",
+        "#06b6d4",
+        "--full",
+    ])
+    .await
+    .unwrap();
+    let lead = state
+        .store
+        .list_agents()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "月报整理")
+        .unwrap();
+    cli(&[
+        "group",
+        "create",
+        "--name",
+        "月报组",
+        "--coordinator",
+        &lead.id.to_string(),
+        "--member",
+        &member.id.to_string(),
+    ])
+    .await
+    .unwrap();
+    let group = state
+        .store
+        .list_groups()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|g| g.name == "月报组")
+        .unwrap();
+    assert_eq!(group.coordinator_agent_id, lead.id);
+    assert_eq!(group.member_ids, [member.id]);
+    let group_id = group.id.to_string();
+    cli(&["group", "show", &group_id]).await.unwrap();
+    cli(&["channel", "show", &channel.id.to_string()])
+        .await
+        .unwrap();
+    let conversation = state
+        .store
+        .create_group_conversation(
+            group.id,
+            crate::domain::CreateConversationRequest { title: None },
+        )
+        .await
+        .unwrap();
+    let mut linked = channel.clone();
+    linked.target = crate::domain::channels::ChannelTarget::Group(group.id);
+    linked.conversation_id = conversation.id;
+    let members = commands::control(&state, &linked, "/成员")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(members.contains("主智能体：月报整理"));
+    assert!(members.contains(&format!("@{}", member.name)));
+    assert!(!members.contains("@月报整理"));
+
+    commands::control(&state, &channel, "/任务 整理月报")
+        .await
+        .unwrap();
+    let task = state
+        .store
+        .list_tasks(crate::domain::AssistantTaskView::Inbox, None, 1, 0)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let seq = task.seq.to_string();
+    cli(&[
+        "task",
+        "update",
+        &seq,
+        "--executor-group",
+        &group_id,
+        "--cron",
+        "0 9 1 * *",
+        "--timezone",
+        "+08:00",
+        "--run-conversation",
+        &conversation.id.to_string(),
+        "--notify-channel",
+        &channel.id.to_string(),
+        "--schedule-enabled",
+        "false",
+    ])
+    .await
+    .unwrap();
+    cli(&[
+        "task",
+        "update",
+        &seq,
+        "--cron",
+        "0 8 1 * *",
+        "--timezone",
+        "+08:00",
+    ])
+    .await
+    .unwrap();
+    let saved = state.store.find_task(&seq).await.unwrap();
+    assert_eq!(saved.executor_group_id, Some(group.id));
+    assert!(saved.executor_agent_id.is_none() && saved.notify_channel_id.is_none());
+    let schedule = saved.schedule.unwrap();
+    assert!(!schedule.enabled);
+    assert_eq!(schedule.conversation_id, Some(conversation.id));
+    assert_eq!(schedule.notify_channel_id, Some(channel.id));
+    assert_eq!(json!(schedule.rule)["expression"], "0 8 1 * *");
+    cli(&["task", "update", &seq, "--clear-notify-channel"])
+        .await
+        .unwrap();
+    let changed = state.store.find_task(&seq).await.unwrap().schedule.unwrap();
+    assert_eq!(changed.notify_channel_id, None);
+    assert_eq!(changed.conversation_id, Some(conversation.id));
+    assert!(!changed.enabled);
+    cli(&[
+        "task",
+        "update",
+        &seq,
+        "--clear-schedule",
+        "--notify-channel",
+        &channel.id.to_string(),
+    ])
+    .await
+    .unwrap();
+    let manual = state.store.find_task(&seq).await.unwrap();
+    assert!(manual.schedule.is_none());
+    assert_eq!(manual.notify_channel_id, Some(channel.id));
+    assert_eq!(manual.execution_conversation_id, Some(conversation.id));
+    assert!(
+        state
+            .store
+            .list_task_runs(manual.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    cli(&["task", "delete", &seq]).await.unwrap();
+    assert!(state.store.find_task(&seq).await.is_err());
+    server.abort();
+}

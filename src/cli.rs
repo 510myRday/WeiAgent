@@ -1,4 +1,7 @@
+mod notes;
 mod sse;
+mod targets;
+use targets::{ChannelCommand, GroupCommand};
 
 use std::{
     io::IsTerminal,
@@ -71,6 +74,16 @@ pub enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
+    /// Manage agent groups and inspect their conversations.
+    Group {
+        #[command(subcommand)]
+        command: GroupCommand,
+    },
+    /// Inspect WeChat and Feishu bindings and notification availability.
+    Channel {
+        #[command(subcommand)]
+        command: ChannelCommand,
+    },
     Provider {
         #[command(subcommand)]
         command: ProviderCommand,
@@ -91,9 +104,14 @@ pub enum Command {
         #[command(subcommand)]
         command: ProxyCommand,
     },
+    /// Manage quick notes separately from executable tasks.
+    Note {
+        #[command(subcommand)]
+        command: notes::NoteCommand,
+    },
     /// Manage shared tasks, schedules, and executions.
     #[command(
-        long_about = "Manage the shared task inbox across conversations and Agents. Create tasks only at the user's explicit request. Completion requires user confirmation in the task page or /done; this CLI cannot mark tasks done."
+        long_about = "Manage the shared task inbox across conversations and Agents. Create tasks only at the user's explicit request. Only users can check off to-dos in the task page or with /done. Manual and scheduled tasks have separate run histories."
     )]
     Task {
         #[command(subcommand)]
@@ -124,8 +142,12 @@ pub enum CronCommand {
 
 #[derive(Debug, Clone, Args)]
 pub struct CronCreateArgs {
+    #[arg(long, required_unless_present = "group", conflicts_with = "group")]
+    pub agent: Option<Uuid>,
     #[arg(long)]
-    pub agent: Uuid,
+    pub group: Option<Uuid>,
+    #[arg(long)]
+    pub notify_channel: Option<Uuid>,
     #[arg(long)]
     pub schedule: String,
     pub prompt: Option<String>,
@@ -140,6 +162,14 @@ pub struct CronCreateArgs {
 #[derive(Debug, Clone, Args)]
 pub struct CronEditArgs {
     pub task_id: Uuid,
+    #[arg(long, conflicts_with = "group")]
+    pub agent: Option<Uuid>,
+    #[arg(long)]
+    pub group: Option<Uuid>,
+    #[arg(long, conflicts_with = "clear_notify_channel")]
+    pub notify_channel: Option<Uuid>,
+    #[arg(long)]
+    pub clear_notify_channel: bool,
     #[arg(long)]
     pub schedule: Option<String>,
     pub prompt: Option<String>,
@@ -206,6 +236,10 @@ pub struct ServerArgs {
 #[derive(Debug, Clone, Subcommand)]
 pub enum AgentCommand {
     List,
+    /// List private conversations for task and heartbeat bindings.
+    Conversations {
+        agent_id: Uuid,
+    },
     Show {
         agent_id: Uuid,
         #[arg(long)]
@@ -612,11 +646,16 @@ impl Cli {
     pub async fn run(self) -> AppResult<()> {
         match self.command.as_ref() {
             Some(Command::Agent { command }) => run_agent(&self, command.clone()).await,
+            Some(Command::Group { command }) => targets::run_group(&self, command.clone()).await,
+            Some(Command::Channel { command }) => {
+                targets::run_channel(&self, command.clone()).await
+            }
             Some(Command::Provider { command }) => run_provider(&self, command.clone()).await,
             Some(Command::Model { command }) => run_model(&self, command.clone()).await,
             Some(Command::Skill { command }) => run_skill(&self, command.clone()).await,
             Some(Command::Mcp { command }) => run_mcp(&self, command.clone()).await,
             Some(Command::Proxy { command }) => run_proxy(&self, command.clone()).await,
+            Some(Command::Note { command }) => notes::run(&self, command.clone()).await,
             Some(Command::Task { command }) => run_task(&self, command.clone()).await,
             Some(Command::Cron { command }) => run_cron(&self, command.clone()).await,
             Some(Command::Heartbeat { command }) => run_heartbeat(&self, command.clone()).await,
@@ -1048,6 +1087,9 @@ fn summarize_agents(value: Value) -> Value {
         json!({
             "id": object_field(item, "id"),
             "name": object_field(item, "name"),
+            "description": object_field(item, "description"),
+            "avatar_icon": object_field(item, "avatar_icon"),
+            "avatar_color": object_field(item, "avatar_color"),
             "model_provider_id": object_field(item, "model_provider_id"),
             "model": object_field(item, "model_id"),
             "builtin": object_field(item, "is_builtin"),
@@ -1100,6 +1142,7 @@ fn summarize_skills(value: Value) -> Value {
                         "version": object_field(item, "version"),
                         "group": object_field(item, "group"),
                         "group_id": object_field(item, "group_id"),
+                        "source_skill": object_field(item, "source_skill"),
                         "enabled": object_field(item, "enabled"),
                         "builtin": object_field(item, "is_builtin"),
                     })
@@ -1203,6 +1246,11 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
                     .await?,
             ),
         ),
+        AgentCommand::Conversations { agent_id } => print_value(
+            cli,
+            &targets::conversations(&client, &format!("/api/agents/{agent_id}/conversations"))
+                .await?,
+        ),
         AgentCommand::Show { agent_id, full } => {
             let value = if full {
                 read_agent_full(&client, agent_id).await?
@@ -1250,6 +1298,8 @@ async fn run_agent(cli: &Cli, command: AgentCommand) -> AppResult<()> {
                 "avatar_color",
                 args.avatar_color.map(Value::String),
             );
+            // Report missing creation fields locally instead of a generic HTTP 422.
+            let _: crate::domain::CreateAgentRequest = serde_json::from_value(body.clone())?;
             document["agent"] = body;
             let created = client
                 .request::<Value>(
@@ -2452,9 +2502,11 @@ fn parse_interval_seconds(value: &str) -> AppResult<u64> {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum TaskCommand {
+    /// Count tasks by type and execution state, including quick note count.
+    Summary,
     /// List inbox tasks with optional view, search, and pagination.
     List {
-        #[arg(long, value_parser = ["manual", "scheduled", "automatic", "paused", "ended", "todo", "today", "inbox", "done", "all"], default_value = "inbox")]
+        #[arg(long, value_parser = ["manual", "manual_with_runs", "manual_without_runs", "scheduled", "automatic", "paused", "ended", "todo", "today", "inbox", "done", "all"], default_value = "inbox")]
         view: String,
         #[arg(long)]
         search: Option<String>,
@@ -2468,14 +2520,17 @@ pub enum TaskCommand {
         #[arg(value_parser = parse_task_seq)]
         id: String,
     },
-    /// Create a task with a required title and optional notes and times.
+    /// Create a to-do, manual task (executor) or scheduled task (executor and rule).
     Create {
         #[arg(long)]
         title: String,
+        /// Pass false to create a paused schedule in a single request.
+        #[arg(long)]
+        schedule_enabled: Option<bool>,
         #[command(flatten)]
         fields: TaskFields,
     },
-    /// Update supplied fields only. Use clear flags to remove times or the executor.
+    /// Update supplied fields. Omitted bindings are preserved unless the executor changes.
     /// Use --status open to reopen a to-do.
     Update {
         #[arg(value_parser = parse_task_seq)]
@@ -2486,23 +2541,44 @@ pub enum TaskCommand {
         status: Option<String>,
         #[command(flatten)]
         fields: TaskFields,
-        #[arg(long, conflicts_with = "executor_agent")]
+        /// Remove either executor. Also clear the schedule when converting to a to-do.
+        #[arg(long, visible_alias = "clear-executor", conflicts_with_all = ["executor_agent", "executor_group"])]
         clear_executor_agent: bool,
+        #[arg(long, conflicts_with = "run_conversation")]
+        clear_run_conversation: bool,
+        #[arg(long, conflicts_with = "notify_channel")]
+        clear_notify_channel: bool,
+        /// Convert to a manual task, or to a to-do with --clear-executor.
+        #[arg(long, conflicts_with_all = ["run_at", "cron", "interval"])]
+        clear_schedule: bool,
         /// Pause or resume a schedule without replacing its rule.
         #[arg(long, conflicts_with = "clear_schedule")]
         schedule_enabled: Option<bool>,
     },
-    /// Start a managed Agent run for a task and return the run record.
+    /// Run once without changing the saved executor, conversation or schedule.
     Run {
         #[arg(value_parser = parse_task_seq)]
         id: String,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "group")]
         agent: Option<Uuid>,
+        #[arg(long)]
+        group: Option<Uuid>,
+        #[arg(long)]
+        conversation: Option<Uuid>,
         #[arg(long)]
         instruction: Option<String>,
     },
-    /// List the recent managed executions for a task.
+    /// List executions newest first. Use the last run ID as the next cursor.
     Runs {
+        #[arg(value_parser = parse_task_seq)]
+        id: String,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: Option<u32>,
+        #[arg(long)]
+        before: Option<Uuid>,
+    },
+    /// Remove a shared task, its schedule and run history.
+    Delete {
         #[arg(value_parser = parse_task_seq)]
         id: String,
     },
@@ -2526,22 +2602,22 @@ pub struct TaskFields {
     #[arg(long)]
     executor_group: Option<Uuid>,
     /// Replace the execution plan with a one-time automatic run.
-    #[arg(long, conflicts_with_all = ["cron", "interval", "clear_schedule"])]
+    #[arg(long, conflicts_with_all = ["cron", "interval"])]
     run_at: Option<String>,
     /// Five-field calendar schedule, e.g. "0 16 * * 5".
-    #[arg(long, conflicts_with_all = ["interval", "clear_schedule"])]
+    #[arg(long, conflicts_with = "interval")]
     cron: Option<String>,
     #[arg(long, requires = "cron", allow_hyphen_values = true)]
     timezone: Option<String>,
     /// Repeat automatically at this interval, e.g. 15m or 2h.
-    #[arg(long, conflicts_with = "clear_schedule")]
+    #[arg(long)]
     interval: Option<String>,
-    /// Reuse this conversation for a manual task or a new schedule.
+    /// Send task results through a connected WeChat or Feishu channel.
+    #[arg(long)]
+    notify_channel: Option<Uuid>,
+    /// Reuse this conversation for manual or scheduled runs.
     #[arg(long)]
     run_conversation: Option<Uuid>,
-    /// Remove the task schedule without deleting the task or its run history.
-    #[arg(long)]
-    clear_schedule: bool,
 }
 
 fn parse_task_time(value: &str) -> AppResult<String> {
@@ -2606,7 +2682,52 @@ fn build_task_body(
     status: Option<&str>,
     clear_executor: bool,
 ) -> AppResult<Value> {
-    build_task_body_with_timer(title, fields, status, clear_executor, None)
+    let body = build_task_body_with_timer(title, fields, status, clear_executor, None)?;
+    validate_task_patch(&body)?;
+    Ok(body)
+}
+
+fn validate_task_patch(body: &Value) -> AppResult<()> {
+    if body == &json!({}) {
+        return Err(AppError::BadRequest(
+            "nothing to update: pass at least one field".into(),
+        ));
+    }
+    Ok(())
+}
+
+// A scheduled task stores bindings inside its rule document. Preserve omitted
+// fields when changing just the timing, conversation or delivery destination.
+fn merge_task_bindings(body: &mut Value, current: &Value) {
+    if body.get("schedule").is_some_and(Value::is_null) {
+        return;
+    }
+    let old = &current["schedule"];
+    if !body["schedule"].is_object() {
+        if !old.is_object() {
+            return;
+        }
+        body["schedule"] = json!({"rule":old["rule"]});
+    }
+    let changed_executor = ["executor_agent_id", "executor_group_id"]
+        .iter()
+        .any(|&key| body.get(key).is_some_and(|v| v != &current[key]));
+    for (flat, nested) in [
+        ("execution_conversation_id", "conversation_id"),
+        ("notify_channel_id", "notify_channel_id"),
+    ] {
+        if let Some(value) = body.as_object_mut().unwrap().remove(flat) {
+            body["schedule"][nested] = value;
+        } else if body["schedule"].get(nested).is_none() {
+            body["schedule"][nested] = if changed_executor && nested == "conversation_id" {
+                Value::Null
+            } else if old.is_object() {
+                old[nested].clone()
+            } else {
+                current[flat].clone()
+            };
+        }
+    }
 }
 
 fn build_task_body_with_timer(
@@ -2656,27 +2777,24 @@ fn build_task_body_with_timer(
         None
     };
     if let Some(rule) = rule {
-        body.insert(
-            "schedule".into(),
-            json!({
-                "rule":rule, "conversation_id":fields.run_conversation
-            }),
-        );
+        let mut schedule = json!({"rule":rule});
+        if let Some(id) = fields.run_conversation {
+            schedule["conversation_id"] = json!(id);
+        }
+        if let Some(id) = fields.notify_channel {
+            schedule["notify_channel_id"] = json!(id);
+        }
+        body.insert("schedule".into(), schedule);
     } else {
         if let Some(id) = fields.run_conversation {
             body.insert("execution_conversation_id".into(), json!(id));
         }
-        if fields.clear_schedule {
-            body.insert("schedule".into(), Value::Null);
+        if let Some(id) = fields.notify_channel {
+            body.insert("notify_channel_id".into(), json!(id));
         }
     }
     if let Some(enabled) = enabled {
         body.insert("schedule_enabled".into(), json!(enabled));
-    }
-    if body.is_empty() {
-        return Err(AppError::BadRequest(
-            "nothing to update: pass at least one field".into(),
-        ));
     }
     Ok(Value::Object(body))
 }
@@ -2687,16 +2805,37 @@ fn task_create_body(
     source_conversation_id: Option<Uuid>,
 ) -> AppResult<Value> {
     let mut body = build_task_body(Some(title), fields, None, false)?;
+    if fields.executor_agent.is_none()
+        && fields.executor_group.is_none()
+        && (body.get("schedule").is_some()
+            || fields.notify_channel.is_some()
+            || fields.run_conversation.is_some())
+    {
+        return Err(AppError::BadRequest(
+            "choose --executor-agent or --executor-group for an executable task".into(),
+        ));
+    }
     if let Some(conversation_id) = source_conversation_id {
         body["source_conversation_id"] = json!(conversation_id);
     }
     Ok(body)
 }
 
-fn task_run_body(agent: Option<Uuid>, instruction: Option<&str>) -> Value {
+fn task_run_body(
+    agent: Option<Uuid>,
+    group: Option<Uuid>,
+    conversation: Option<Uuid>,
+    instruction: Option<&str>,
+) -> Value {
     let mut body = serde_json::Map::new();
     if let Some(agent_id) = agent {
         body.insert("agent_id".into(), json!(agent_id));
+    }
+    if let Some(id) = group {
+        body.insert("group_id".into(), json!(id));
+    }
+    if let Some(id) = conversation {
+        body.insert("conversation_id".into(), json!(id));
     }
     if let Some(instruction) = instruction {
         body.insert("instruction".into(), json!(instruction));
@@ -2707,7 +2846,8 @@ fn task_run_body(agent: Option<Uuid>, instruction: Option<&str>) -> Value {
 async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
     use reqwest::Method;
     // Validate all mutation input before connecting (which may auto-start a service).
-    let (method, path, body, task_reference) = match command {
+    let (method, path, mut body, task_reference) = match command {
+        TaskCommand::Summary => (Method::GET, "/api/tasks/summary".into(), None, None),
         TaskCommand::List {
             view,
             search,
@@ -2735,16 +2875,24 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
             None,
             Some(id),
         ),
-        TaskCommand::Create { title, fields } => {
+        TaskCommand::Create {
+            title,
+            fields,
+            schedule_enabled,
+        } => {
             let conversation_id = std::env::var("WEIAGENT_CONVERSATION_ID")
                 .ok()
                 .and_then(|value| Uuid::parse_str(value.trim()).ok());
-            (
-                Method::POST,
-                "/api/tasks".into(),
-                Some(task_create_body(&title, &fields, conversation_id)?),
-                None,
-            )
+            let mut body = task_create_body(&title, &fields, conversation_id)?;
+            if let Some(enabled) = schedule_enabled {
+                if !body["schedule"].is_object() {
+                    return Err(AppError::BadRequest(
+                        "--schedule-enabled requires a schedule".into(),
+                    ));
+                }
+                body["schedule"]["enabled"] = json!(enabled);
+            }
+            (Method::POST, "/api/tasks".into(), Some(body), None)
         }
         TaskCommand::Update {
             id,
@@ -2752,32 +2900,66 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
             status,
             fields,
             clear_executor_agent,
+            clear_schedule,
+            clear_run_conversation,
+            clear_notify_channel,
             schedule_enabled,
-        } => (
-            Method::PATCH,
-            format!("/api/tasks/{}", task_path_id(&id)),
-            Some(build_task_body_with_timer(
+        } => {
+            let mut body = build_task_body_with_timer(
                 title.as_deref(),
                 &fields,
                 status.as_deref(),
                 clear_executor_agent,
                 schedule_enabled,
-            )?),
-            Some(id),
-        ),
+            )?;
+            if clear_schedule {
+                body["schedule"] = Value::Null;
+            }
+            if clear_notify_channel {
+                body["notify_channel_id"] = Value::Null;
+            }
+            if clear_run_conversation {
+                body["execution_conversation_id"] = Value::Null;
+            }
+            validate_task_patch(&body)?;
+            (
+                Method::PATCH,
+                format!("/api/tasks/{}", task_path_id(&id)),
+                Some(body),
+                Some(id),
+            )
+        }
         TaskCommand::Run {
             id,
             agent,
+            group,
+            conversation,
             instruction,
         } => (
             Method::POST,
             format!("/api/tasks/{}/runs", task_path_id(&id)),
-            Some(task_run_body(agent, instruction.as_deref())),
+            Some(task_run_body(
+                agent,
+                group,
+                conversation,
+                instruction.as_deref(),
+            )),
             Some(id),
         ),
-        TaskCommand::Runs { id } => (
-            Method::GET,
-            format!("/api/tasks/{}/runs", task_path_id(&id)),
+        TaskCommand::Runs { id, limit, before } => {
+            let mut path = format!(
+                "/api/tasks/{}/runs?limit={}",
+                task_path_id(&id),
+                limit.unwrap_or(100)
+            );
+            if let Some(cursor) = before {
+                path.push_str(&format!("&before={cursor}"));
+            }
+            (Method::GET, path, None, Some(id))
+        }
+        TaskCommand::Delete { id } => (
+            Method::DELETE,
+            format!("/api/tasks/{}", task_path_id(&id)),
             None,
             Some(id),
         ),
@@ -2790,17 +2972,30 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
         }
     };
     let (client, _child) = ApiClient::connect(cli).await?;
-    let result = client
-        .request::<Value>(method, &path, body)
-        .await
-        .map_err(|error| {
-            if let Some(id) = task_reference
-                && matches!(&error, AppError::Process(message) if message.starts_with("HTTP 404 "))
-            {
-                return AppError::Process(format!("task not found: {id}"));
-            }
-            error
-        })?;
+    if method == Method::PATCH
+        && let Some(patch) = body.as_mut()
+        && (patch["schedule"].is_object()
+            || patch.get("execution_conversation_id").is_some()
+            || patch.get("notify_channel_id").is_some()
+            || patch.get("executor_group_id").is_some_and(Value::is_string)
+            || patch.get("executor_agent_id").is_some_and(Value::is_string))
+    {
+        let current = client.request::<Value>(Method::GET, &path, None).await?;
+        merge_task_bindings(patch, &current);
+    }
+    let result = if method == Method::DELETE {
+        client.request_empty(method, &path, body).await
+    } else {
+        client.request::<Value>(method, &path, body).await
+    }
+    .map_err(|error| {
+        if let Some(id) = task_reference
+            && matches!(&error, AppError::Process(message) if message.starts_with("HTTP 404 "))
+        {
+            return AppError::Process(format!("task not found: {id}"));
+        }
+        error
+    })?;
     print_value(cli, &result)
 }
 
@@ -2836,6 +3031,8 @@ async fn run_cron(cli: &Cli, command: CronCommand) -> AppResult<()> {
                         "/api/cron",
                         Some(json!({
                             "agent_id": args.agent,
+                            "group_id": args.group,
+                            "notify_channel_id": args.notify_channel,
                             "source_conversation_id": args.conversation,
                             "schedule": args.schedule,
                             "prompt": prompt,
@@ -2850,17 +3047,23 @@ async fn run_cron(cli: &Cli, command: CronCommand) -> AppResult<()> {
                 (None, None) => None,
                 (prompt, file) => Some(read_prompt_input(prompt, file).await?),
             };
+            let mut body = json!({
+                "agent_id": args.agent,
+                "group_id": args.group,
+                "schedule": args.schedule,
+                "prompt": prompt,
+                "timezone_offset": args.timezone,
+            });
+            if args.notify_channel.is_some() || args.clear_notify_channel {
+                body["notify_channel_id"] = json!(args.notify_channel);
+            }
             print_value(
                 cli,
                 &client
                     .request::<Value>(
                         reqwest::Method::PATCH,
                         &format!("/api/cron/{}", args.task_id),
-                        Some(json!({
-                            "schedule": args.schedule,
-                            "prompt": prompt,
-                            "timezone_offset": args.timezone,
-                        })),
+                        Some(body),
                     )
                     .await?,
             )
@@ -3405,12 +3608,12 @@ mod tests {
     #[test]
     fn task_run_body_round_trips_run_request() {
         let agent_id = Uuid::new_v4();
-        let body = task_run_body(Some(agent_id), Some("Focus on totals"));
+        let body = task_run_body(Some(agent_id), None, None, Some("Focus on totals"));
         let request: crate::domain::RunTaskRequest = serde_json::from_value(body).unwrap();
         assert_eq!(request.agent_id, Some(agent_id));
         assert_eq!(request.instruction.as_deref(), Some("Focus on totals"));
         let request: crate::domain::RunTaskRequest =
-            serde_json::from_value(task_run_body(None, None)).unwrap();
+            serde_json::from_value(task_run_body(None, None, None, None)).unwrap();
         assert!(request.agent_id.is_none());
         assert!(request.instruction.is_none());
     }

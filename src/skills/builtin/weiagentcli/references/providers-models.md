@@ -10,7 +10,7 @@ weiagent --format json provider show PROVIDER_ID
 weiagent --format json model list PROVIDER_ID
 ```
 
-`provider list` is intentionally summarized. Use `show` for base URL, provider type, masked key state, model list, model configs, cache settings, and proxy assignment. API keys are never returned in plaintext by normal reads.
+`provider list` is intentionally summarized. Use `show` for base URL, provider type, masked key state, model list, model configs, cache settings, and proxy assignment. API keys are never returned in plaintext by normal reads. Use the locally registered `models` from `provider show` for agent creation. `model list` queries the remote provider and does not add returned models to the local configuration.
 
 ## Provider types
 

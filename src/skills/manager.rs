@@ -39,6 +39,14 @@ const BUILTIN_WEIAGENT_CLI_FILES: &[(&str, &str)] = &[
         include_str!("builtin/weiagentcli/references/agents.md"),
     ),
     (
+        "references/groups.md",
+        include_str!("builtin/weiagentcli/references/groups.md"),
+    ),
+    (
+        "references/channels.md",
+        include_str!("builtin/weiagentcli/references/channels.md"),
+    ),
+    (
         "references/providers-models.md",
         include_str!("builtin/weiagentcli/references/providers-models.md"),
     ),
@@ -3189,13 +3197,24 @@ mod tests {
             BUILTIN_WEIAGENT_CLI_SKILL
         );
         assert!(!skill_root.join("stale.txt").exists());
-        let (_, tasks_reference) = BUILTIN_WEIAGENT_CLI_FILES
-            .iter()
-            .find(|(path, _)| *path == "references/tasks.md")
-            .expect("task inbox reference must be bundled");
-        assert!(!tasks_reference.trim().is_empty());
-        assert!(BUILTIN_WEIAGENT_CLI_SKILL.contains("references/tasks.md"));
+        let references = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/skills/builtin/weiagentcli/references");
+        for entry in std::fs::read_dir(references).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "md") {
+                let relative =
+                    format!("references/{}", path.file_name().unwrap().to_string_lossy());
+                assert!(
+                    BUILTIN_WEIAGENT_CLI_FILES
+                        .iter()
+                        .any(|(name, _)| *name == relative),
+                    "missing built-in reference: {relative}"
+                );
+            }
+        }
         for (relative_path, content) in BUILTIN_WEIAGENT_CLI_FILES {
+            assert!(!content.trim().is_empty());
+            assert!(BUILTIN_WEIAGENT_CLI_SKILL.contains(relative_path));
             assert_eq!(
                 fs::read_to_string(skill_root.join(relative_path))
                     .await

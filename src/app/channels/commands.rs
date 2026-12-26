@@ -12,54 +12,90 @@ use crate::{
 use axum::extract::{Path, State};
 use uuid::Uuid;
 
-pub const HELP: &str = r#"╭━ 🧭 WeiAgent 指令卡 ━╮
-┃ 直接发消息 → 交给智能体
-┃ @智能体名 内容 → 指定智能体（可多个）
-┃ 核心命令中英文等价 · 英文不区分大小写
+fn command_card(group: bool, options: Option<&crate::domain::channels::FeishuOptions>) -> String {
+    let mut sections = Vec::new();
+    sections.push(
+        "╭━ 🧭 WeiAgent 指令卡 ━╮
+┃ 直接发消息 → 交给智能体",
+    );
+    if group {
+        sections.push("┃ @智能体名 内容 → 指定智能体（可多个）");
+    }
+    sections.push(
+        "┃ 核心命令中英文等价 · 英文不区分大小写
 ┃
-┣━ 💬 WeiAgent 会话
-┃ 「/new」「/新建」[名称] → 新建并切换
+┣━ 💬 WeiAgent 会话",
+    );
+    if options.is_none_or(|o| o.sessions) {
+        sections.push(
+            "┃ 「/new」「/新建」[名称] → 新建并切换
 ┃ 「/sessions」「/会话列表」 → 查看会话
-┃ 「/switch」「/切换」ID/名称 → 切换会话
-┃ 「/status」「/状态」 → 当前会话状态
-┃ 「/members」「/成员」 → 查看智能体群聊成员
-┃ 「/stop」「/停止」 → 停止当前任务
+┃ 「/switch」「/切换」ID/名称 → 切换会话",
+        );
+    }
+    sections.push("┃ 「/status」「/状态」 → 当前会话状态");
+    if group {
+        sections.push("┃ 「/members」「/成员」 → 查看主智能体和可 @ 的子智能体");
+    }
+    sections.push(
+        "┃ 「/stop」「/停止」 → 停止当前会话的执行
 ┃
 ┣━ 🛠 任务与队列
 ┃ 「/plan」「/规划」内容 → 先规划再执行
-┃ 「/goal」「/目标」内容 → 目标模式（最多 10000 次循环）
+┃ 「/goal」「/目标」内容 → 按设置的循环次数执行目标
 ┃ 「/goal」off → 关闭目标模式
 ┃ 「/queue」「/排队」 → 查看排队消息
 ┃ 「/guide」「/引导」[内容|#N] → 引导任务
 ┃ 「/remove」「/删除」#N → 移除排队消息
-┃ 「/compress」「/压缩」 → 压缩上下文
-┃ 「/shortcuts」「/快捷指令」 → 快捷项菜单
-┃
-┣━ 📝 任务收件箱
-┃ 「/task」「/任务」内容 → 记下一条任务
-┃ 「/tasks」「/任务列表」[manual|scheduled|todo|today|done|all] → 查看任务
+┃ 「/compress」「/压缩」 → 压缩上下文",
+    );
+    if options.is_none_or(|o| o.shortcuts) {
+        sections.push("┃ 「/shortcuts」「/快捷指令」 → 快捷项菜单");
+    }
+    sections.push(
+        "┃
+┣━ 📝 共享任务清单
+┃ 「/task」「/任务」内容 → 新建待办，不会自动执行
+┃ 「/tasks」「/任务列表」[视图] → 默认查看未完成待办
+┃ 待办：inbox 未完成 · done 已完成 · todo 全部待办
+┃ 手动：manual · manual_with_runs · manual_without_runs
+┃ 定时：scheduled · automatic · paused · ended
+┃ 跨类型：today 今日 · all 全部
 ┃ 「/done」「/完成」#编号 → 勾选待办事项
-┃ 「/reopen」「/重开」#编号 → 重新打开
-┃ 「/run」「/执行」#编号 → 执行手动或定时任务
-┃
-┣━ ⚙️ 扩展（仅英文）
+┃ 「/reopen」「/重开」#编号 → 重新打开待办
+┃ 「/run」「/执行」#编号 → 执行一次手动或定时任务，不改变定时规则
+┃",
+    );
+    if options.is_none_or(|o| o.shortcuts) {
+        sections.push(
+            "┣━ ⚙️ 扩展（仅英文）
 ┃ 「/skill」#编号|名称 内容 → 选择 Skill
 ┃ 「/mcp」#编号|名称 内容 → 选择 MCP
 ┃ 「/tool」#编号|名称 内容 → 选择工具
 ┃ 只发命令 → 查看已开启列表
 ┃ 再发第二条斜杠命令 → 选择并发送
-┃
-┣━ 🔐 审批
+┃",
+        );
+    }
+    if options.is_none_or(|o| o.approvals) {
+        sections.push(
+            "┣━ 🔐 审批
 ┃ 「/approvals」「/待审批」 → 查看待审批
 ┃ 「/approve」「/批准」ID → 批准操作
 ┃ 「/reject」「/拒绝」ID → 拒绝操作
-┃
-┣━ 💡 提示
+┃",
+        );
+    }
+    sections.push(
+        "┣━ 💡 提示
 ┃ 任务执行中，普通消息自动排队
 ┃ 「/guide」「/引导」#N 可引导排队消息
 ┃ // 开头可发送以 / 开头的普通文本
 ┃ 「/help」「/帮助」 → 查看本指令卡
-╰━━━━━━━━╯"#;
+╰━━━━━━━━╯",
+    );
+    sections.join("\n")
+}
 
 pub fn split_command(text: &str) -> Option<(&str, &str)> {
     let text = text.trim();
@@ -621,8 +657,8 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
     let view = match args.trim().to_ascii_lowercase().as_str() {
         "" | "inbox" | "收件箱" | "未完成" => AssistantTaskView::Inbox,
         "manual" | "手动任务" => AssistantTaskView::Manual,
-        "manual_with_runs" => AssistantTaskView::ManualWithRuns,
-        "manual_without_runs" => AssistantTaskView::ManualWithoutRuns,
+        "manual_with_runs" | "有执行记录" => AssistantTaskView::ManualWithRuns,
+        "manual_without_runs" | "从未执行" => AssistantTaskView::ManualWithoutRuns,
         "scheduled" | "定时任务" => AssistantTaskView::Scheduled,
         "paused" | "已暂停" => AssistantTaskView::Paused,
         "ended" | "已结束" => AssistantTaskView::Ended,
@@ -648,8 +684,8 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
         AssistantTaskView::Todo => "待办事项",
         AssistantTaskView::Automatic => "自动执行任务",
         AssistantTaskView::Today => "今日任务",
-        AssistantTaskView::Inbox => "任务收件箱",
-        AssistantTaskView::Done => "已完成任务",
+        AssistantTaskView::Inbox => "未完成待办",
+        AssistantTaskView::Done => "已完成待办",
         AssistantTaskView::All => "全部任务",
     };
     if tasks.is_empty() {
@@ -722,9 +758,38 @@ async fn switch_session(state: &AppState, channel: &Channel, conversation: Uuid)
     Ok(())
 }
 
+pub(super) fn channel_help(channel: &Channel, context: &str) -> String {
+    let group = matches!(channel.target, ChannelTarget::Group(_));
+    if let Some(f) = &channel.feishu
+        && context != f.chat_id
+    {
+        if context.starts_with("member:chat:") {
+            return "💬 当前权限仅支持文字对话和「/help」「/帮助」。".into();
+        }
+        let members = if group {
+            "\n「/members」「/成员」查看主智能体和可 @ 的子智能体"
+        } else {
+            ""
+        };
+        return format!(
+            "🧭 WeiAgent 指令卡\n「/plan」「/规划」内容\n「/stop」「/停止」当前会话{members}\n「/run」「/执行」#编号 执行一次手动或定时任务\n「/help」「/帮助」查看本指令卡"
+        );
+    }
+    command_card(group, channel.feishu.as_ref().map(|f| &f.options))
+}
+
 /// Channel-only controls are intercepted before the shared message executor.
 /// None means this is an ordinary message (including a shared composer shortcut).
 pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResult<Option<String>> {
+    control_with_context(state, channel, text, channel.destination()).await
+}
+
+pub(super) async fn control_with_context(
+    state: &AppState,
+    channel: &Channel,
+    text: &str,
+    context: &str,
+) -> AppResult<Option<String>> {
     let Some((raw_command, args)) = split_command(text) else {
         return Ok(None);
     };
@@ -734,12 +799,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
         ));
     };
     let reply = match command {
-        "/help" if matches!(channel.target, ChannelTarget::Agent(_)) => HELP
-            .lines()
-            .filter(|line| !line.contains("@智能体名") && !line.contains("/members"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        "/help" => HELP.into(),
+        "/help" => channel_help(channel, context),
         "/approvals" => {
             let approvals = pending_approvals(state, channel.conversation_id).await?;
             if approvals.is_empty() {
@@ -887,17 +947,23 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 ));
             };
             let group = state.store.get_group(id).await?;
-            let items = state
-                .store
-                .list_agents()
-                .await?
+            let agents = state.store.list_agents().await?;
+            let lead = agents
+                .iter()
+                .find(|a| a.id == group.coordinator_agent_id)
+                .ok_or(AppError::NotFound)?;
+            let items = agents
                 .iter()
                 .filter(|a| group.member_ids.contains(&a.id))
                 .map(|a| format!("• @{}\nID：{}", a.name, a.id))
                 .collect::<Vec<_>>()
                 .join("\n\n");
             format!(
-                "👥 WeiAgent 群聊中的智能体\n\n{items}\n\n指定智能体 → @智能体名 消息内容\n同名时可用 @智能体ID 区分。"
+                "👥 {}\n\n主智能体：{}（直接发消息）\nID：{}\n\n子智能体（{} 位）\n{items}\n\n指定子智能体 → @智能体名 消息内容\n同名时可用 @智能体ID 区分。",
+                group.name,
+                lead.name,
+                lead.id,
+                group.member_ids.len()
             )
         }
         "/status" => {
@@ -1039,7 +1105,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 })
                 .await?;
             format!(
-                "✅ 已记下任务 #{}\n\n{}\n\n查看 → 「/tasks」\n完成 → 「/done」#{}",
+                "✅ 已添加待办 #{}\n\n{}\n\n查看 → 「/tasks」\n完成 → 「/done」#{}",
                 task.seq, task.title, task.seq
             )
         }
@@ -1094,7 +1160,10 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                     } else {
                         "执行结束后会在这里通知你。"
                     };
-                    format!("🤖 已交给 AI 执行任务\n\n执行编号：{}\n{notice}", run.id)
+                    format!(
+                        "🤖 已开始执行任务 #{reference}，定时规则不变。\n\n执行编号：{}\n{notice}",
+                        run.id
+                    )
                 }
             }
         }
@@ -1245,8 +1314,9 @@ mod tests {
 
     #[test]
     fn help_is_a_readable_command_card() {
-        assert!(HELP.starts_with("╭━"));
-        assert!(HELP.ends_with("╰━━━━━━━━╯"));
+        let help = command_card(true, None);
+        assert!(help.starts_with("╭━"));
+        assert!(help.ends_with("╰━━━━━━━━╯"));
         for pair in [
             "「/help」「/帮助」",
             "「/new」「/新建」",
@@ -1260,7 +1330,7 @@ mod tests {
             "「/approve」「/批准」",
             "「/reject」「/拒绝」",
         ] {
-            assert!(HELP.contains(pair), "{pair}");
+            assert!(help.contains(pair), "{pair}");
         }
         for extension in [
             "扩展（仅英文）",
@@ -1269,10 +1339,10 @@ mod tests {
             "「/tool」",
             "只发命令 → 查看已开启列表",
         ] {
-            assert!(HELP.contains(extension), "{extension}");
+            assert!(help.contains(extension), "{extension}");
         }
         for no_alias in ["/技能", "/MCP服务", "/工具", "/steer"] {
-            assert!(!HELP.contains(no_alias), "{no_alias}");
+            assert!(!help.contains(no_alias), "{no_alias}");
         }
     }
 
@@ -1287,7 +1357,7 @@ mod tests {
             Some(("/GUIDE", "inspect the login flow"))
         );
         assert!(guidance_command("/steer inspect the login flow").is_none());
-        assert!(!HELP.contains("/steer"));
+        assert!(!command_card(true, None).contains("/steer"));
     }
 
     #[test]

@@ -9,6 +9,7 @@ Use this reference for Agent lifecycle, behavior, tool settings, MCP access, Ski
 ```bash
 weiagent --format json agent list
 weiagent --format json agent show AGENT_ID
+weiagent --format json agent conversations AGENT_ID
 ```
 
 The normal `show` response contains compact Agent metadata. Read only the section needed for the current task:
@@ -32,54 +33,64 @@ Resolve an ID from the list by exact name when possible. Do not guess UUIDs.
 
 ## Create and edit an Agent
 
-Small metadata changes can use flags. Avatar colors must be six-digit hex values such as `#22c55e`; the icon/color combination must be unique:
+### Resolve the agent before creating it
+
+1. Run `agent list`. Inspect the returned names, descriptions, model and avatar pairs. Reuse an existing agent when that is what the user meant. If names collide, compare IDs and roles. The list uses `model` and `builtin`. Agent detail and write documents use `model_id` and detail exposes `is_builtin`.
+2. Run `provider list` and `provider show PROVIDER_ID`. Choose a registered chat model from that provider's **models** array. If asked to use the same model as another agent, read its `model_provider_id` and `model_id`. If the choice is unresolved, present the matching options. A remote `model list` result alone does not register a model. An `openai_images` provider is for the image tool only.
+3. Supply a nonblank name and a concrete description of expertise. The coordinator uses member names and descriptions for delegation. Write operational behavior into workspace instructions. For example, a weekly report specialist should know the inputs, output format and how to handle missing evidence.
+4. Choose an unused icon and color pair. Presets are `bot`, `sparkles`, `zap`, `heart`, `star`, `smile`, `crown`, `brain`, `compass`. Use a quoted six-digit hex color. Omitting both uses `bot` and `#22c55e`, which may already be taken. Colors compare case-insensitively. On a collision refresh the list and change an unspecified part of the pair. Respect explicit choices.
+5. Enable only requested capabilities. Use the commands below to inspect effective settings after saving. Creating an agent does not add it to a group, schedule a task or bind a channel.
+
+### Create once, then verify
+
+For a simple agent, substitute a real provider UUID, registered model ID and free avatar pair:
 
 ```bash
-weiagent agent create --name "NAME" --description "DESCRIPTION" \
-  --provider-id PROVIDER_ID --model MODEL_ID
-weiagent agent edit AGENT_ID --name "NEW_NAME" --model MODEL_ID
-# Add --full to agent edit when the complete post-edit document is needed.
-weiagent agent edit AGENT_ID --model MODEL_ID --full
+weiagent --format json agent create --name "周报整理" --description "按项目汇总本周进展、风险和下一步" --provider-id PROVIDER_ID --model MODEL_ID --avatar-icon compass --avatar-color "#06b6d4"
+weiagent --format json agent show AGENT_ID
 ```
 
-For a complete document, use `--file`:
+For a specialist with a profile, use a JSON document **instead of** a second create. Example `AGENT.json`:
 
 ```json
 {
   "agent": {
-    "name": "NAME",
-    "description": "DESCRIPTION",
+    "name": "周报整理",
+    "description": "按项目汇总本周进展、风险和下一步",
     "model_provider_id": "PROVIDER_ID",
     "model_id": "MODEL_ID",
-    "avatar_icon": "bot",
-    "avatar_color": "#22c55e"
+    "avatar_icon": "compass",
+    "avatar_color": "#06b6d4"
   },
   "workspace": {
-    "personality": "PERSONALITY",
-    "memory": "MEMORY",
-    "instructions": "INSTRUCTIONS"
-  },
-  "tools": {},
-  "mcp": {"servers": [], "tools": []},
-  "skills": {"skills": [], "groups": []}
+    "personality": "简洁、准确，面向项目负责人。",
+    "memory": "",
+    "instructions": "根据用户提供的材料按项目列出进展、风险、负责人和下一步。标明缺失信息，不推测未提供的数据。"
+  }
 }
 ```
 
 ```bash
-weiagent agent create --file AGENT.json
-weiagent agent create --file AGENT.json --full
-weiagent agent edit AGENT_ID --file AGENT.json
+weiagent --format json agent create --file AGENT.json --full
+weiagent --format json agent show AGENT_ID --full
 ```
 
-Creation returns the new Agent ID and changed sections by default. Add `--full` when the complete post-creation document is needed. Delete an Agent with:
+Default create/edit output contains `agent_id` and `changed`. With `--full`, read `agent.id`. Verify model, workspace and effective permissions. Pass this UUID to [groups](groups.md) or [tasks](tasks.md) only when requested.
+
+Optional aggregate sections are `tools`, `mcp`, `skills` (plural). Each takes its override document or a settings wrapper containing `overrides`. Separate `--profile-file`, `--tools-file`, `--mcp-file` and `--skills-file` take precedence over their corresponding sections. Explicit metadata flags override file values. Omit untouched sections. Empty override documents can clear existing choices. Never copy another agent's memory or grants just to match a model.
+
+Creation applies metadata first, then workspace, tools, MCP and Skills. If a later write fails, the CLI attempts to remove the new agent. On cleanup failure it reports the partial agent ID. Check the list and saved sections before retrying. An edit can leave earlier changes applied.
+
+### Change an existing agent
 
 ```bash
-weiagent agent delete AGENT_ID
+weiagent --format json agent edit AGENT_ID --name "NEW_NAME"
+weiagent --format json agent edit AGENT_ID --provider-id PROVIDER_ID --model MODEL_ID --full
+weiagent --format json agent edit AGENT_ID --file CHANGES.json
+weiagent --format json agent delete AGENT_ID
 ```
 
-Creation applies the top-level Agent first and then applies any supplied profile, tools, MCP, and Skill documents. If a subdocument fails, the CLI attempts to remove the newly created Agent and returns the error. If cleanup also fails, the error includes the Agent ID for inspection and cleanup. Editing a complete document uses the same section boundaries; it does not mean that omitted sections should be invented.
-
-Separate files are also supported: `--profile-file`, `--tools-file`, `--mcp-file`, and `--skills-file`. The CLI reads and checks all supplied local subdocuments before applying requests. Tools, MCP, and Skill sections accept either an override object or their complete read response (the CLI extracts `overrides`). A server-side rejection during editing can leave earlier sections applied: re-read changed sections before retrying.
+Use deletion only when requested. It removes that agent's conversations and workspace and prunes subagent memberships. The built-in agent cannot be deleted. For a lead agent, first resolve replacement leads for every affected group with the user. Inspect task executors and channel bindings before deletion and report any that need repair afterward.
 
 ## Profile and behavior
 
