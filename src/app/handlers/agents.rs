@@ -59,6 +59,8 @@ pub async fn delete_agent(
             "built-in agents cannot be deleted".to_string(),
         ));
     }
+    // Check before stopping any work. The delete transaction checks again.
+    state.store.ensure_not_group_coordinator(agent_id).await?;
     let conversation_ids = state.store.list_conversation_ids(agent_id).await?;
     for conversation_id in conversation_ids {
         state

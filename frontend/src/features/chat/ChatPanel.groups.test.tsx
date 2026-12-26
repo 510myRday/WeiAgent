@@ -358,6 +358,6 @@ test('switches direct and group conversations with separate unread counts', asyn
   render(panel({ mode: 'agents', onModeChange, chatUnreadCount: 2, groupUnreadCount: 3 }));
   const tabs = within(await screen.findByRole('tablist', { name: 'Chats' }));
   expect(tabs.getByRole('tab', { name: /Direct\s*2/ })).toHaveAttribute('aria-selected', 'true');
-  fireEvent.click(tabs.getByRole('tab', { name: /Group chats\s*3/ }));
+  fireEvent.click(tabs.getByRole('tab', { name: /Agent groups\s*3/ }));
   expect(onModeChange).toHaveBeenCalledWith('groups');
 });

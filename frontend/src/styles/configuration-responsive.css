@@ -17,13 +17,6 @@
 
   .agent-config-details {
     padding-left: 0;
-    border-left: 0;
-  }
-
-  .terminal-tool-settings-v2 .setting-row,
-  .runtime-card__body {
-    align-items: stretch;
-    flex-direction: column;
   }
 
   .terminal-tool-settings-v2 .setting-row > input,
@@ -104,12 +97,6 @@
   .terminal-tool-settings-v2.is-agent-scope .basic-settings-card .setting-row + .setting-row {
     grid-template-columns: 1fr;
     padding: 14px 0;
-    border-left: 0;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .terminal-tool-settings-v2.is-agent-scope .basic-settings-card .setting-row:last-child {
-    border-bottom: 0;
   }
 
   .terminal-tool-settings-v2.is-agent-scope {

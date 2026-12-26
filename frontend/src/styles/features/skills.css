@@ -22,7 +22,6 @@
 
 .skills-conflict-list {
   margin-top: 8px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .skills-conflict-heading {
@@ -124,7 +123,6 @@
 
 .skills-orphan-list {
   margin-top: 8px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .skills-orphan-item {
@@ -220,7 +218,6 @@
   color: var(--color-text);
   font-size: var(--font-size-caption);
   text-transform: none;
-  border-top: 1px solid transparent;
 }
 
 .skills-group-heading:has(.skills-group-toggle:hover) { background: var(--surface-subtle); }
@@ -425,6 +422,7 @@
 }
 
 .skills-row-description small {
+  max-width: var(--prose-width);
   color: var(--color-muted);
   font-size: var(--font-size-ui);
   line-height: var(--line-height-normal);
@@ -492,12 +490,10 @@
 }
 .skills-embedded .main-back-button { display: none; }
 
-.skills-agent-group { border-bottom: 1px solid var(--border-subtle); }
 .skills-agent-group__header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; background: var(--surface-subtle); }
 .skills-agent-group__toggle { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--color-text); cursor: pointer; }
 .skills-agent-group__toggle strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skills-agent-group__toggle span { color: var(--color-muted); font-size: var(--font-size-caption); }
-.skills-agent-group__toggle::after { content: ''; flex: 1 1 auto; min-width: 18px; margin-left: 4px; border-top: 1px dashed var(--border-strong); }
 .skills-agent-group__actions { display: inline-flex; align-items: center; gap: 6px; }
 
 .skills-detail-stack {
@@ -588,7 +584,7 @@
   position: absolute;
   right: 12px;
   color: var(--color-muted);
-  font-size: 11px;
+  font-size: var(--font-size-caption);
   font-weight: var(--font-weight-medium);
   text-align: right;
 }
@@ -646,7 +642,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--color-muted);
-  font-size: 11px;
+  font-size: var(--font-size-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -695,7 +691,6 @@
   min-width: 0;
   min-height: 42px;
   padding: 0 14px;
-  border-bottom: 1px solid var(--border-subtle);
   background: color-mix(in srgb, var(--surface-pane) 72%, var(--surface-main));
   color: var(--color-muted);
   font-size: var(--font-size-caption);
@@ -716,7 +711,7 @@
   padding: 16px;
   overflow: auto;
   color: var(--color-text-soft);
-  font: var(--font-size-caption) / 1.55 var(--font-mono);
+  font: var(--font-size-ui) / var(--line-height-normal) var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -796,7 +791,7 @@
 
 .skills-settings-source__label {
   color: var(--color-text-soft);
-  font-weight: 600;
+  font-weight: var(--font-weight-emphasis);
 }
 
 .skills-settings-source code {
@@ -868,6 +863,7 @@
 }
 
 .skills-import-panel > p {
+  max-width: var(--prose-width);
   margin-top: -2px;
 }
 
@@ -935,7 +931,7 @@
 
 .skills-empty-state strong {
   color: var(--color-text-soft);
-  font-weight: 600;
+  font-weight: var(--font-weight-emphasis);
 }
 
 .skills-empty-state span {
@@ -947,7 +943,6 @@
   display: grid;
   gap: 8px;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .skills-import-tasks--dialog {
@@ -956,7 +951,6 @@
 
 .skills-import-tasks--dialog .skills-import-tasks {
   padding: 0;
-  border-bottom: 0;
 }
 
 .skills-download-icon {
@@ -1008,7 +1002,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--color-muted);
-  font-size: 11px;
+  font-size: var(--font-size-caption);
   text-overflow: ellipsis;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -1019,7 +1013,7 @@
   justify-content: space-between;
   gap: 8px;
   color: var(--color-muted);
-  font-size: 11px;
+  font-size: var(--font-size-caption);
 }
 
 .skills-import-task__current {
@@ -1027,7 +1021,7 @@
   overflow: hidden;
   color: var(--color-text-soft);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11px;
+  font-size: var(--font-size-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

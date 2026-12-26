@@ -1,7 +1,8 @@
 use crate::{
     app::{AppState, channels::weixin},
     domain::channels::{
-        Channel, ChannelLogin, ChannelResponse, SaveChannelRequest, default_base_url,
+        Channel, ChannelKind, ChannelLogin, ChannelResponse, ChannelTarget, SaveChannelRequest,
+        default_base_url,
     },
     error::{AppError, AppResult},
 };
@@ -23,20 +24,28 @@ fn login_terminal(status: &str) -> bool {
 }
 
 pub async fn response(state: &AppState, c: Channel) -> AppResult<ChannelResponse> {
-    let group = state.store.get_group(c.group_id).await.ok();
+    let (agent_name, group_name) = match c.target {
+        ChannelTarget::Agent(id) => (state.store.get_agent(id).await.ok().map(|a| a.name), None),
+        ChannelTarget::Group(id) => (None, state.store.get_group(id).await.ok().map(|g| g.name)),
+    };
     let conversation = state.store.get_conversation(c.conversation_id).await.ok();
     let valid = state
         .store
-        .group_for_conversation(c.conversation_id)
+        .channel_conversation_target(c.conversation_id)
         .await?
-        .is_some_and(|g| g.id == c.group_id);
+        == Some(c.target);
     let (pending, failed) = state.store.channel_queue_counts(c.id).await?;
     let inbound_queue = state.store.channel_input_queue(c.id, 10).await?;
     Ok(ChannelResponse {
         id: c.id,
-        kind: "weixin",
+        kind: c.kind,
+        configured: c.configured(),
+        feishu_app_id: c.feishu.as_ref().map(|f| f.app_id.clone()),
+        feishu_options: c.feishu.as_ref().map(|f| f.options.clone()),
+        notifications_enabled: c.notifications_enabled(),
+        connected: c.bound(),
         name: c.name,
-        group_id: c.group_id,
+        target: c.target,
         conversation_id: c.conversation_id,
         enabled: c.enabled,
         status: if !valid {
@@ -47,9 +56,10 @@ pub async fn response(state: &AppState, c: Channel) -> AppResult<ChannelResponse
             c.status
         },
         last_error: c.last_error,
-        connected: !c.token.is_empty(),
+
         binding_valid: valid,
-        group_name: group.map(|g| g.name),
+        agent_name,
+        group_name,
         conversation_title: conversation.map(|v| v.title),
         pending_messages: pending,
         failed_messages: failed,
@@ -83,31 +93,40 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<Vec<ChannelRe
     Ok(Json(result))
 }
 
-async fn validate(state: &AppState, request: &SaveChannelRequest) -> AppResult<()> {
+async fn validate(state: &AppState, request: &SaveChannelRequest) -> AppResult<ChannelTarget> {
     if request.name.trim().is_empty() || request.name.chars().count() > 80 {
         return Err(AppError::BadRequest("渠道名称需要 1–80 个字符".into()));
     }
+    let target = match (request.agent_id, request.group_id) {
+        (Some(id), None) => ChannelTarget::Agent(id),
+        (None, Some(id)) => ChannelTarget::Group(id),
+        _ => return Err(AppError::BadRequest("请选择一个智能体或智能体群聊".into())),
+    };
     if state
         .store
-        .group_for_conversation(request.conversation_id)
+        .channel_conversation_target(request.conversation_id)
         .await?
-        .is_none_or(|g| g.id != request.group_id)
+        != Some(target)
     {
-        return Err(AppError::BadRequest("请选择该群聊中的有效会话".into()));
+        return Err(AppError::BadRequest(
+            "请选择属于当前绑定对象的 WeiAgent 会话".into(),
+        ));
     }
-    Ok(())
+    Ok(target)
 }
 
 pub async fn create(
     State(state): State<AppState>,
     Json(request): Json<SaveChannelRequest>,
 ) -> AppResult<Json<ChannelResponse>> {
-    validate(&state, &request).await?;
+    let target = validate(&state, &request).await?;
     let now = Utc::now();
     let channel = Channel {
+        kind: request.kind.unwrap_or_default(),
+        feishu: None,
         id: Uuid::new_v4(),
         name: request.name.trim().to_string(),
-        group_id: request.group_id,
+        target,
         conversation_id: request.conversation_id,
         enabled: request.enabled,
         status: "disconnected".into(),
@@ -134,12 +153,28 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(request): Json<SaveChannelRequest>,
 ) -> AppResult<Json<ChannelResponse>> {
-    validate(&state, &request).await?;
+    let target = validate(&state, &request).await?;
     let channel = state
         .store
         .update_channel(id, move |c| {
+            if request.kind.is_some_and(|kind| kind != c.kind) {
+                return Err(AppError::BadRequest("不能修改渠道类型".into()));
+            }
+            if let Some(f) = c.feishu.as_mut()
+                && request.enabled != c.enabled
+            {
+                f.generation = Uuid::new_v4();
+                f.pair_hash.clear();
+                f.attempts_left = 0;
+                c.status = if request.enabled {
+                    "connecting"
+                } else {
+                    "paused"
+                }
+                .into();
+            }
             c.name = request.name.trim().to_string();
-            c.group_id = request.group_id;
+            c.target = target;
             c.conversation_id = request.conversation_id;
             c.enabled = request.enabled;
             Ok(())
@@ -177,6 +212,9 @@ fn local_tokens(channels: &[Channel]) -> Vec<String> {
         .iter()
         .rev()
         .filter_map(|channel| {
+            if channel.kind != ChannelKind::Weixin {
+                return None;
+            }
             let token = channel.token.trim();
             (!token.is_empty() && seen.insert(token.to_string())).then(|| token.to_string())
         })
@@ -196,6 +234,9 @@ pub async fn login(
             .map_err(|_| AppError::BadRequest("连接参数格式无效".into()))?
     };
     let current = state.store.get_channel(id).await?;
+    if current.kind != ChannelKind::Weixin {
+        return Err(AppError::BadRequest("仅微信支持扫码登录".into()));
+    }
     let bind_owner_mode = request
         .bind_owner_mode
         .as_deref()

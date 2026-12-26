@@ -1,7 +1,7 @@
 use super::*;
 use chrono::Utc;
 
-pub(super) async fn channel_test_state() -> (
+pub(in crate::app) async fn channel_test_state() -> (
     AppState,
     crate::domain::groups::ChatGroup,
     crate::domain::channels::Channel,
@@ -20,8 +20,10 @@ pub(super) async fn channel_test_state() -> (
     let created = crate::app::handlers::channels::create(
         axum::extract::State(state.clone()),
         axum::Json(crate::domain::channels::SaveChannelRequest {
+            kind: None,
             name: "WeChat".into(),
-            group_id: group.id,
+            agent_id: None,
+            group_id: Some(group.id),
             conversation_id: conversation.id,
             enabled: true,
         }),
@@ -2235,7 +2237,7 @@ async fn long_reply_only_quotes_its_first_chunk() {
         channel.conversation_id,
         group.coordinator_agent_id,
         ChatRole::Assistant,
-        "长消息".repeat(2_000),
+        "长消息".repeat(20_000),
     );
     reply.status = crate::domain::ChatMessageStatus::Done;
     state
@@ -2375,13 +2377,18 @@ async fn manual_task_persists_and_clears_its_result_channel_without_a_schedule()
     assert_eq!(task["notify_channel_id"], json!(channel.id));
     let path = format!("/api/tasks/{}", task["seq"]);
     let (status, _) = json_api_request(
-        &app, "PATCH", &path, Some(json!({"notify_channel_id": Uuid::new_v4()})),
-    ).await;
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"notify_channel_id": Uuid::new_v4()})),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (_, saved) = json_api_request(&app, "PATCH", &path, Some(json!({"notes":"Review"}))).await;
     assert_eq!(saved["notify_channel_id"], json!(channel.id));
 
-    let (status, run) = json_api_request(&app, "POST", &format!("{path}/runs"), Some(json!({}))).await;
+    let (status, run) =
+        json_api_request(&app, "POST", &format!("{path}/runs"), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{run}");
     assert_eq!(run["notify_channel_id"], json!(channel.id));
     let delivery = tokio::time::timeout(Duration::from_secs(10), async {
@@ -2391,13 +2398,22 @@ async fn manual_task_persists_and_clears_its_result_channel_without_a_schedule()
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap();
-    assert_eq!(delivery.id, format!("task-run:{}:0", run["id"].as_str().unwrap()));
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        delivery.id,
+        format!("task-run:{}:0", run["id"].as_str().unwrap())
+    );
     assert!(delivery.text.contains("Manual review"));
 
     let (status, cleared) = json_api_request(
-        &app, "PATCH", &path, Some(json!({"notify_channel_id": null})),
-    ).await;
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"notify_channel_id": null})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(cleared["notify_channel_id"].is_null());
     let (_, run) = json_api_request(&app, "POST", &format!("{path}/runs"), Some(json!({}))).await;
@@ -2421,13 +2437,21 @@ async fn cron_manual_run_only_notifies_the_selected_channel_and_can_clear_it() {
     assert!(task["notify_channel_id"].is_null());
     let id = Uuid::parse_str(task["id"].as_str().unwrap()).unwrap();
     let path = format!("/api/cron/{id}");
-    let (status, _) =
-        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": Uuid::new_v4()})))
-            .await;
+    let (status, _) = json_api_request(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"notify_channel_id": Uuid::new_v4()})),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, saved) =
-        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": channel.id})))
-            .await;
+    let (status, saved) = json_api_request(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"notify_channel_id": channel.id})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(saved["notify_channel_id"], json!(channel.id));
     let run = || async {
@@ -2447,23 +2471,63 @@ async fn cron_manual_run_only_notifies_the_selected_channel_and_can_clear_it() {
         .unwrap();
     };
     run().await;
-    let delivery = state.store.next_channel_delivery(channel.id).await.unwrap().unwrap();
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(delivery.text.contains("reply by"));
     assert!(!delivery.text.contains("private prompt"));
     assert_eq!(delivery.context_token, channel.context_token);
-    assert!(state.store.next_channel_delivery(other.id).await.unwrap().is_none());
-    state.store.finish_channel_delivery(channel.id, delivery.id, true).await.unwrap();
+    assert!(
+        state
+            .store
+            .next_channel_delivery(other.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    state
+        .store
+        .finish_channel_delivery(channel.id, delivery.id, true)
+        .await
+        .unwrap();
 
-    let (status, cleared) =
-        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": null}))).await;
+    let (status, cleared) = json_api_request(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"notify_channel_id": null})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(cleared["notify_channel_id"].is_null());
     run().await;
-    assert!(state.store.next_channel_delivery(channel.id).await.unwrap().is_none());
-    assert!(state.store.next_channel_delivery(other.id).await.unwrap().is_none());
+    assert!(
+        state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        state
+            .store
+            .next_channel_delivery(other.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
-    let (status, _) =
-        json_api_request(&app, "PATCH", &path, Some(json!({"notify_channel_id": other.id}))).await;
+    let (status, _) = json_api_request(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"notify_channel_id": other.id})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     state.store.delete_channel(other.id).await.unwrap();
     let task = state.store.get_scheduled_task(id).await.unwrap();
@@ -2489,8 +2553,12 @@ async fn cron_failures_respect_channel_changes_and_keep_diagnostics_private() {
     let id = Uuid::parse_str(task["id"].as_str().unwrap()).unwrap();
     let claim = || async {
         let execution = Uuid::new_v4();
-        let task =
-            state.store.claim_scheduled_task_now(id, Utc::now(), execution).await.unwrap().unwrap();
+        let task = state
+            .store
+            .claim_scheduled_task_now(id, Utc::now(), execution)
+            .await
+            .unwrap()
+            .unwrap();
         (task, execution)
     };
     let fail = async |task: crate::domain::ScheduledTask, execution| {
@@ -2519,7 +2587,14 @@ async fn cron_failures_respect_channel_changes_and_keep_diagnostics_private() {
         .await
         .unwrap();
     fail(task, execution).await;
-    assert!(state.store.next_channel_delivery(channel.id).await.unwrap().is_none());
+    assert!(
+        state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     state
         .store
@@ -2539,7 +2614,14 @@ async fn cron_failures_respect_channel_changes_and_keep_diagnostics_private() {
     .await;
     assert_eq!(status, StatusCode::OK);
     fail(task, execution).await;
-    assert!(state.store.next_channel_delivery(channel.id).await.unwrap().is_none());
+    assert!(
+        state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let (status, _) = json_api_request(
         &app,
@@ -2551,7 +2633,229 @@ async fn cron_failures_respect_channel_changes_and_keep_diagnostics_private() {
     assert_eq!(status, StatusCode::OK);
     let (task, execution) = claim().await;
     fail(task, execution).await;
-    let delivery = state.store.next_channel_delivery(channel.id).await.unwrap().unwrap();
+    let delivery = state
+        .store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(delivery.text.contains("执行失败"));
     assert!(!delivery.text.contains("private"));
+}
+
+#[tokio::test]
+async fn channel_bindings_require_one_target_and_a_conversation_owned_by_it() {
+    use crate::app::handlers::channels::create;
+    use crate::domain::channels::SaveChannelRequest;
+    let (state, group, channel) = channel_test_state().await;
+    let coordinator = group.coordinator_agent_id;
+    let personal = state
+        .store
+        .create_conversation(
+            coordinator,
+            CreateConversationRequest {
+                title: Some("Personal".into()),
+            },
+        )
+        .await
+        .unwrap();
+    for (agent_id, group_id, conversation_id) in [
+        (None, None, personal.id),
+        (Some(coordinator), Some(group.id), channel.conversation_id),
+        (Some(coordinator), None, channel.conversation_id),
+        (Some(group.member_ids[0]), None, personal.id),
+        (None, Some(group.id), personal.id),
+    ] {
+        let result = create(
+            axum::extract::State(state.clone()),
+            axum::Json(SaveChannelRequest {
+                kind: None,
+                name: "invalid".into(),
+                agent_id,
+                group_id,
+                conversation_id,
+                enabled: true,
+            }),
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::BadRequest(_))));
+    }
+    let response = create(axum::extract::State(state.clone()), axum::Json(serde_json::from_value(json!({
+        "name": "Personal", "agent_id": coordinator, "conversation_id": personal.id, "enabled": true,
+    })).unwrap())).await.unwrap().0;
+    let output = serde_json::to_value(&response).unwrap();
+    assert_eq!(output["agent_id"], coordinator.to_string());
+    assert!(output.get("group_id").is_none());
+    assert!(response.binding_valid);
+    let direct = state.store.get_channel(response.id).await.unwrap();
+    let sessions = crate::app::channels::commands::control(&state, &direct, "/sessions")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(sessions.contains("Personal"));
+    assert!(!sessions.contains(&channel.conversation_id.to_string()));
+    assert!(
+        crate::app::channels::commands::control(
+            &state,
+            &direct,
+            &format!("/switch {}", channel.conversation_id)
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn wechat_direct_binding_routes_messages_commands_and_notifications_to_one_agent() {
+    use crate::app::{channels::commands, handlers::channels::update};
+    use crate::domain::channels::{ChannelTarget, SaveChannelRequest};
+    let (state, group, old) = channel_test_state().await;
+    let agent_id = group.member_ids[0];
+    let conversation = state
+        .store
+        .create_conversation(
+            agent_id,
+            CreateConversationRequest {
+                title: Some("Direct".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let updated = update(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(old.id),
+        axum::Json(SaveChannelRequest {
+            kind: Some(old.kind),
+            name: old.name,
+            agent_id: Some(agent_id),
+            group_id: None,
+            conversation_id: conversation.id,
+            enabled: true,
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert!(updated.binding_valid && updated.connected && updated.group_name.is_none());
+    assert_eq!(
+        updated.agent_name.unwrap(),
+        state.store.get_agent(agent_id).await.unwrap().name
+    );
+    let direct = state.store.get_channel(old.id).await.unwrap();
+    assert_eq!(direct.target, ChannelTarget::Agent(agent_id));
+    assert_eq!(direct.token, old.token);
+    for (command, expected) in [
+        ("/status", "智能体单聊"),
+        ("/members", "单个智能体"),
+        ("/new Another", "Another"),
+    ] {
+        assert!(
+            commands::control(&state, &direct, command)
+                .await
+                .unwrap()
+                .unwrap()
+                .contains(expected)
+        );
+    }
+    let new = state.store.get_channel(old.id).await.unwrap();
+    assert_ne!(new.conversation_id, conversation.id);
+    assert_eq!(
+        state
+            .store
+            .channel_conversation_target(new.conversation_id)
+            .await
+            .unwrap(),
+        Some(direct.target)
+    );
+    commands::control(&state, &new, &format!("/switch {}", conversation.id))
+        .await
+        .unwrap();
+    let text = "@someone hello";
+    state
+        .store
+        .receive_channel_inputs(
+            old.id,
+            old.token,
+            "next".into(),
+            vec![channel_input("direct", text)],
+        )
+        .await
+        .unwrap();
+    crate::app::channels::process_inbox(&state, old.id)
+        .await
+        .unwrap();
+    let inputs = state.store.pending_channel_inputs(old.id).await.unwrap();
+    let run = state
+        .run_manager
+        .wait_for_terminal(inputs[0].run_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(run.agent_id, Some(agent_id));
+    assert_eq!(run.conversation_id, conversation.id);
+    assert!(
+        state
+            .store
+            .read_conversation_messages(conversation.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| m.content == text)
+    );
+    crate::app::channels::process_inbox(&state, old.id)
+        .await
+        .unwrap();
+    assert!(
+        state
+            .store
+            .next_channel_delivery(old.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    state
+        .store
+        .queue_task_result(old.id, Uuid::new_v4(), "done".into(), true)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn weixin_measures_the_ilink_body_and_keeps_long_replies_together() {
+    use crate::domain::channels::delivery::{
+        parts,
+        weixin::{base_info, request_body, text_item},
+    };
+    let (_, _, c) = channel_test_state().await;
+    let size = |i, s: &str| {
+        let mut body = request_body(
+            &c,
+            &format!("reply:test:{i}"),
+            &c.context_token,
+            if i == 0 { "12345" } else { "" },
+            text_item(s),
+        );
+        body["base_info"] = base_info();
+        body.to_string().len()
+    };
+    let plan = |s: &str| parts(&c, "reply:test", s, "", "12345").unwrap();
+    let exact = "x".repeat(150 * 1024 - size(0, ""));
+    assert_eq!(plan(&exact), [exact.as_str()]);
+    assert_eq!(plan(&format!("{exact}x")).len(), 2);
+    let paragraph = "长消息🦞👨‍👩‍👧‍👦".repeat(2500);
+    for sep in ["\n\n", "\n"] {
+        let text = format!("{paragraph}{sep}{paragraph}");
+        let messages = plan(&text);
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].ends_with(sep));
+        assert_eq!(
+            messages
+                .iter()
+                .map(|s| s.split_once('\n').unwrap().1)
+                .collect::<String>(),
+            text
+        );
+        for (i, part) in messages.iter().enumerate() {
+            assert!(size(i, part) <= 150 * 1024);
+        }
+    }
 }

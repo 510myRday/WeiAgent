@@ -666,11 +666,39 @@ export type GroupDispatch = {
   updated_at: string;
 };
 
+export type FeishuMember = {
+  open_id: string;
+  private: boolean;
+  chats: string[];
+  execute: boolean;
+};
+
+export type FeishuOptions = {
+  members: FeishuMember[];
+  notification_target: 'owner' | 'groups' | 'both';
+  notification_chats: string[];
+  group_mode: 'off' | 'fixed' | 'chat' | 'topic';
+  allowed_chats: string[];
+  chat_labels?: Record<string, string>;
+  cards: boolean;
+  progress: boolean;
+  approvals: boolean;
+  notifications: boolean;
+  sessions: boolean;
+  shortcuts: boolean;
+};
+
 export type ChatChannel = {
   id: string;
-  kind: 'weixin';
+  kind: 'weixin' | 'feishu';
+  configured?: boolean;
+  feishu_app_id?: string | null;
+  feishu_options?: FeishuOptions | null;
+  notifications_enabled?: boolean;
   name: string;
-  group_id: string;
+  group_id?: string | null;
+  agent_id?: string | null;
+  agent_name?: string | null;
   conversation_id: string;
   enabled: boolean;
   status: string;
@@ -701,7 +729,7 @@ export type ChatChannel = {
   last_sent_at: string | null;
 };
 
-export type ChatChannelPayload = Pick<ChatChannel, 'name' | 'group_id' | 'conversation_id' | 'enabled'>;
+export type ChatChannelPayload = Pick<ChatChannel, 'name' | 'agent_id' | 'group_id' | 'conversation_id' | 'enabled'> & { kind?: ChatChannel['kind'] };
 
 export type ChannelConnectOptions = {
   bind_owner_mode?: 'self' | 'other';

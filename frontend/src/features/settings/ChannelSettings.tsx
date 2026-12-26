@@ -1,32 +1,69 @@
 import '../../styles/features/channels.css';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, LoaderCircle, Plus, QrCode, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ChevronDown, Ellipsis, LoaderCircle, Plus, QrCode, RefreshCw, Trash2 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { connectChannel, createConversation, deleteChannel, disconnectChannel, listChannels, listConversations, listGroups, retryChannelMessages, saveChannel, submitChannelPin } from '../../api';
-import type { ChatChannel, ChatChannelPayload, ChatGroup, Conversation } from '../../types';
-import { Button, Dialog, EmptyState, FormField, useFeedback } from '../../components/ui';
+import { connectChannel, createConversation, deleteChannel, disconnectChannel, listAgents, listChannels, listConversations, listGroups, retryChannelMessages, saveChannel, submitChannelPin } from '../../api';
+import type { Agent, ChatChannel, ChatChannelPayload, ChatGroup, Conversation } from '../../types';
+import { Button, Dialog, EmptyState, FormField, IconButton, PaneHeader, useFeedback } from '../../components/ui';
 import { usePolling } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useConfirmClose } from '../../hooks/useConfirmClose';
 import { useI18n } from '../../i18n';
 import { userErrorMessage } from '../../utils/userError';
+import { FeishuDialog } from './FeishuDialog';
+import { ChannelCommandGuide } from './ChannelCommandGuide';
+import { executorValue, parseTaskExecutor } from '../../utils/executor';
+import { BindingSessionField, BindingTargetField, ChannelBinding, FeishuRoutingSummary } from './ChannelBinding';
 import { CHANNEL_TYPES } from './channelTypes';
 
-const EMPTY_FORM: ChatChannelPayload = { name: '', group_id: '', conversation_id: '', enabled: true };
-const COMMANDS = [
-  ['@成员名 内容', 'mention'], ['/help · /帮助', 'help'],
-  ['/new · /新建 [名称]', 'new'], ['/sessions · /会话列表', 'sessions'], ['/switch · /切换 ID/名称', 'switch'],
-  ['/status · /状态', 'status'], ['/members · /成员', 'members'], ['/stop · /停止', 'stop'],
-  ['/queue · /排队', 'queue'], ['/guide · /引导 [内容|#N]', 'guide'], ['/remove · /删除 #N', 'remove'],
-  ['/compress · /压缩', 'compress'], ['/plan · /规划 内容', 'plan'], ['/goal · /目标 内容', 'goal'], ['/shortcuts · /快捷指令', 'shortcuts'],
-  ['/skill #编号|名称 内容', 'skill'], ['/mcp #编号|名称 内容', 'mcp'], ['/tool #编号|名称 内容', 'tool'],
-  ['/approvals · /待审批', 'approvals'], ['/approve · /批准 ID', 'approve'], ['/reject · /拒绝 ID', 'reject'],
-] as const;
+const EMPTY_FORM: ChatChannelPayload = { name: '', conversation_id: '', enabled: true };
+
+function bindingIds(channel: ChatChannel) {
+  return channel.group_id ? { group_id: channel.group_id } : { agent_id: channel.agent_id };
+}
+
+function ChannelActivity({ channel }: { channel: ChatChannel }) {
+  const { t, locale } = useI18n();
+  const [open, setOpen] = useState(false);
+  const id = useId();
+
+  function timestamp(value: string | null) {
+    if (!value) return t('channels.noActivity');
+    return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+  }
+
+  return <>
+    <Button size="sm" variant="ghost" className="channel-activity-toggle" aria-expanded={open}
+      aria-controls={id} onClick={() => setOpen(!open)} icon={<ChevronDown size={14} />}>
+      {t('channels.activityTitle')}
+    </Button>
+    <dl id={id} hidden={!open} className="channel-activity">
+      <div><dt>{t('channels.lastReceived')}</dt><dd>{timestamp(channel.last_received_at)}</dd></div>
+      <div><dt>{t('channels.lastSent')}</dt><dd>{timestamp(channel.last_sent_at)}</dd></div>
+      <div><dt>{t('channels.pending')}</dt><dd>{channel.pending_messages}</dd></div>
+      <div><dt>{t('channels.queuedInputs')}</dt><dd>{channel.inbound_queue.total}</dd></div>
+    </dl>
+  </>;
+}
+
+function ChannelExtraActions({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return <>
+    <IconButton className="channel-more" size="sm" label={t('ux.more')} aria-controls={id}
+      aria-expanded={open} active={open} onClick={() => setOpen(!open)}>
+      <Ellipsis size={17} />
+    </IconButton>
+    <div id={id} className="channel-extra-actions">{children}</div>
+  </>;
+}
 
 export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const { toast, confirm } = useFeedback();
   const [channels, setChannels] = useState<ChatChannel[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -35,12 +72,17 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
   const [selectedKind, setSelectedKind] = useState<ChatChannel['kind']>('weixin');
   const [editor, setEditor] = useSessionState<{ id?: string } | null>('channel-editor', null);
   const [form, setForm] = useSessionState<ChatChannelPayload>('channel-form', EMPTY_FORM);
+  const scope = executorValue(form.agent_id, form.group_id);
+  const hasTarget = form.group_id ? groups.some((g) => g.id === form.group_id) : agents.some((a) => a.id === form.agent_id);
   const [sessions, setSessions] = useState<Conversation[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState('');
   const [newTitle, setNewTitle] = useSessionState('channel-new-title', '');
   const [sessionsRetry, setSessionsRetry] = useState(0);
   const [formError, setFormError] = useState('');
+  const [feishuId, setFeishuId] = useState('');
+  const feishuChannel = channels.find((c) => c.id === feishuId);
+  const feishuEditor = form.kind === 'feishu';
   const [loginId, setLoginId] = useState('');
   const [qrImage, setQrImage] = useState('');
   const [qrError, setQrError] = useState(false);
@@ -65,9 +107,9 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
     if (refreshFlight.current) return;
     refreshFlight.current = true;
     try {
-      const [next, nextGroups] = await Promise.all([listChannels(), listGroups()]);
+      const [next, nextGroups, nextAgents] = await Promise.all([listChannels(), listGroups(), listAgents()]);
       if (!alive.current) return;
-      setChannels(next); setGroups(nextGroups); setLoadError('');
+      setChannels(next); setGroups(nextGroups); setAgents(nextAgents); setLoadError('');
     } catch (cause) {
       if (alive.current && initial) setLoadError(userErrorMessage(cause, { summary: t('channels.loadFailed') }));
     } finally { refreshFlight.current = false; if (alive.current) setLoading(false); }
@@ -82,16 +124,16 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
 
   useEffect(() => {
     let cancelled = false;
-    setSessions([]); setSessionsError('');
-    if (!editor || !form.group_id) return;
+    setSessions([]); setSessionsError(''); setSessionsLoading(false);
+    if (!editor || !hasTarget) return;
     setSessionsLoading(true);
-    listConversations(`group:${form.group_id}`).then((next) => {
+    listConversations(scope).then((next) => {
       if (cancelled) return;
       setSessions(next);
     }).catch((cause) => { if (!cancelled) setSessionsError(userErrorMessage(cause, { summary: t('channels.sessionsFailed') })); })
       .finally(() => { if (!cancelled) setSessionsLoading(false); });
     return () => { cancelled = true; };
-  }, [editor, form.group_id, t, sessionsRetry]);
+  }, [editor, scope, hasTarget, t, sessionsRetry]);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,7 +149,9 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
 
   function openEditor(channel?: ChatChannel) {
     setTypePickerOpen(false);
-    setForm(channel ? { name: channel.name, group_id: channel.group_id, conversation_id: channel.conversation_id, enabled: channel.enabled } : { ...EMPTY_FORM, name: t('channels.defaultName') });
+    const kind = channel?.kind ?? selectedKind;
+    const initial = kind === 'feishu' ? { ...EMPTY_FORM, kind, name: t('channels.feishuDefault') } : { ...EMPTY_FORM, name: t('channels.defaultName') };
+    setForm(channel ? { kind, name: channel.name, ...bindingIds(channel), conversation_id: channel.conversation_id, enabled: channel.enabled } : initial);
     setNewTitle(''); setFormError(''); setEditor(channel ? { id: channel.id } : {});
   }
 
@@ -121,18 +165,19 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (busy || !editor) return;
+    if (!editor || !canSave) return;
     setBusy('save'); setFormError('');
     try {
       let conversationId = form.conversation_id;
       if (conversationId === '__new__') {
-        const created = await createConversation(`group:${form.group_id}`, { title: newTitle.trim() || t('channels.defaultSession') });
+        const created = await createConversation(scope, { title: newTitle.trim() || t(feishuEditor ? 'channels.feishuSession' : 'channels.defaultSession') });
         conversationId = created.id;
         // Keep the created ID if saving the channel fails; retrying must not create another conversation.
         setSessions((current) => [created, ...current]); setForm((current) => ({ ...current, conversation_id: conversationId }));
       }
       const saved = await saveChannel({ ...form, name: form.name.trim(), conversation_id: conversationId }, editor.id);
       setChannels((current) => [...current.filter((c) => c.id !== saved.id), saved]);
+      if (!editor.id && saved.kind === 'feishu') setFeishuId(saved.id);
       setEditor(null); toast.success(t('channels.saved'));
     } catch (cause) { setFormError(userErrorMessage(cause, { summary: t('channels.saveFailed') })); }
     finally { if (alive.current) setBusy(''); }
@@ -156,77 +201,69 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
     });
   }
 
-  function timestamp(value: string | null) {
-    if (!value) return t('channels.noActivity');
-    return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
-  }
-
   const editorBusy = busy === 'save';
   const requestEditorClose = useConfirmClose(() => {
     const original = channels.find((channel) => channel.id === editor?.id);
-    return original ? form.name !== original.name || form.group_id !== original.group_id || form.conversation_id !== original.conversation_id : Boolean(form.group_id || form.conversation_id || newTitle || form.name !== t('channels.defaultName'));
+    return original ? form.name !== original.name || scope !== executorValue(original.agent_id, original.group_id) || form.conversation_id !== original.conversation_id : Boolean(scope || form.conversation_id || newTitle || form.name !== t(feishuEditor ? 'channels.feishuDefault' : 'channels.defaultName'));
   }, editorBusy, () => setEditor(null));
-  const needsGroup = !editor?.id && !loading && !loadError && groups.length === 0;
-  const canSave = Boolean(form.name.trim() && form.group_id && form.conversation_id && !sessionsLoading && !sessionsError && !busy);
+  const needsTarget = !loading && !loadError && !agents.length && !groups.length;
+  const bindingHint = editor?.id
+    ? (feishuEditor ? 'channels.editFeishuHint' : 'channels.editHint')
+    : (feishuEditor ? 'channels.feishuEditor' : 'channels.editorDescription');
+  const canSave = Boolean(form.name.trim() && hasTarget
+    && (form.conversation_id === '__new__' || sessions.some((item) => item.id === form.conversation_id))
+    && !sessionsLoading && !sessionsError && !busy);
   return (
     <div className="channel-page">
-      <details className="form-card channel-guide">
-        <summary><span>{t('channels.guideTitle')}<span className="channel-scope-badge">{t('channels.allChannels')}</span></span><ChevronDown size={16} /></summary>
-        <p>{t('channels.guideDescription')}</p>
-        <div className="channel-command-list">{COMMANDS.map(([command, key]) => <div key={key}><code>{command}</code><span>{t(`channels.commands.${key}`)}</span></div>)}</div>
-        <p className="channel-guide-note">{t('channels.guideNote')}</p>
-      </details>
-
-      {channels.length > 0 && <div className="channel-section-heading">
-        <h3>{t('channels.listTitle')}</h3>
+      <ChannelCommandGuide />
+      {channels.length > 0 && <PaneHeader variant="section" title={t('channels.listTitle')} actions={
         <Button variant="primary" icon={<Plus size={16} />} onClick={() => setTypePickerOpen(true)} disabled={loading || Boolean(busy) || Boolean(loadError)}>{t('channels.add')}</Button>
-      </div>}
+      } />}
       {loading ? <div className="channel-loading" role="status"><LoaderCircle size={20} className="is-spinning" />{t('channels.loading')}</div>
         : loadError ? <div className="form-card channel-error" role="alert"><p>{loadError}</p><Button onClick={() => void refresh(true)}>{t('common.retry')}</Button></div>
           : channels.length === 0 ? <div className="form-card channel-empty"><EmptyState title={t('channels.emptyTitle')} description={t('channels.emptyDescription')} action={<Button variant="primary" icon={<Plus size={16} />} onClick={() => setTypePickerOpen(true)}>{t('channels.add')}</Button>} /></div>
             : <div className="channel-groups">{CHANNEL_TYPES.map((type) => {
               const typeChannels = channels.filter((channel) => channel.kind === type.kind);
               if (!typeChannels.length) return null;
-              return <section className="channel-group" key={type.kind} aria-label={t(type.label)}>
-                <div className="channel-group-heading"><div><img className="channel-brand-icon" src={type.iconSrc} alt="" /><h3>{t(type.label)}</h3><span>{t('channels.connectionCount', { count: typeChannels.length })}</span></div></div>
+              return <section className="form-card channel-group" key={type.kind} aria-label={t(type.label)}>
+                <div className="channel-group-heading">
+                  <img className="channel-brand-icon" src={type.iconSrc} alt="" />
+                  <h3>{t(type.label)}</h3>
+                  <span>{t('channels.connectionCount', { count: typeChannels.length })}</span>
+                </div>
                 <div className="channel-list">{typeChannels.map((channel) => (
-              <article className="form-card channel-card" key={channel.id} aria-label={channel.name}>
-                <div className="channel-card-heading">
-                  <h4 className="channel-identity">{channel.name}</h4>
-                  <span className={`channel-status channel-status-${channel.status}`}>{t(`channels.states.${channel.status}`, undefined, t('common.unknown'))}</span>
-                </div>
-                <div className={`channel-binding${channel.binding_valid ? '' : ' is-invalid'}`}>
-                  <div className="channel-binding-target"><span>{t('channels.group')}</span><strong>{channel.group_name ?? t('channels.deletedGroup')}</strong></div>
-                  <span className="channel-binding-arrow" aria-hidden="true">→</span>
-                  <div className="channel-binding-target"><span>{t('channels.session')}</span><strong>{channel.conversation_title ?? t('channels.deletedSession')}</strong></div>
-                </div>
-                {channel.last_error ? <p className="channel-inline-error" role="status">{channel.last_error}</p> : null}
-                <details className="channel-details"><summary>{t('channels.activityTitle')}<ChevronDown size={15} /></summary><dl className="channel-activity"><div><dt>{t('channels.lastReceived')}</dt><dd>{timestamp(channel.last_received_at)}</dd></div><div><dt>{t('channels.lastSent')}</dt><dd>{timestamp(channel.last_sent_at)}</dd></div><div><dt>{t('channels.pending')}</dt><dd>{channel.pending_messages}</dd></div><div><dt>{t('channels.queuedInputs')}</dt><dd>{channel.inbound_queue.total}</dd></div></dl></details>
-                {channel.inbound_queue.total > 0 ? <section className="channel-queue" aria-label={t('channels.queueTitle')}>
-                  <div className="channel-queue-heading"><strong>{t('channels.queueTitle')}</strong><span>{t('channels.queueTotal', { count: channel.inbound_queue.total })}</span></div>
-                  <ol className="channel-queue-list">
-                    {channel.inbound_queue.items.map((item, index) => <li className="channel-queue-item" key={item.key}>
-                      <span className="channel-queue-index" aria-hidden="true">{index + 1}</span>
-                      <span className="channel-queue-preview" title={item.preview || t('channels.queueAttachmentOnly')}>{item.preview || t('channels.queueAttachmentOnly')}</span>
-                      {item.attachment_count > 0 ? <span className="channel-queue-attachments">{t('channels.queueAttachments', { count: item.attachment_count })}</span> : null}
-                    </li>)}
-                  </ol>
-                  {channel.inbound_queue.total > channel.inbound_queue.items.length ? <p className="channel-queue-more">{t('channels.queueMore', { count: channel.inbound_queue.total - channel.inbound_queue.items.length })}</p> : null}
-                </section> : null}
-                <div className="channel-card-footer">
-                  <div className="channel-actions">
-                    <Button onClick={() => openEditor(channel)} disabled={Boolean(busy)}>{t('channels.editBinding')}</Button>
-                    {channel.connected ? <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void action(channel.id, () => saveChannel({ name: channel.name, group_id: channel.group_id, conversation_id: channel.conversation_id, enabled: !channel.enabled }, channel.id))}>{t(channel.enabled ? 'channels.pause' : 'channels.resume')}</Button> : null}
-                    {channel.failed_messages > 0 ? <Button disabled={Boolean(busy)} onClick={() => void action(channel.id, () => retryChannelMessages(channel.id))}>{t('channels.retryMessages', { count: channel.failed_messages })}</Button> : null}
-                  </div>
-                  <div className="channel-actions">
-                    {channel.connected ? <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.disconnectTitle'), message: t('channels.disconnectDescription'), confirmLabel: t('channels.disconnect'), tone: 'danger' })) await action(channel.id, () => disconnectChannel(channel.id)); })()}>{t('channels.disconnect')}</Button> : null}
-                    <Button variant={channel.connected && channel.status !== 'expired' ? 'secondary' : 'primary'} icon={busy === channel.id ? <LoaderCircle size={15} className="is-spinning" /> : null} disabled={Boolean(busy) || !channel.binding_valid} onClick={() => openLogin(channel)}>{t(channel.connected ? 'channels.reconnect' : 'channels.connect')}</Button>
-                    <Button variant="danger" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.deleteTitle'), message: t('channels.deleteDescription'), confirmLabel: t('common.delete'), tone: 'danger' })) await action(channel.id, () => deleteChannel(channel.id)); })()}>{t('channels.delete')}</Button>
-                  </div>
-                </div>
-              </article>
-            ))}</div></section>;
+                  <article className="channel-card" key={channel.id} aria-label={channel.name}>
+                    <div className="channel-card-heading">
+                      <h4 className="channel-identity">{channel.name}</h4>
+                      <span className={`channel-status channel-status-${channel.status}`}>{t(`channels.states.${channel.status}`, undefined, t('common.unknown'))}</span>
+                    </div>
+                    <ChannelBinding channel={channel} />
+                    <FeishuRoutingSummary channel={channel} />
+                    <div className="channel-row-actions">
+                      <Button size="sm" onClick={() => openEditor(channel)} disabled={Boolean(busy)}>{t('channels.editBinding')}</Button>
+                      <Button size="sm" variant={channel.connected && channel.status !== 'expired' ? 'secondary' : 'primary'} icon={busy === channel.id ? <LoaderCircle size={15} className="is-spinning" /> : null} disabled={Boolean(busy) || !channel.binding_valid} onClick={() => channel.kind === 'feishu' ? setFeishuId(channel.id) : openLogin(channel)}>{t(channel.kind === 'feishu' ? 'channels.feishuConnect' : channel.connected ? 'channels.reconnect' : 'channels.connect')}</Button>
+                      <ChannelExtraActions>
+                        {(channel.configured ?? channel.connected) ? <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => void action(channel.id, () => saveChannel({ name: channel.name, ...bindingIds(channel), conversation_id: channel.conversation_id, enabled: !channel.enabled }, channel.id))}>{t(channel.enabled ? 'channels.pause' : 'channels.resume')}</Button> : null}
+                        {(channel.configured ?? channel.connected) ? <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.disconnectTitle'), message: t('channels.disconnectDescription'), confirmLabel: t('channels.disconnect'), tone: 'danger' })) await action(channel.id, () => disconnectChannel(channel.id)); })()}>{t('channels.disconnect')}</Button> : null}
+                        <IconButton size="sm" variant="ghost" className="channel-delete" label={t('channels.delete')} disabled={Boolean(busy)} onClick={() => void (async () => { if (await confirm({ title: t('channels.deleteTitle'), message: t('channels.deleteDescription'), confirmLabel: t('common.delete'), tone: 'danger' })) await action(channel.id, () => deleteChannel(channel.id)); })()}><Trash2 size={15} /></IconButton>
+                      </ChannelExtraActions>
+                    </div>
+                    {channel.last_error ? <p className="channel-inline-error" role="status">{channel.last_error}</p> : null}
+                    {channel.failed_messages > 0 && <div className="channel-retry"><Button size="sm" disabled={Boolean(busy)} onClick={() => void action(channel.id, () => retryChannelMessages(channel.id))}>{t('channels.retryMessages', { count: channel.failed_messages })}</Button></div>}
+                    <ChannelActivity channel={channel} />
+                    {channel.inbound_queue.total > 0 ? <section className="channel-queue" aria-label={t('channels.queueTitle')}>
+                      <div className="channel-queue-heading"><strong>{t('channels.queueTitle')}</strong><span>{t('channels.queueTotal', { count: channel.inbound_queue.total })}</span></div>
+                      <ol className="channel-queue-list">
+                        {channel.inbound_queue.items.map((item, index) => <li className="channel-queue-item" key={item.key}>
+                          <span className="channel-queue-index" aria-hidden="true">{index + 1}</span>
+                          <span className="channel-queue-preview" title={item.preview || t('channels.queueAttachmentOnly')}>{item.preview || t('channels.queueAttachmentOnly')}</span>
+                          {item.attachment_count > 0 ? <span className="channel-queue-attachments">{t('channels.queueAttachments', { count: item.attachment_count })}</span> : null}
+                        </li>)}
+                      </ol>
+                      {channel.inbound_queue.total > channel.inbound_queue.items.length ? <p className="channel-queue-more">{t('channels.queueMore', { count: channel.inbound_queue.total - channel.inbound_queue.items.length })}</p> : null}
+                    </section> : null}
+                  </article>
+                ))}</div></section>;
             })}</div>}
       <Dialog open={typePickerOpen} title={t('channels.add')} description={t('channels.chooseType')} closeLabel={t('common.close')} onClose={() => setTypePickerOpen(false)} footer={<><Button onClick={() => setTypePickerOpen(false)}>{t('common.cancel')}</Button><Button variant="primary" onClick={() => openEditor()}>{t('channels.configureBinding')}</Button></>}>
         <fieldset className="channel-type-picker"><legend>{t('channels.type')}</legend>{CHANNEL_TYPES.map((type) => <label className={`channel-type-option${selectedKind === type.kind ? ' is-selected' : ''}`} key={type.kind}>
@@ -236,31 +273,43 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
       </Dialog>
       <Dialog
         open={editor !== null}
-        title={t(editor?.id ? 'channels.editTitle' : 'channels.addWechat')}
-        description={needsGroup ? undefined : t('channels.editorDescription')}
+        title={t(editor?.id ? 'channels.editTitle' : feishuEditor ? 'channels.addFeishu' : 'channels.addWechat')}
+        description={needsTarget ? undefined : t(bindingHint)}
         closeLabel={t('common.close')}
         onClose={editorBusy ? undefined : () => void requestEditorClose()}
         closeOnBackdrop={false}
         busy={editorBusy}
         footer={<>
           <Button disabled={editorBusy} onClick={() => void requestEditorClose()}>{t('common.cancel')}</Button>
-          {needsGroup
+          {needsTarget
             ? onCreateGroup && <Button variant="primary" onClick={onCreateGroup}>{t('group.create')}</Button>
             : <Button variant="primary" form="channel-form" type="submit" disabled={!canSave} icon={editorBusy ? <LoaderCircle size={15} className="is-spinning" /> : null}>{t('common.save')}</Button>}
         </>}
       >
-        {needsGroup ? <p>{t('channels.noGroups')}</p> : (
+        {needsTarget ? <p>{t('channels.noTargets')}</p> : (
           <form id="channel-form" className="form-grid" onSubmit={(event) => void save(event)}>
             <FormField label={t('channels.name')} htmlFor="channel-name" required><input id="channel-name" value={form.name} maxLength={80} required disabled={editorBusy} onChange={(event) => setForm({ ...form, name: event.target.value })} /></FormField>
-            <FormField label={t('channels.group')} htmlFor="channel-group" required><select id="channel-group" value={form.group_id} required disabled={editorBusy} onChange={(event) => setForm({ ...form, group_id: event.target.value, conversation_id: '' })}><option value="">{t('channels.selectGroup')}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></FormField>
-            {groups.length === 0 ? <div className="inline-status"><p>{t('channels.noGroups')}</p>{onCreateGroup ? <Button onClick={onCreateGroup}>{t('group.create')}</Button> : null}</div> : null}
-            <FormField label={t('channels.session')} htmlFor="channel-session" required hint={t('channels.sessionHint')}><select id="channel-session" value={form.conversation_id} required disabled={!form.group_id || sessionsLoading || editorBusy} onChange={(event) => setForm({ ...form, conversation_id: event.target.value })}><option value="">{t(sessionsLoading ? 'channels.loading' : 'channels.selectSession')}</option>{sessions.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}<option value="__new__">{t('channels.newSession')}</option></select></FormField>
+            <BindingTargetField agents={agents} groups={groups} value={scope} disabled={editorBusy} onCreateGroup={onCreateGroup}
+              onChange={(value) => {
+                const next = parseTaskExecutor(value);
+                setForm({
+                  name: form.name, kind: form.kind, enabled: form.enabled, conversation_id: '',
+                  ...(next?.kind === 'group' ? { group_id: next.id } : { agent_id: next?.id }),
+                });
+                setFormError('');
+                setNewTitle('');
+              }} />
+            <BindingSessionField key={scope} value={form.conversation_id}
+              choices={sessions} disabled={!hasTarget || editorBusy}
+              loading={sessionsLoading} hint={t(feishuEditor ? 'channels.feishuSessionHint' : 'channels.sessionHint')}
+              onChange={(id) => setForm({ ...form, conversation_id: id })} />
             {sessionsError ? <div className="page-recovery" role="alert"><span>{sessionsError}</span><Button type="button" onClick={() => setSessionsRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
-            {form.conversation_id === '__new__' ? <FormField label={t('channels.sessionName')} htmlFor="channel-session-name"><input id="channel-session-name" value={newTitle} maxLength={80} placeholder={t('channels.defaultSession')} disabled={editorBusy} onChange={(event) => setNewTitle(event.target.value)} /></FormField> : null}
+            {form.conversation_id === '__new__' ? <FormField label={t('channels.sessionName')} htmlFor="channel-session-name"><input id="channel-session-name" value={newTitle} maxLength={80} placeholder={t(feishuEditor ? 'channels.feishuSession' : 'channels.defaultSession')} disabled={editorBusy} onChange={(event) => setNewTitle(event.target.value)} /></FormField> : null}
             {formError ? <p className="channel-inline-error" role="alert">{formError}</p> : null}
           </form>
         )}
       </Dialog>
+      {feishuChannel && <FeishuDialog key={feishuChannel.id} channel={feishuChannel} onClose={() => setFeishuId('')} onSaved={(saved) => setChannels((current) => current.map((c) => c.id === saved.id ? saved : c))} />}
       <Dialog open={Boolean(loginId && loginChannel)} title={t('channels.loginTitle')} description={t('channels.loginDescription')} closeLabel={t('common.close')} onClose={() => setLoginId('')} size="sm">
         {loginChannel?.connected && loginStatus === 'connected' && !freshLogin ? <div className="channel-login-result" role="status"><h3>{t('channels.loginSuccess')}</h3><p>{t('channels.loginSuccessHint')}</p><Button variant="primary" onClick={() => setLoginId('')}>{t('common.close')}</Button></div>
           : loginSetup || loginRejected || alreadyBound ? <div className="channel-login">

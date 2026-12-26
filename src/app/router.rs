@@ -55,6 +55,14 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             put(channels::update).delete(channels::delete),
         )
         .route("/api/channels/{id}/login", post(channels::login))
+        .route(
+            "/api/channels/{id}/feishu/connect",
+            post(crate::app::channels::feishu::connect),
+        )
+        .route(
+            "/api/channels/{id}/feishu/pair",
+            post(crate::app::channels::feishu::pair),
+        )
         .route("/api/channels/{id}/pin", post(channels::pin))
         .route("/api/channels/{id}/disconnect", post(channels::disconnect))
         .route("/api/channels/{id}/retry", post(channels::retry))
@@ -92,12 +100,20 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             "/api/conversations/{conversation_id}/group-stop",
             post(groups::stop),
         )
-        .route("/api/quick-notes", get(quick_notes::list).post(quick_notes::create))
+        .route(
+            "/api/quick-notes",
+            get(quick_notes::list).post(quick_notes::create),
+        )
         .route(
             "/api/quick-notes/{id}",
-            get(quick_notes::read).put(quick_notes::update).delete(quick_notes::delete),
+            get(quick_notes::read)
+                .put(quick_notes::update)
+                .delete(quick_notes::delete),
         )
-        .route("/api/tasks", get(tasks::list_tasks).post(tasks::create_task))
+        .route(
+            "/api/tasks",
+            get(tasks::list_tasks).post(tasks::create_task),
+        )
         .route("/api/tasks/summary", get(tasks::task_summary))
         .route(
             "/api/tasks/{task_id}",
@@ -109,7 +125,10 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             "/api/tasks/{task_id}/runs",
             get(tasks::list_task_runs).post(tasks::start_task_run),
         )
-        .route("/api/tasks/{task_id}/cancel", post(tasks::cancel_running_task_run))
+        .route(
+            "/api/tasks/{task_id}/cancel",
+            post(tasks::cancel_running_task_run),
+        )
         .route(
             "/api/tasks/{task_id}/runs/{run_id}/cancel",
             post(tasks::cancel_task_run),

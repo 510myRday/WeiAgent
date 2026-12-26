@@ -483,7 +483,7 @@ export function IpProxySettings({
         <ProxyMetric
           icon={<Gauge size={17} />}
           label={t('ipProxy.averageLatency')}
-          value={averageLatency == null ? '--' : `${averageLatency} ms`}
+          value={averageLatency == null ? '--' : `${averageLatency}\u00a0ms`}
           tone="warning"
         />
       </section>}

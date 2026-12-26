@@ -1024,25 +1024,28 @@ async fn manual_tasks_reject_checkoff_and_allow_cancellation() {
 
 #[tokio::test]
 async fn task_run_with_group_executor_uses_group_conversation() {
-    let (app, agent_id, provider_id, _) = test_app().await;
+    let (app, coordinator_id, _, _) = test_app().await;
+    let (_, agents) = json_api_request(&app, "GET", "/api/agents", None).await;
+    let builtin = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["is_builtin"] == true)
+        .unwrap();
     let (status, group) = json_api_request(
         &app,
         "POST",
         "/api/groups",
-        Some(json!({"name": "Ops group", "member_ids": [agent_id]})),
+        Some(json!({
+            "name": "Ops group",
+            "coordinator_agent_id": coordinator_id,
+            "member_ids": [builtin["id"]]
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(group["coordinator_agent_id"], json!(coordinator_id));
     let group_id = group["id"].as_str().unwrap().to_string();
-    let coordinator_id = group["coordinator_agent_id"].as_str().unwrap().to_string();
-    let (status, _) = json_api_request(
-        &app,
-        "PUT",
-        &format!("/api/agents/{coordinator_id}"),
-        Some(json!({"model_provider_id": provider_id, "model_id": "test-model"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
 
     let (status, created) = json_api_request(
         &app,
@@ -2857,6 +2860,7 @@ async fn group_test_state() -> (
             None,
             crate::domain::groups::SaveGroupRequest {
                 name: "Collaboration".into(),
+                coordinator_agent_id: Some(coordinator.id),
                 member_ids: vec![member.id, second.id],
             },
         )
@@ -3599,6 +3603,7 @@ async fn group_delegate_materializes_workspace_images_for_chat_members() {
             None,
             crate::domain::groups::SaveGroupRequest {
                 name: "Image group".into(),
+                coordinator_agent_id: Some(coordinator.id),
                 member_ids: vec![member_id],
             },
         )
@@ -4128,6 +4133,7 @@ async fn cron_rebinding_cannot_invalidate_its_source_conversation() {
 }
 
 mod channels;
+pub(super) use channels::channel_test_state;
 
 #[tokio::test]
 async fn automatic_task_claims_once_and_reuses_only_the_selected_conversation() {

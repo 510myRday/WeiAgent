@@ -4,6 +4,7 @@ import { listChannels, listConversations } from '../../api';
 import { Button, FormField, PaneHeader } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import type { TaskRule, TaskSchedule } from '../../types';
+import { channelName, feishuNotificationTarget } from '../settings/channelTypes';
 import { ScheduleTimeFields } from '../scheduling/ScheduleTimeFields';
 import { defaultRule, formatTaskTime, fromLocalInput, toLocalInput } from './taskPresentation';
 
@@ -142,12 +143,14 @@ export function TaskNotificationField({ value, disabled, onChange }: {
 }) {
   const { t } = useI18n();
   const { options: channels, retry } = useTaskOptions(listChannels);
+  const feishu = channels.find((c) => c.id === value)?.feishu_options;
+  const hint = feishu ? t('channels.access.notice', { target: feishuNotificationTarget(feishu, t) }) : undefined;
   return <>
-    <FormField label={t('tasks.plan.notify')}>
+    <FormField label={t('tasks.plan.notify')} hint={hint}>
       <select disabled={disabled} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
         <option value="">{t('scheduling.notifyOff')}</option>
         {value && !channels.some((c) => c.id === value) && <option disabled value={value}>{t('scheduling.unavailableChannel')}</option>}
-        {channels.map((c) => <option key={c.id} disabled={!c.connected || !c.binding_valid || !c.enabled} value={c.id}>{c.name}</option>)}
+        {channels.map((c) => <option key={c.id} disabled={!c.connected || !c.binding_valid || !c.enabled || c.notifications_enabled === false} value={c.id}>{channelName(c, t)}</option>)}
       </select>
     </FormField>
     {retry}

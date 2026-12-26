@@ -1,16 +1,201 @@
 pub(crate) mod attachments;
+pub(crate) mod delivery;
 pub(crate) mod text;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    #[default]
+    Weixin,
+    Feishu,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupMode {
+    #[default]
+    Off,
+    Fixed,
+    Chat,
+    Topic,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationTarget {
+    #[default]
+    Owner,
+    Groups,
+    Both,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FeishuMember {
+    pub open_id: String,
+    #[serde(default)]
+    pub private: bool,
+    #[serde(default)]
+    pub chats: Vec<String>,
+    #[serde(default)]
+    pub execute: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeishuOptions {
+    pub group_mode: GroupMode,
+    pub allowed_chats: Vec<String>,
+    // Display only. Authorization and delivery always use the original Feishu chat ID.
+    pub chat_labels: std::collections::BTreeMap<String, String>,
+    pub members: Vec<FeishuMember>,
+    pub notification_target: NotificationTarget,
+    pub notification_chats: Vec<String>,
+    pub cards: bool,
+    pub progress: bool,
+    pub approvals: bool,
+    pub notifications: bool,
+    pub sessions: bool,
+    pub shortcuts: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FeishuConfig {
+    pub app_id: String,
+    pub encrypted_secret: String,
+    pub generation: Uuid,
+    pub bot_open_id: String,
+    pub tenant_key: String,
+    pub chat_id: String,
+    pub pair_hash: String,
+    pub pair_until: i64,
+    pub attempts_left: u8,
+    pub options: FeishuOptions,
+}
+
+impl FeishuConfig {
+    // Preserve the authenticated sender, scope and privilege on every queued
+    // item. Never turn an old chat-only message into an execution request.
+    pub fn member_context(&self, user: &str, chat: &str, private: bool) -> Option<String> {
+        let member = self.options.members.iter().find(|m| m.open_id == user)?;
+        let scope = if private && member.private {
+            "dm"
+        } else if !private && self.accepts_group(chat) && member.chats.iter().any(|v| v == chat) {
+            "group"
+        } else {
+            return None;
+        };
+        let role = if member.execute { "execute" } else { "chat" };
+        Some(format!("member:{role}:{scope}:{user}:{chat}"))
+    }
+
+    pub fn recipient<'a>(&self, context: &'a str) -> Option<&'a str> {
+        if context == self.chat_id || self.accepts_group(context) {
+            return Some(context);
+        }
+        let mut parts = context.strip_prefix("member:")?.split(':');
+        let _role = parts.next()?;
+        let scope = parts.next()?;
+        let user = parts.next()?;
+        let chat = parts.next()?;
+        (self.member_context(user, chat, scope == "dm").as_deref() == Some(context)).then_some(chat)
+    }
+
+    pub fn is_topic(&self, context: &str) -> bool {
+        self.options.group_mode == GroupMode::Topic
+            && self
+                .recipient(context)
+                .is_some_and(|chat| self.accepts_group(chat))
+    }
+
+    pub fn notification_destinations(&self) -> Vec<&str> {
+        let mut targets = Vec::new();
+        if self.options.notification_target != NotificationTarget::Groups {
+            targets.push(self.chat_id.as_str());
+        }
+        if self.options.notification_target != NotificationTarget::Owner {
+            for chat in &self.options.notification_chats {
+                if self.accepts_group(chat) && !targets.contains(&chat.as_str()) {
+                    targets.push(chat.as_str());
+                }
+            }
+        }
+        targets
+    }
+
+    pub fn accepts_group(&self, chat: &str) -> bool {
+        self.options.group_mode != GroupMode::Off
+            && self.options.allowed_chats.iter().any(|v| v == chat)
+    }
+}
+
+impl Channel {
+    pub fn configured(&self) -> bool {
+        match self.kind {
+            ChannelKind::Weixin => !self.token.is_empty(),
+            ChannelKind::Feishu => self.feishu.is_some(),
+        }
+    }
+
+    pub fn bound(&self) -> bool {
+        match self.kind {
+            ChannelKind::Weixin => self.configured(),
+            ChannelKind::Feishu => {
+                !self.owner_id.is_empty()
+                    && self
+                        .feishu
+                        .as_ref()
+                        .is_some_and(|f| !f.chat_id.is_empty() && !f.tenant_key.is_empty())
+            }
+        }
+    }
+
+    pub fn destination(&self) -> &str {
+        self.feishu
+            .as_ref()
+            .map_or(self.context_token.as_str(), |f| &f.chat_id)
+    }
+
+    pub fn notification_destinations(&self) -> Vec<&str> {
+        self.feishu.as_ref().map_or_else(
+            || vec![self.destination()],
+            FeishuConfig::notification_destinations,
+        )
+    }
+
+    pub fn notifications_enabled(&self) -> bool {
+        self.enabled && self.bound() && self.feishu.as_ref().is_none_or(|f| f.options.notifications)
+    }
+}
+
+pub struct SendResult {
+    pub message_id: Option<String>,
+}
+
+/// Flatten into the existing group_id field for old bindings. A channel always
+/// has one target, even when the group coordinator also has private chats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelTarget {
+    #[serde(rename = "agent_id")]
+    Agent(Uuid),
+    #[serde(rename = "group_id")]
+    Group(Uuid),
+}
+
 /// Private persisted channel state. Never serialize this directly in an API response.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Channel {
+    #[serde(default)]
+    pub kind: ChannelKind,
+    #[serde(default)]
+    pub feishu: Option<FeishuConfig>,
     pub id: Uuid,
     pub name: String,
-    pub group_id: Uuid,
+    #[serde(flatten)]
+    pub target: ChannelTarget,
     pub conversation_id: Uuid,
     pub enabled: bool,
     pub status: String,
@@ -79,8 +264,11 @@ fn default_bind_owner_mode() -> String {
 
 #[derive(Deserialize)]
 pub struct SaveChannelRequest {
+    #[serde(default)]
+    pub kind: Option<ChannelKind>,
     pub name: String,
-    pub group_id: Uuid,
+    pub agent_id: Option<Uuid>,
+    pub group_id: Option<Uuid>,
     pub conversation_id: Uuid,
     pub enabled: bool,
 }
@@ -88,15 +276,21 @@ pub struct SaveChannelRequest {
 #[derive(Serialize)]
 pub struct ChannelResponse {
     pub id: Uuid,
-    pub kind: &'static str,
+    pub kind: ChannelKind,
+    pub configured: bool,
+    pub feishu_app_id: Option<String>,
+    pub feishu_options: Option<FeishuOptions>,
+    pub notifications_enabled: bool,
     pub name: String,
-    pub group_id: Uuid,
+    #[serde(flatten)]
+    pub target: ChannelTarget,
     pub conversation_id: Uuid,
     pub enabled: bool,
     pub status: String,
     pub last_error: Option<String>,
     pub connected: bool,
     pub binding_valid: bool,
+    pub agent_name: Option<String>,
     pub group_name: Option<String>,
     pub conversation_title: Option<String>,
     pub pending_messages: usize,

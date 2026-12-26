@@ -58,7 +58,7 @@ test('the executor picker groups agents and group chats and saves only the selec
   expect(screen.queryByRole('button', { name: 'Discard draft' })).toBeNull();
   const select = screen.getByRole('combobox', { name: /Executor/ });
   expect(within(select).getByRole('group', { name: 'Agents' })).toHaveTextContent(agent.name);
-  expect(within(select).getByRole('group', { name: 'Group chats' })).toHaveTextContent(group.name);
+  expect(within(select).getByRole('group', { name: 'Agent groups' })).toHaveTextContent(group.name);
   fireEvent.change(select, { target: { value: 'group:team' } });
   fireEvent.change(screen.getByLabelText(/What should it do/), { target: { value: 'Prepare review' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -96,7 +96,7 @@ test('a missing group never falls back to its coordinator', async () => {
   mount();
   fireEvent.click(await screen.findByRole('button', { name: /Original task/ }));
   expect(screen.getByRole('combobox', { name: /Executor/ })).toHaveValue('group:deleted');
-  expect(screen.getByRole('option', { name: 'No group chats yet' })).toBeDisabled();
+  expect(screen.getByRole('option', { name: 'No agent groups yet' })).toBeDisabled();
 });
 
 test('monthly dates share one time and save as a sorted list with at least one day', async () => {

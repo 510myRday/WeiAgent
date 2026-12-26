@@ -12,7 +12,6 @@
   display: grid;
   gap: 8px;
   margin-top: 0;
-  border-top: 1px solid var(--border-subtle);
   padding: 12px 8px 16px;
   overflow: auto;
 }
@@ -178,7 +177,6 @@
 .scheduling-history .card-header {
   min-height: 0;
   padding: var(--card-padding) var(--card-padding) var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-pane);
 }
 
@@ -247,7 +245,6 @@
   gap: var(--space-2);
   padding-block: var(--space-3);
   background: var(--surface-main);
-  border-top: 1px solid var(--border-subtle);
   font-size: var(--font-size-label);
   color: var(--color-muted);
 }
@@ -349,12 +346,10 @@
   display: grid;
   gap: 8px;
   padding: 12px 4px 13px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .scheduling-history-row:last-child {
   padding-bottom: 0;
-  border-bottom: 0;
 }
 
 .scheduling-history .scheduling-muted {

@@ -120,9 +120,9 @@
   padding: 24px 0;
 }
 
-.runtime-row + .runtime-row { border-top: 1px solid var(--border-subtle); }
 .runtime-row label { font-weight: var(--font-weight-emphasis); }
 .runtime-row p {
+  max-width: var(--prose-width);
   margin: 5px 0 0;
   font-size: var(--font-size-ui);
 }
@@ -207,7 +207,7 @@
   flex: 0 0 auto;
   min-width: 18px;
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: var(--font-size-label);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -218,7 +218,7 @@
   max-width: min(42ch, 100%);
   overflow: hidden;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: var(--font-size-ui);
   letter-spacing: 0.04em;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -319,6 +319,7 @@
 
 .provider-welcome p,
 .provider-save-hint {
+  max-width: var(--prose-width);
   margin: 4px 0 0;
   font-size: var(--font-size-ui);
   line-height: var(--line-height-normal);
@@ -569,7 +570,7 @@
   overflow: hidden;
   color: var(--color-muted);
   font-family: var(--font-mono);
-  font-size: var(--font-size-micro);
+  font-size: var(--font-size-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -607,7 +608,6 @@
   display: grid;
   gap: 14px;
   padding-top: 18px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .provider-connection-grid > .form-field > .form-field-hint {
@@ -636,6 +636,7 @@
 }
 
 .provider-model-section-heading p {
+  max-width: var(--prose-width);
   margin: 5px 0 0;
   color: var(--color-muted);
   font-size: var(--font-size-label);
@@ -715,10 +716,6 @@
   grid-column: 1 / -1;
   white-space: normal;
   overflow-wrap: anywhere;
-}
-
-.image-model-config-row + .image-model-config-row {
-  border-top: 1px solid var(--border-subtle);
 }
 
 .image-model-field {
@@ -804,10 +801,9 @@
   top: 0;
   min-height: 34px;
   padding: 0 12px;
-  border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-subtle);
   color: var(--color-muted);
-  font-size: var(--font-size-micro);
+  font-size: var(--font-size-caption);
   font-weight: var(--font-weight-emphasis);
 }
 
@@ -826,10 +822,6 @@
 .model-config-row {
   min-height: 62px;
   padding: 9px 12px;
-}
-
-.model-config-row + .model-config-row {
-  border-top: 1px solid var(--border-subtle);
 }
 
 .model-config-name {
@@ -857,7 +849,7 @@
   justify-items: center;
   gap: 5px;
   color: var(--color-muted);
-  font-size: var(--font-size-micro);
+  font-size: var(--font-size-caption);
   line-height: var(--line-height-none);
   cursor: pointer;
 }
@@ -951,12 +943,13 @@
   max-width: calc(100% - 12px);
   min-width: 0;
   height: 30px;
+  min-height: 0;
   padding: 0 2px;
   border: 0;
   border-radius: 0;
   background: transparent;
   font-size: var(--font-size-caption);
-  line-height: 30px;
+  line-height: var(--line-height-snug);
   text-align: center;
   box-shadow: none;
 }
@@ -1000,12 +993,13 @@
   max-width: 100%;
   min-width: 0;
   height: 30px;
+  min-height: 0;
   padding: 0 2px;
   border: 0;
   border-radius: 0;
   background: transparent;
   font-size: var(--font-size-caption);
-  line-height: 30px;
+  line-height: var(--line-height-snug);
   text-align: center;
   box-shadow: none;
 }
@@ -1033,7 +1027,6 @@
 
 .provider-advanced {
   padding-top: 18px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .provider-advanced summary {
@@ -1123,12 +1116,15 @@
   gap: 12px;
   margin-inline: calc(-1 * var(--card-padding));
   padding: var(--space-3) var(--card-padding);
-  border-top: 1px solid var(--border-strong);
   background: var(--surface-pane);
 }
 
 .provider-form-actions > button { flex: none; }
-.provider-save-hint { flex: 1; margin: 0; }
+.provider-save-hint {
+  flex: 1 1 11em;
+  margin: 0;
+  text-wrap: pretty;
+}
 
 .provider-model-workspace.is-empty {
   --provider-model-editor-height: 94px;
@@ -1158,7 +1154,11 @@
 }
 
 @media (max-width: 920px) {
-  .provider-form-actions { bottom: -28px; }
+  .provider-form-actions {
+    bottom: -28px;
+    justify-content: flex-end;
+    row-gap: var(--space-2);
+  }
 }
 
 @media (max-width: 720px) {
@@ -1201,7 +1201,7 @@
     display: block;
     margin-bottom: 5px;
     color: var(--color-muted);
-    font-size: var(--font-size-micro);
+    font-size: var(--font-size-caption);
     text-align: center;
   }
 }
@@ -1310,14 +1310,8 @@
   gap: 16px;
 }
 
-/* 每个分区之间只保留一条分割线，行自身不再重复绘制底边。 */
 .model-agent-settings-card > * + * {
-  padding-top: 18px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.model-agent-settings-card .setting-row {
-  border-bottom: 0;
+  padding-top: var(--space-2);
 }
 
 @media (max-width: 920px) {
@@ -1387,6 +1381,7 @@
 }
 
 .settings-field-pair__hint {
+  max-width: var(--prose-width);
   grid-area: hint;
   margin: 0;
   color: var(--color-muted);
@@ -1418,7 +1413,6 @@
 .settings-context-policy .setting-desc,
 .settings-loop-policy .setting-desc,
 .settings-goal-loop .setting-desc {
-  max-width: none;
   font-size: var(--font-size-label);
   line-height: var(--line-height-normal);
 }
@@ -1468,10 +1462,6 @@
   align-items: center;
   gap: 11px;
   padding: 16px 18px;
-}
-
-.ip-proxy-metric + .ip-proxy-metric {
-  border-left: 1px solid var(--border-subtle);
 }
 
 .ip-proxy-metric-icon {
@@ -1542,7 +1532,6 @@
   justify-content: space-between;
   gap: 14px;
   padding: 14px 16px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .ip-proxy-filters,
@@ -1590,7 +1579,6 @@
   justify-content: space-between;
   gap: 12px;
   padding: 8px 16px;
-  border-bottom: 1px solid var(--color-primary-border);
   background: var(--color-primary-soft);
   color: var(--color-primary-deep);
   font-size: var(--font-size-ui);
@@ -1738,7 +1726,7 @@
   flex: 0 0 auto;
   min-height: 20px;
   padding: 2px 6px;
-  font-size: var(--font-size-micro);
+  font-size: var(--font-size-caption);
 }
 
 .ip-proxy-sort-button {
@@ -1878,7 +1866,7 @@
   border-radius: 0;
   background: transparent;
   font-family: var(--font-mono);
-  font-size: var(--font-size-micro);
+  font-size: var(--font-size-caption);
   font-variant-numeric: tabular-nums;
   line-height: var(--line-height-none);
   white-space: nowrap;
@@ -1930,7 +1918,7 @@
   padding: 0 16px 2px;
   color: var(--color-muted);
   font-size: var(--font-size-caption);
-  line-height: 18px;
+  line-height: var(--line-height-normal);
 }
 
 .ip-proxy-quality-legend-label {
@@ -1991,7 +1979,7 @@
 .ip-proxy-location code {
   color: var(--color-muted);
   font-family: var(--font-mono);
-  font-size: var(--font-size-micro);
+  font-size: var(--font-size-caption);
 }
 
 .ip-proxy-location.is-empty {
@@ -2052,6 +2040,8 @@
 
 .ip-proxy-import-workspace {
   --ip-proxy-import-editor-height: 318px;
+  /* Paired scrolling requires each address to track its corresponding input row. */
+  --ip-proxy-import-row-height: 38px;
 
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2071,7 +2061,7 @@
   padding-block: 8px;
   overflow: auto;
   resize: none;
-  line-height: 38px;
+  line-height: var(--ip-proxy-import-row-height);
   white-space: nowrap;
 }
 
@@ -2118,8 +2108,8 @@
 .ip-proxy-import-name-list .ip-proxy-import-name-row {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) 16px;
-  height: 38px;
-  min-height: 38px;
+  height: var(--ip-proxy-import-row-height);
+  min-height: var(--ip-proxy-import-row-height);
   align-items: center;
   gap: 7px;
   padding: 3px 8px;
@@ -2134,6 +2124,7 @@
 }
 
 .ip-proxy-import-name-list .ip-proxy-import-name-row input {
+  min-height: 0;
   height: 32px;
   min-width: 0;
   padding: 0 9px;
@@ -2209,14 +2200,6 @@
 @media (max-width: 1180px) {
   .ip-proxy-overview {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ip-proxy-metric:nth-child(3) {
-    border-left: 0;
-  }
-
-  .ip-proxy-metric:nth-child(n + 3) {
-    border-top: 1px solid var(--border-subtle);
   }
 
   .ip-proxy-filters { flex-basis: auto; }
@@ -2367,6 +2350,5 @@
   .ip-proxy-table .ip-proxy-row-actions {
     justify-content: space-around;
     padding-top: 6px;
-    border-top: 1px solid var(--border-subtle);
   }
 }

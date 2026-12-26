@@ -1837,6 +1837,7 @@ mod tests {
                 None,
                 SaveGroupRequest {
                     name: "Study group".into(),
+                    coordinator_agent_id: None,
                     member_ids: vec![member.id],
                 },
             )

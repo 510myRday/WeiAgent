@@ -34,6 +34,7 @@ pub struct PreparedChat {
     pub skill_snapshot: Vec<SkillManifest>,
     pub thinking_level: Option<ThinkingLevel>,
     pub plan_mode: bool,
+    pub chat_only: bool,
     pub goal_mode: bool,
     /// Configured goal-mode tool loop budget for this turn.
     pub goal_loop_iterations: u32,
@@ -106,7 +107,25 @@ pub async fn prepare_chat_context(
     .await
 }
 
+pub(crate) async fn prepare_text_chat(
+    state: &AppState,
+    conversation_id: Uuid,
+    content: &str,
+) -> AppResult<PreparedChat> {
+    prepare_chat_inner(
+        state,
+        conversation_id,
+        content,
+        &[],
+        ThinkingLevel::default(),
+        None,
+        ChatPreparationMode::TextOnly,
+    )
+    .await
+}
+
 enum ChatPreparationMode {
+    TextOnly,
     Message,
     Plan,
     Context,
@@ -121,6 +140,7 @@ async fn prepare_chat_inner(
     restart_from_message_id: Option<Uuid>,
     mode: ChatPreparationMode,
 ) -> AppResult<PreparedChat> {
+    let chat_only = matches!(mode, ChatPreparationMode::TextOnly);
     let context_only = matches!(mode, ChatPreparationMode::Context);
     let plan_mode = matches!(mode, ChatPreparationMode::Plan);
     let content = content.trim();
@@ -136,7 +156,7 @@ async fn prepare_chat_inner(
     }
 
     let conversation = state.store.get_conversation(conversation_id).await?;
-    let goal_mode = conversation.goal_mode && !plan_mode;
+    let goal_mode = conversation.goal_mode && !plan_mode && !chat_only;
     let settings = state.store.read_settings().await?;
     let goal_loop_iterations = settings
         .goal_loop_iterations
@@ -169,11 +189,17 @@ async fn prepare_chat_inner(
             "the selected model is not configured for multimodal image input".to_string(),
         ));
     }
-    state.mcp_manager.prepare_agent(agent.id).await?;
-    let skill_settings = state.skill_manager.settings(Some(agent.id)).await?;
+    if !chat_only {
+        state.mcp_manager.prepare_agent(agent.id).await?;
+    }
+    let mut skill_settings = state.skill_manager.settings(Some(agent.id)).await?;
+    if chat_only {
+        skill_settings.defaults.clear();
+        skill_settings.effective.clear();
+    }
     let mut tools_config = tools_config;
     // Build the prompt and tool list from the same settings for this turn.
-    if plan_mode {
+    if plan_mode || chat_only {
         tools_config.task_planning.enabled = false;
     }
     for skill in &skill_settings.effective {
@@ -190,10 +216,14 @@ async fn prepare_chat_inner(
             }
         }
     }
-    let mut system_prompt = state
-        .store
-        .build_agent_system_prompt(&agent, &tools_config)
-        .await?;
+    let mut system_prompt = if chat_only {
+        "You are a text-only assistant. Answer in the user's language. You have no access to tools, files, tasks, or other conversations.".to_owned()
+    } else {
+        state
+            .store
+            .build_agent_system_prompt(&agent, &tools_config)
+            .await?
+    };
     if !skill_settings.effective.is_empty() {
         system_prompt.push_str("\n\n## Available Skills (catalog)\n\n");
         system_prompt.push_str(
@@ -231,7 +261,11 @@ async fn prepare_chat_inner(
             "\n\n## Goal Mode\n\nGoal mode is active for this conversation. Keep working autonomously toward the user's objective until it is complete or you are truly blocked. Do not stop early, do not ask for confirmation merely to pause, and prefer concrete tool use over describing future work. This turn allows up to {goal_loop_iterations} tool-capable iterations. If that budget is reached, summarize completed work, remaining work, and the exact next step."
         ));
     }
-    let group_context = state.store.group_run_context(conversation_id).await?;
+    let group_context = if chat_only {
+        None
+    } else {
+        state.store.group_run_context(conversation_id).await?
+    };
     if let Some(context) = &group_context {
         system_prompt.push_str(&crate::app::groups::prompt(state, context, attachments).await?);
     }
@@ -281,7 +315,7 @@ async fn prepare_chat_inner(
             }
         }
     }
-    let active_task_plan = if plan_mode {
+    let active_task_plan = if plan_mode || chat_only {
         None
     } else {
         state.store.read_task_plan(conversation_id).await?
@@ -386,6 +420,7 @@ async fn prepare_chat_inner(
         skill_snapshot: skill_settings.effective,
         thinking_level,
         plan_mode,
+        chat_only,
         goal_mode,
         goal_loop_iterations,
     })

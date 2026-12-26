@@ -88,10 +88,28 @@ fn write_group(conn: &Connection, group: &ChatGroup) -> AppResult<()> {
     Ok(())
 }
 
+fn ensure_not_coordinator(conn: &Connection, agent_id: Uuid) -> AppResult<()> {
+    let group: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(payload, '$.name') FROM chat_groups
+             WHERE json_extract(payload, '$.coordinator_agent_id') = ?1 LIMIT 1",
+            [agent_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(name) = group {
+        return Err(AppError::Conflict(format!(
+            "change the group coordinator before deleting this agent: {name}"
+        )));
+    }
+    Ok(())
+}
+
 /// Remove an agent from every group payload and drop its cached direct
 /// sessions. Called inside the same transaction that deletes the agent so a
 /// group can never reference a member that no longer exists.
 pub(super) fn remove_agent_from_groups_conn(conn: &Connection, agent_id: Uuid) -> AppResult<()> {
+    ensure_not_coordinator(conn, agent_id)?;
     conn.execute(
         "DELETE FROM group_direct_sessions WHERE agent_id=?1",
         [agent_id.to_string()],
@@ -126,7 +144,7 @@ fn prune_missing_group_members(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
-fn read_group(conn: &Connection, id: Uuid) -> AppResult<ChatGroup> {
+pub(super) fn read_group(conn: &Connection, id: Uuid) -> AppResult<ChatGroup> {
     let json: String = conn
         .query_row(
             "SELECT payload FROM chat_groups WHERE id=?1",
@@ -233,61 +251,94 @@ impl Store {
         self.database.read(move |conn| read_group(conn, id)).await
     }
 
+    pub(crate) async fn ensure_not_group_coordinator(&self, id: Uuid) -> AppResult<()> {
+        self.database
+            .read(move |conn| ensure_not_coordinator(conn, id))
+            .await
+    }
+
     pub async fn save_group(
         &self,
         id: Option<Uuid>,
         request: SaveGroupRequest,
     ) -> AppResult<ChatGroup> {
         let name = request.name.trim();
-        if name.is_empty()
-            || name.chars().count() > 80
-            || request.member_ids.is_empty()
-            || request.member_ids.len() > 32
-        {
+        if name.is_empty() || name.chars().count() > 80 || request.member_ids.is_empty() {
             return Err(AppError::BadRequest(
-                "group requires a name (1-80 characters) and 1-32 members".into(),
+                "group requires a name (1-80 characters) and at least one subagent".into(),
             ));
         }
-        let agents = self.read_agents().await?;
-        let coordinator = agents
-            .iter()
-            .find(|a| a.is_builtin)
-            .ok_or(AppError::NotFound)?;
-        let mut member_ids = Vec::new();
-        for member in request.member_ids {
-            if member == coordinator.id || !agents.iter().any(|a| a.id == member) {
-                return Err(AppError::BadRequest(
-                    "group member must be an existing non-coordinator agent".into(),
-                ));
-            }
-            if !member_ids.contains(&member) {
-                member_ids.push(member);
-            }
-        }
-        let now = Utc::now();
-        let group = if let Some(id) = id {
-            let mut group = self.get_group(id).await?;
-            // Membership changes only affect future dispatches, not accepted jobs.
-            group.name = name.into();
-            group.member_ids = member_ids;
-            group.updated_at = now;
-            group
-        } else {
-            ChatGroup {
-                id: Uuid::new_v4(),
-                name: name.into(),
-                coordinator_agent_id: coordinator.id,
-                member_ids,
-                created_at: now,
-                updated_at: now,
-            }
-        };
-        let stored = group.clone();
-        self.database.call(move |conn| {
-            conn.execute("INSERT INTO chat_groups(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", params![stored.id.to_string(), serde_json::to_string(&stored)?])?;
-            Ok(())
-        }).await?;
-        Ok(group)
+        let name = name.to_owned();
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let previous = id.map(|id| read_group(&tx, id)).transpose()?;
+                let agents = super::agents::read_agents_conn(&tx)?;
+                let coordinator_agent_id = request
+                    .coordinator_agent_id
+                    .or_else(|| previous.as_ref().map(|group| group.coordinator_agent_id))
+                    .or_else(|| {
+                        agents
+                            .iter()
+                            .find(|agent| agent.is_builtin)
+                            .map(|agent| agent.id)
+                    })
+                    .ok_or(AppError::NotFound)?;
+                let agent_ids: HashSet<_> = agents.iter().map(|agent| agent.id).collect();
+                if !agent_ids.contains(&coordinator_agent_id) {
+                    return Err(AppError::BadRequest(
+                        "group coordinator must be an existing agent".into(),
+                    ));
+                }
+                let mut seen = HashSet::new();
+                let mut member_ids = Vec::new();
+                for member in request.member_ids {
+                    if member == coordinator_agent_id || !agent_ids.contains(&member) {
+                        return Err(AppError::BadRequest(
+                            "group member must be an existing non-coordinator agent".into(),
+                        ));
+                    }
+                    if seen.insert(member) {
+                        member_ids.push(member);
+                    }
+                }
+
+                let now = Utc::now();
+                let group = ChatGroup {
+                    id: id.unwrap_or_else(Uuid::new_v4),
+                    name,
+                    coordinator_agent_id,
+                    member_ids,
+                    created_at: previous.as_ref().map_or(now, |group| group.created_at),
+                    updated_at: now,
+                };
+                if previous.is_some_and(|old| old.coordinator_agent_id != coordinator_agent_id) {
+                    // Future turns use the new agent. Keep message authors and execution history intact.
+                    let ids = params![coordinator_agent_id.to_string(), group.id.to_string()];
+                    tx.execute(
+                        "UPDATE conversations SET agent_id=?1 WHERE id IN
+                     (SELECT conversation_id FROM group_conversations WHERE group_id=?2)",
+                        ids,
+                    )?;
+                    tx.execute(
+                        "UPDATE conversation_heartbeats SET agent_id=?1 WHERE conversation_id IN
+                     (SELECT conversation_id FROM group_conversations WHERE group_id=?2)",
+                        ids,
+                    )?;
+                    tx.execute(
+                        "UPDATE scheduled_tasks SET agent_id=?1 WHERE group_id=?2",
+                        ids,
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO chat_groups(id,payload) VALUES(?1,?2)
+                 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                    params![group.id.to_string(), serde_json::to_string(&group)?],
+                )?;
+                tx.commit()?;
+                Ok(group)
+            })
+            .await
     }
 
     pub async fn group_for_conversation(
@@ -344,36 +395,34 @@ impl Store {
         group_id: Uuid,
         request: CreateConversationRequest,
     ) -> AppResult<Conversation> {
-        let group = self.get_group(group_id).await?;
-        let now = Utc::now();
-        let conversation = Conversation {
-            id: Uuid::new_v4(),
-            agent_id: group.coordinator_agent_id,
-            title: request
-                .title
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "New Conversation".into()),
-            message_count: 0,
-            is_pinned: false,
-            goal_mode: false,
-            context_checkpoint: None,
-            created_at: now,
-            updated_at: now,
-        };
-        let stored = conversation.clone();
         self.database
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                conversation_db::create_conversation_conn(&tx, &stored)?;
+                let group = read_group(&tx, group_id)?;
+                let now = Utc::now();
+                let conversation = Conversation {
+                    id: Uuid::new_v4(),
+                    agent_id: group.coordinator_agent_id,
+                    title: request
+                        .title
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "New Conversation".into()),
+                    message_count: 0,
+                    is_pinned: false,
+                    goal_mode: false,
+                    context_checkpoint: None,
+                    created_at: now,
+                    updated_at: now,
+                };
+                conversation_db::create_conversation_conn(&tx, &conversation)?;
                 tx.execute(
                     "INSERT INTO group_conversations(conversation_id,group_id) VALUES(?1,?2)",
-                    params![stored.id.to_string(), group_id.to_string()],
+                    params![conversation.id.to_string(), group_id.to_string()],
                 )?;
                 tx.commit()?;
-                Ok(())
+                Ok(conversation)
             })
-            .await?;
-        Ok(conversation)
+            .await
     }
 
     pub async fn list_group_conversations(&self, group_id: Uuid) -> AppResult<Vec<Conversation>> {
@@ -602,6 +651,7 @@ mod tests {
                 None,
                 SaveGroupRequest {
                     name: "Team".into(),
+                    coordinator_agent_id: None,
                     member_ids: vec![agent.id],
                 },
             )
@@ -657,6 +707,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_preserves_more_than_32_distinct_subagents() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path()).await.unwrap();
+        let provider = store
+            .create_model_provider(crate::test_support::provider_request("test", "test-model"))
+            .await
+            .unwrap();
+        let mut members = Vec::new();
+        for i in 0..33 {
+            let name = format!("Member {i}");
+            let color = format!("#{i:06x}");
+            members.push(test_agent(&store, provider.id, &name, "bot", &color).await);
+        }
+        let mut member_ids = members.clone();
+        member_ids.push(members[0]);
+        let group = store
+            .save_group(
+                None,
+                SaveGroupRequest {
+                    name: "Large team".into(),
+                    coordinator_agent_id: None,
+                    member_ids,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.get_group(group.id).await.unwrap().member_ids, members);
+    }
+
+    #[tokio::test]
+    async fn changing_coordinator_reassigns_group_conversations_and_protects_the_new_lead() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path()).await.unwrap();
+        let provider = store
+            .create_model_provider(crate::test_support::provider_request("test", "test-model"))
+            .await
+            .unwrap();
+        let first = test_agent(&store, provider.id, "First", "sparkles", "#3b82f6").await;
+        let second = test_agent(&store, provider.id, "Second", "bot", "#22c55e").await;
+        let request = |coordinator_agent_id, member| SaveGroupRequest {
+            name: "Team".into(),
+            coordinator_agent_id,
+            member_ids: vec![member],
+        };
+        let group = store
+            .save_group(None, request(Some(first), second))
+            .await
+            .unwrap();
+        let conversation = store
+            .create_group_conversation(group.id, CreateConversationRequest { title: None })
+            .await
+            .unwrap();
+        assert_eq!(conversation.agent_id, first);
+        for invalid in [second, Uuid::new_v4()] {
+            assert!(matches!(
+                store
+                    .save_group(Some(group.id), request(Some(invalid), second))
+                    .await,
+                Err(AppError::BadRequest(_))
+            ));
+        }
+        let unchanged = store
+            .save_group(Some(group.id), request(None, second))
+            .await
+            .unwrap();
+        assert_eq!(unchanged.coordinator_agent_id, first);
+        store
+            .save_group(Some(group.id), request(Some(second), first))
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.delete_agent(second).await,
+            Err(AppError::Conflict(_))
+        ));
+        store.delete_agent(first).await.unwrap();
+        assert_eq!(
+            store
+                .get_conversation(conversation.id)
+                .await
+                .unwrap()
+                .agent_id,
+            second
+        );
+        assert_eq!(
+            store
+                .get_group(group.id)
+                .await
+                .unwrap()
+                .coordinator_agent_id,
+            second
+        );
+    }
+
+    #[tokio::test]
     async fn deleting_agent_prunes_group_membership() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::new(directory.path()).await.unwrap();
@@ -671,6 +815,7 @@ mod tests {
                 None,
                 SaveGroupRequest {
                     name: "Team".into(),
+                    coordinator_agent_id: None,
                     member_ids: vec![removed, kept],
                 },
             )
@@ -688,6 +833,7 @@ mod tests {
                 Some(group.id),
                 SaveGroupRequest {
                     name: groups[0].name.clone(),
+                    coordinator_agent_id: None,
                     member_ids: groups[0].member_ids.clone(),
                 },
             )
@@ -709,6 +855,7 @@ mod tests {
                 None,
                 SaveGroupRequest {
                     name: "Team".into(),
+                    coordinator_agent_id: None,
                     member_ids: vec![kept],
                 },
             )

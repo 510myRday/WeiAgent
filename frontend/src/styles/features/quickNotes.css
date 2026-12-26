@@ -120,15 +120,19 @@
 }
 
 .quick-note-reader h3 {
+  max-width: var(--prose-width);
+  line-height: var(--line-height-tight);
   margin: 0 0 var(--space-3);
   font-size: var(--font-size-feature-title);
 }
 
 .quick-note-reader p {
+  max-width: var(--prose-width);
+  font-size: var(--font-size-reading);
   margin: 0;
   color: var(--color-text-soft);
   white-space: pre-wrap;
-  line-height: var(--line-height-relaxed);
+  line-height: 1.6;
 }
 
 .quick-note-editor {

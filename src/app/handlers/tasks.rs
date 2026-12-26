@@ -408,15 +408,13 @@ pub(crate) async fn execute_task(
     tokio::spawn(async move {
         let (status, error) =
             wait_for_task_run(&background_state, agent_run.id, conversation_id, group_id).await;
-        let preview = task_output_preview(&background_state, conversation_id, run_started).await;
+        let output = task_output(&background_state, conversation_id, run_started).await;
+        let preview = output.as_ref().map(|s| s.chars().take(4000).collect());
         let _ = background_state
             .store
-            .finish_task_run(run_id, &status, error.clone(), preview.clone())
+            .finish_task_run(run_id, &status, error.clone(), preview)
             .await;
-        let detail = preview
-            .clone()
-            .or_else(|| error.clone())
-            .unwrap_or_default();
+        let detail = output.or(error).unwrap_or_default();
         notify_run_result(
             &background_state,
             notify_channel_id,
@@ -519,7 +517,7 @@ fn task_run_instruction(task: &AssistantTask, request_instruction: Option<&str>)
     prompt
 }
 
-async fn task_output_preview(
+async fn task_output(
     state: &AppState,
     conversation_id: Uuid,
     started_at: chrono::DateTime<Utc>,
@@ -534,11 +532,14 @@ async fn task_output_preview(
         .rev()
         .find(|message| {
             message.role == ChatRole::Assistant
+                && message.status == crate::domain::ChatMessageStatus::Done
+                && message.system_event.is_none()
+                && message.tool_calls.as_ref().is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
                 && message.created_at >= started_at
                 && !message.content.trim().is_empty()
         })?
         .content;
-    Some(content.chars().take(4000).collect())
+    Some(content)
 }
 
 fn task_run_notice(task_title: &str, success: bool, detail: &str) -> String {
@@ -552,6 +553,8 @@ fn task_run_notice(task_title: &str, success: bool, detail: &str) -> String {
     let detail = detail.trim();
     if detail.is_empty() {
         text.push_str("无返回内容");
+    } else if success {
+        text.push_str(detail);
     } else {
         let mut chars = detail.chars();
         text.extend(chars.by_ref().take(1200));
@@ -573,22 +576,14 @@ async fn notify_run_result(
     let Some(channel_id) = channel_id else {
         return;
     };
-    let Ok(channel) = state.store.get_channel(channel_id).await else {
-        return;
-    };
-    if !channel.enabled || channel.token.is_empty() {
-        return;
-    }
     let text = task_run_notice(task_title, success, detail);
-    let _ = state
+    if let Err(error) = state
         .store
-        .queue_channel_text(
-            channel.id,
-            format!("task-run:{run_id}"),
-            text,
-            channel.context_token.clone(),
-        )
-        .await;
+        .queue_task_result(channel_id, run_id, text, success)
+        .await
+    {
+        tracing::warn!(%channel_id, %run_id, %error, "task notification not queued");
+    }
 }
 
 #[cfg(test)]
@@ -626,6 +621,8 @@ mod tests {
     #[test]
     fn task_run_notice_labels_title_and_preserves_the_result() {
         let title = "下载报销文件";
+        let report = format!("{}最后一行", "详细结果".repeat(1800));
+        assert!(task_run_notice(title, true, &report).ends_with(&report));
         assert_eq!(
             task_run_notice(title, true, "下载报销文件\n\n已保存到下载目录。"),
             "🤖 AI 执行完成\n\n标题：下载报销文件\n\n执行结果：下载报销文件\n\n已保存到下载目录。"

@@ -111,7 +111,7 @@ export function ProxyStatusBadge({
 export function LatencyValue({ latency, status }: { latency: number | null; status: IpProxyStatus }) {
   if (status !== 'available' || latency == null) return <span className="ip-proxy-latency is-empty">--</span>;
   const tone = latency <= 500 ? 'fast' : latency <= 1500 ? 'medium' : 'slow';
-  return <span className={`ip-proxy-latency is-${tone}`}>{latency} ms</span>;
+  return <span className={`ip-proxy-latency is-${tone}`}>{latency}&nbsp;ms</span>;
 }
 
 type QualityApiKey = keyof IpProxyQuality;
@@ -141,7 +141,7 @@ export function ApiQualityGrid({
         };
         const state = isTesting ? 'testing' : probe.status;
         const value = isTesting ? '...' : probe.status === 'available' && probe.latency_ms != null
-          ? `${probe.latency_ms} ms`
+          ? `${probe.latency_ms}\u00a0ms`
           : probe.status === 'error' ? t('ipProxy.qualityError') : '--';
         return (
           <span

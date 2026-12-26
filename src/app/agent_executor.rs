@@ -361,6 +361,11 @@ pub async fn run_agent(
         };
 
         let tool_calls = output.output.tool_calls;
+        if runtime.prepared.chat_only && !tool_calls.is_empty() {
+            let error = AppError::BadRequest("仅对话模式禁止调用工具".into());
+            persist_run_failure(&runtime, &error).await;
+            return Err(error);
+        }
         let usage = model_usage(runtime.prepared, &output.output.usage);
         let assistant_message = ChatMessage {
             id: output.message_id,
@@ -494,6 +499,12 @@ async fn apply_pending_steers(
 }
 
 async fn freeze_run_tools(state: &AppState, prepared: &PreparedChat) -> FrozenRunTools {
+    if prepared.chat_only {
+        return FrozenRunTools {
+            definitions: None,
+            mcp_servers: Vec::new(),
+        };
+    }
     let supports_multimodal = prepared
         .provider
         .model_configs

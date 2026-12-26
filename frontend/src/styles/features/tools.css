@@ -57,22 +57,9 @@
   padding-top: 0;
 }
 
-.mcp-auth-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 18px 24px;
-}
-
 .mcp-summary-section .mcp-error-line,
 .mcp-auth-section .mcp-error-line {
-  margin-top: 12px;
-  padding-top: 12px;
-}
-
-.mcp-auth-body > .mcp-error-line {
-  grid-column: 1 / -1;
-  width: 100%;
+  margin-top: var(--space-3);
 }
 
 .tool-settings-form .card-body {
@@ -100,7 +87,6 @@
   gap: 20px;
   min-height: 74px;
   padding: 14px 0;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .terminal-tool-settings-v2 .setting-row.coding-agent-connect-row {
@@ -118,7 +104,6 @@
 
 .terminal-tool-settings-v2 .setting-row:last-child {
   padding-bottom: 0;
-  border-bottom: 0;
 }
 
 .terminal-tool-settings-v2 .setting-info {
@@ -136,7 +121,6 @@
 
 .terminal-tool-settings-v2 .setting-desc,
 .terminal-tool-settings-v2 .card-description {
-  max-width: 760px;
   margin: 0;
   color: var(--color-muted);
   font-size: var(--font-size-ui);
@@ -167,7 +151,6 @@
 
 .terminal-tool-settings-v2.is-default-scope .runtime-card .card-header {
   padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .terminal-tool-settings-v2 .basic-settings-card .card-body {
@@ -193,6 +176,14 @@
   color: var(--color-muted);
   padding-block: var(--space-4);
   font-size: var(--font-size-ui);
+}
+
+@container tool-options (max-width: 360px) {
+  .terminal-tool-settings-v2.is-default-scope .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: var(--space-2);
+  }
 }
 
 @container tool-options (max-width: 520px) {
@@ -242,7 +233,6 @@
   gap: 14px;
   min-height: 66px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .runtime-component-row:first-child {
@@ -251,7 +241,6 @@
 
 .runtime-component-row:last-child {
   padding-bottom: 4px;
-  border-bottom: 0;
 }
 
 .runtime-component-row__icon {
@@ -305,6 +294,7 @@
 }
 
 .runtime-component-row__details small {
+  max-width: var(--prose-width);
   color: var(--color-muted);
   font-size: var(--font-size-label);
   line-height: var(--line-height-snug);
@@ -415,7 +405,6 @@
   align-items: flex-start;
   margin: 0 0 4px;
   padding: 0 0 22px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .terminal-tool-settings-v2.is-agent-scope .tool-config-heading__main {
@@ -429,7 +418,7 @@
 }
 
 .terminal-tool-settings-v2.is-agent-scope .tool-config-heading p {
-  max-width: 720px;
+  max-width: var(--prose-width);
   font-size: var(--font-size-ui);
 }
 
@@ -440,14 +429,8 @@
 .terminal-tool-settings-v2.is-agent-scope .settings-card {
   padding: var(--card-padding) 0;
   border: 0;
-  border-bottom: 1px solid var(--border-subtle);
   border-radius: 0;
   box-shadow: none;
-}
-
-.terminal-tool-settings-v2.is-agent-scope .settings-card:last-child {
-  padding-bottom: var(--card-padding) 0;
-  border-bottom: 0;
 }
 
 .terminal-tool-settings-v2.is-agent-scope .settings-card:hover {
@@ -482,7 +465,6 @@
   align-items: flex-start;
   gap: 20px;
   padding: 2px 0 16px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .agent-tools-overview__header h3 {
@@ -493,7 +475,7 @@
 }
 
 .agent-tools-overview__header p {
-  max-width: 760px;
+  max-width: var(--prose-width);
   font-size: var(--font-size-ui);
   line-height: var(--line-height-normal);
 }
@@ -520,16 +502,18 @@
 }
 
 .agent-tool-row__title {
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
 }
 
 .agent-tool-row__body strong {
-  font-size: var(--font-size-pane-title);
-  font-weight: var(--font-weight-strong);
+  font-size: var(--font-size-reading);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-snug);
 }
 
 .agent-tool-row__body small {
-  max-width: 720px;
+  max-width: var(--prose-width);
   font-size: var(--font-size-ui);
   line-height: var(--line-height-normal);
 }

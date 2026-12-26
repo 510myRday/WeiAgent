@@ -547,6 +547,26 @@ pub(crate) async fn start_agent_run(
     request: SendMessageRequest,
     trigger: Option<ChatMessage>,
 ) -> AppResult<AgentRun> {
+    start_agent_run_inner(state, conversation_id, request, trigger, false).await
+}
+
+pub(crate) async fn start_text_chat(
+    state: AppState,
+    conversation_id: Uuid,
+    content: String,
+    stream: bool,
+) -> AppResult<AgentRun> {
+    let request = serde_json::from_value(serde_json::json!({"content":content, "stream":stream}))?;
+    start_agent_run_inner(state, conversation_id, request, None, true).await
+}
+
+async fn start_agent_run_inner(
+    state: AppState,
+    conversation_id: Uuid,
+    request: SendMessageRequest,
+    trigger: Option<ChatMessage>,
+    chat_only: bool,
+) -> AppResult<AgentRun> {
     validate_message_request(&request)?;
     if let Some(goal_mode) = request.goal_mode {
         state
@@ -558,7 +578,9 @@ pub(crate) async fn start_agent_run(
     let mut registration = state.run_manager.create(conversation_id)?;
     let steer_receiver = state.run_manager.take_steer_receiver(&mut registration);
     let run_id = registration.info.id;
-    let mut prepared = match if request.plan_mode {
+    let mut prepared = match if chat_only {
+        crate::app::chat::prepare_text_chat(&state, conversation_id, &request.content).await
+    } else if request.plan_mode {
         crate::app::chat::prepare_chat_plan_mode(
             &state,
             conversation_id,

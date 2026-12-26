@@ -148,7 +148,7 @@ export function ProxyPickerDialog({
                 <span className="web-search-proxy-option__badge is-protocol">
                   {proxyProtocolLabel(proxy.protocol)}
                 </span>
-                <span>{proxy.latency_ms == null ? '--' : `${proxy.latency_ms} ms`}</span>
+                <span>{proxy.latency_ms == null ? '--' : `${proxy.latency_ms}\u00a0ms`}</span>
               </span>
             </button>
           ))}

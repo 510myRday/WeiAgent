@@ -324,13 +324,11 @@ function ContextCompactedSeparator({
 }) {
   return (
     <div className="context-compacted-separator" role="status">
-      <span className="context-compacted-separator__line" aria-hidden="true" />
       <span className="context-compacted-separator__content">
         <strong>{label}</strong>
         <span>{stats}</span>
         <time>{timestamp}</time>
       </span>
-      <span className="context-compacted-separator__line" aria-hidden="true" />
     </div>
   );
 }

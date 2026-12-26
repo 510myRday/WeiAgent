@@ -1693,6 +1693,7 @@ mod tests {
                 None,
                 crate::domain::groups::SaveGroupRequest {
                     name: "Team".into(),
+                    coordinator_agent_id: None,
                     member_ids: vec![agent_a, agent_b],
                 },
             )

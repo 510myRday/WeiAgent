@@ -1,4 +1,5 @@
 import '../../styles/features/scheduling.css';
+import { channelName, feishuNotificationTarget } from '../settings/channelTypes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import {
@@ -609,7 +610,10 @@ function CronEditor({
   const selectedChannel = channels?.find((channel) => channel.id === form.notifyChannelId);
   const channelHint = !channels ? t('channels.loadFailed')
     : !channels.length ? t('scheduling.noChannels')
-    : selectedChannel?.connected && !selectedChannel.last_received_at ? t('scheduling.firstMessage') : undefined;
+    : selectedChannel?.feishu_options ? t('channels.access.notice', {
+        target: feishuNotificationTarget(selectedChannel.feishu_options, t),
+      })
+    : selectedChannel?.kind === 'weixin' && selectedChannel.connected && !selectedChannel.last_received_at ? t('scheduling.firstMessage') : undefined;
   return <div className="scheduling-editor entity-form">
     <section className="settings-card">
       <div className="card-header">
@@ -637,10 +641,10 @@ function CronEditor({
                 <option value={form.notifyChannelId} disabled>{t('scheduling.unavailableChannel')}</option>
               )}
               {channels?.map((channel) => {
-                const available = channel.enabled && channel.connected && channel.binding_valid;
+                const available = channel.enabled && channel.connected && channel.binding_valid && channel.notifications_enabled !== false;
                 return (
                   <option key={channel.id} value={channel.id} disabled={!available}>
-                    {available ? channel.name : `${channel.name} · ${t(`channels.states.${channel.status}`)}`}
+                    {available ? channelName(channel, t) : `${channelName(channel, t)} · ${t(`channels.states.${channel.status}`)}`}
                   </option>
                 );
               })}

@@ -163,7 +163,7 @@ export function listGroups(): Promise<ChatGroup[]> {
   return request('/api/groups');
 }
 
-export function saveGroup(payload: Pick<ChatGroup, 'name' | 'member_ids'>, id?: string): Promise<ChatGroup> {
+export function saveGroup(payload: Pick<ChatGroup, 'name' | 'coordinator_agent_id' | 'member_ids'>, id?: string): Promise<ChatGroup> {
   return request(id ? `/api/groups/${encodeURIComponent(id)}` : '/api/groups', {
     method: id ? 'PUT' : 'POST', body: JSON.stringify(payload),
   });

@@ -8,12 +8,14 @@ export const SearchInput = forwardRef<HTMLInputElement, {
   onChange: (value: string) => void;
   placeholder: string;
   label?: string;
+  preventSubmit?: boolean;
   placement?: 'pane' | 'content';
 }>(function SearchInput({
   value,
   onChange,
   placeholder,
   label = placeholder,
+  preventSubmit = false,
   placement = 'pane',
 }, ref) {
   const { t } = useI18n();
@@ -21,6 +23,7 @@ export const SearchInput = forwardRef<HTMLInputElement, {
     <div className={`search-input${placement === 'content' ? ' search-input-content' : ''}`}>
       <Search size={16} />
       <input ref={ref} type="text" onKeyDown={(event) => {
+        if (preventSubmit && event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
         if (event.key === 'Escape' && value && !event.nativeEvent.isComposing) {
           event.stopPropagation();
           onChange('');

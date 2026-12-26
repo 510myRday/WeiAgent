@@ -438,7 +438,7 @@ test('executor dropdown groups agents and group chats, saves and runs with a sel
   const select = within(runPanel).getByRole('combobox', { name: 'Executor' });
   await waitFor(() => expect(within(select).getByRole('option', { name: 'Study group' })).toBeInTheDocument());
   const optgroups = within(select).getAllByRole('group');
-  expect(optgroups.map((group) => group.getAttribute('label'))).toEqual(['Agents', 'Group chats']);
+  expect(optgroups.map((group) => group.getAttribute('label'))).toEqual(['Agents', 'Agent groups']);
   expect(within(optgroups[0]).getByRole('option', { name: 'Lesson planner' })).toBeInTheDocument();
   expect(within(optgroups[1]).getByRole('option', { name: 'Study group' })).toBeInTheDocument();
 
@@ -559,7 +559,7 @@ test('detail requires an execution agent before running', async () => {
   const executor = within(runPanel).getByRole('combobox', { name: 'Executor' });
   expect(executor).toBeRequired();
   expect(executor).toHaveAttribute('aria-invalid', 'true');
-  expect(executor).toHaveDisplayValue('Choose an agent or group chat');
+  expect(executor).toHaveDisplayValue('Choose an agent or agent group');
   const execute = screen.getByRole('button', { name: 'Run now' });
   await waitFor(() => expect(execute).toBeDisabled());
   fireEvent.change(within(runPanel).getByRole('combobox', { name: 'Executor' }), { target: { value: 'agent-a' } });
@@ -947,7 +947,7 @@ test('manual execution saves the selected result channel before starting and can
   mount({ agents: taskAgents });
   await openTask();
   const notification = screen.getByLabelText('Send run results to');
-  expect(await within(notification).findByRole('option', { name: pausedChannel.name })).toBeDisabled();
+  expect(await within(notification).findByRole('option', { name: 'WeChat · ' + pausedChannel.name })).toBeDisabled();
   fireEvent.change(notification, { target: { value: familyChannel.id } });
   const execute = screen.getByRole('button', { name: 'Run now' });
   await waitFor(() => expect(execute).toBeEnabled());
@@ -1034,11 +1034,11 @@ test('scheduled tasks keep execution options visible and retain the chosen chann
     expect(execution.getByRole('button', { name: 'Run now' })).toBeDisabled();
   }
   const executor = screen.getByRole('combobox', { name: 'Executor' });
-  const hint = 'Choose an agent or group chat.';
+  const hint = 'Choose an agent or agent group.';
   expect(executor).toHaveAttribute('aria-invalid', 'true');
   expect(executor).toHaveAccessibleDescription(hint);
   expect(executor.closest('.form-field')?.querySelector('.form-field-heading small.task-field-warning')).toHaveTextContent(hint);
-  await execution.findByRole('option', { name: familyChannel.name });
+  await execution.findByRole('option', { name: 'WeChat · ' + familyChannel.name });
   fireEvent.change(execution.getByLabelText('Send run results to'), { target: { value: familyChannel.id } });
   await act(async () => { await sleep(AUTO_SAVE_DELAY_MS + 100); });
   expect(api.listConversations).not.toHaveBeenCalled();

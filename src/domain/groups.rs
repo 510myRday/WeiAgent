@@ -15,6 +15,8 @@ pub struct ChatGroup {
 #[derive(Debug, Deserialize)]
 pub struct SaveGroupRequest {
     pub name: String,
+    /// Older clients omit this field. Preserve the current coordinator on edits.
+    pub coordinator_agent_id: Option<Uuid>,
     pub member_ids: Vec<Uuid>,
 }
 

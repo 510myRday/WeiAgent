@@ -239,35 +239,75 @@ impl Store {
     }
 
     pub async fn set_skill_group(&self, skill_name: &str, group_id: Option<&str>) -> AppResult<()> {
-        let _guard = self.skill_lock.lock().await;
+        self.set_skill_group_with_attachments(skill_name, group_id, &[])
+            .await
+    }
+
+    pub(crate) async fn set_skill_group_with_attachments(
+        &self,
+        skill_name: &str,
+        group_id: Option<&str>,
+        attached: &[String],
+    ) -> AppResult<()> {
         let skill_name = skill_name.trim().to_ascii_lowercase();
+        if skill_name == BUILTIN_WEIAGENT_CLI_SKILL_NAME && group_id != Some(BUILTIN_SKILL_GROUP_ID)
+        {
+            return Err(AppError::BadRequest(
+                "the built-in weiagentcli Skill must remain in the built-in group".to_string(),
+            ));
+        }
+        if group_id == Some(BUILTIN_SKILL_GROUP_ID)
+            && (skill_name != BUILTIN_WEIAGENT_CLI_SKILL_NAME || !attached.is_empty())
+        {
+            return Err(AppError::BadRequest(
+                "only the built-in weiagentcli Skill can belong to the built-in group".to_string(),
+            ));
+        }
         let group_id = group_id.map(str::to_string);
+        let mut attached = attached
+            .iter()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .filter(|name| name != BUILTIN_WEIAGENT_CLI_SKILL_NAME && name != &skill_name)
+            .collect::<Vec<_>>();
+        attached.sort_unstable();
+        attached.dedup();
+        let _guard = self.skill_lock.lock().await;
         self.database.call(move |conn| {
-            if skill_name == BUILTIN_WEIAGENT_CLI_SKILL_NAME
-                && group_id.as_deref() != Some(BUILTIN_SKILL_GROUP_ID)
-            {
-                return Err(AppError::BadRequest("the built-in weiagentcli Skill must remain in the built-in group".to_string()));
-            }
-            if group_id.as_deref() == Some(BUILTIN_SKILL_GROUP_ID)
-                && skill_name != BUILTIN_WEIAGENT_CLI_SKILL_NAME
-            {
-                return Err(AppError::BadRequest("only the built-in weiagentcli Skill can belong to the built-in group".to_string()));
-            }
-            if let Some(group_id) = group_id.as_deref() {
-                let exists: bool = conn.query_row(
+            let tx = conn.transaction()?;
+            let mut next_order = 0_i64;
+            if let Some(id) = group_id.as_deref() {
+                let exists: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM skill_groups WHERE id = ?1)",
-                    [group_id],
-                    |row| row.get(0),
+                    [id], |row| row.get(0),
                 )?;
                 if !exists {
                     return Err(AppError::NotFound);
                 }
+                next_order = tx.query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM skill_group_assignments WHERE group_id = ?1",
+                    [id], |row| row.get(0),
+                )?;
             }
-            let sort_order: i64 = match group_id.as_deref() {
-                Some(group_id) => conn.query_row("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM skill_group_assignments WHERE group_id = ?1", [group_id], |row| row.get(0))?,
-                None => 0,
-            };
-            conn.execute("INSERT INTO skill_group_assignments(skill_name, group_id, sort_order) VALUES (?1, ?2, ?3) ON CONFLICT(skill_name) DO UPDATE SET group_id = excluded.group_id, sort_order = excluded.sort_order", params![skill_name, group_id, sort_order])?;
+            // Keep the current position on updates. A new import appends its source first.
+            next_order += tx.execute(
+                "INSERT INTO skill_group_assignments(skill_name, group_id, sort_order) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(skill_name) DO UPDATE SET group_id = excluded.group_id, sort_order = excluded.sort_order
+                 WHERE skill_group_assignments.group_id IS NOT excluded.group_id",
+                params![skill_name, group_id, next_order],
+            )? as i64;
+            if let Some(id) = group_id.as_deref() {
+                // A catalog refresh may already have created an ungrouped row.
+                // Never move an attachment out of a user-selected group.
+                let mut assign = tx.prepare(
+                    "INSERT INTO skill_group_assignments(skill_name, group_id, sort_order) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(skill_name) DO UPDATE SET group_id = excluded.group_id, sort_order = excluded.sort_order
+                     WHERE skill_group_assignments.group_id IS NULL",
+                )?;
+                for name in attached {
+                    next_order += assign.execute(params![name, id, next_order])? as i64;
+                }
+            }
+            tx.commit()?;
             Ok(())
         }).await
     }

@@ -35,7 +35,13 @@ Use `PaneHeader` for titles and actions: `variant="pane"` (default) for sidebars
 
 Use `FormField` for labels, help, validation and actions. Use `ToggleField` for a labeled boolean setting with help text, and `Toggle` for a standalone switch; both use the shared control styles. Use `SearchInput placement="content"` for searches within the main content; sidebar searches use the default placement. Actions are siblings of the label so clicking an action does not activate the form control. Feature styles must account for `.form-field-heading` rather than depending on a label containing buttons.
 
-A settings card may be a boxed feature section or a nested divider section; both consume the shared inset tokens. Feature-specific grids and field order remain local.
+Group settings by spacing. Keep descriptions 4–6px from their labels, with 16–24px between sections. Reserve rules for functional boundaries such as tables, input outlines and focus states.
+
+## Typography
+
+- Use the shared type scale. The default UI body is 14px. Long-form messages and notes use 15px with unitless leading. Keep labels at 11px or above.
+- Limit natural-language blocks with `--prose-width`. Keep the surrounding reading canvas, code, tables, media and editable fields independent. Use balanced headings and pretty wrapping for settled prose.
+- Keep fixed quantities together with `\u00a0` in translations. Preserve user text, commands, file paths and copyable values. Check narrow columns in both languages, especially around the 920px navigation breakpoint.
 
 ## Appearance and responsive layouts
 

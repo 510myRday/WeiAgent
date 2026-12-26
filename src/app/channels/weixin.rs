@@ -23,9 +23,12 @@ const ACCTWEB_CGI_PATH: &str = "/security/acct/botrealnameverifycgi";
 const ACCTWEB_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PLUGIN_VERSION: &str = "3.0.0";
 
-pub struct SendResult {
-    pub message_id: Option<String>,
-}
+#[cfg(test)]
+use crate::domain::channels::delivery::weixin::is_server_message_id;
+use crate::domain::channels::{
+    SendResult,
+    delivery::weixin::{base_info, delivery_context, request_body, text_item},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotSpamTicket {
@@ -180,10 +183,6 @@ fn request_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder 
 
 fn random_uin() -> u32 {
     u32::from_le_bytes(Uuid::new_v4().as_bytes()[..4].try_into().unwrap())
-}
-
-fn base_info() -> Value {
-    json!({"channel_version":"3.0.0/weiagent-0.1.0","bot_agent":"WeiAgent/0.1.0"})
 }
 
 pub async fn post(
@@ -502,40 +501,21 @@ pub async fn send(
     // One item per message: text and media always go out as separate messages.
     let item = match &delivery.media {
         Some(media) => super::media::item(client, channel, media).await?,
-        None => json!({"type":1,"text_item":{"text":delivery.text}}),
+        None => text_item(&delivery.text),
     };
-    let mut msg = json!({
-        "from_user_id":"","to_user_id":channel.owner_id,"client_id":delivery.id,
-        "message_type":2,"message_state":2,"context_token":context,
-        "item_list":[item]
-    });
-    if is_server_message_id(&delivery.quote) {
-        msg["ref_msg"] = json!({"svr_id": delivery.quote});
-    }
+    let body = request_body(channel, &delivery.id, context, &delivery.quote, item);
     // Reuse the persisted client ID on retries. Never attach internal reasoning/tool events.
     let response = post(
         client,
         &channel.base_url,
         &channel.token,
         "sendmessage",
-        json!({"msg": msg}),
+        body,
     )
     .await?;
     Ok(SendResult {
         message_id: json_id(&response["message_id"]),
     })
-}
-
-fn delivery_context<'a>(channel: &'a Channel, delivery: &'a ChannelDelivery) -> &'a str {
-    if delivery.context_token.is_empty() {
-        &channel.context_token
-    } else {
-        &delivery.context_token
-    }
-}
-
-fn is_server_message_id(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn json_id(value: &Value) -> Option<String> {

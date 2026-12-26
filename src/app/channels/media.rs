@@ -729,7 +729,7 @@ fn verify_inbound_md5(item: &Value, kind: MediaKind, plaintext: &[u8]) -> AppRes
     Ok(())
 }
 
-async fn save_inbound(
+pub(super) async fn save_inbound(
     workspace: &Path,
     channel_id: Uuid,
     item: &Value,
@@ -742,7 +742,7 @@ async fn save_inbound(
         .join(channel_id.to_string());
     tokio::fs::create_dir_all(&directory)
         .await
-        .map_err(|_| AppError::Process("无法保存微信附件".into()))?;
+        .map_err(|_| AppError::Process("无法保存渠道附件".into()))?;
     let original = match kind {
         MediaKind::File => item["file_item"]["file_name"].as_str(),
         _ => None,
@@ -762,13 +762,13 @@ async fn save_inbound(
         },
         MediaKind::Image => {
             let format = image::guess_format(plaintext)
-                .map_err(|_| AppError::Process("微信返回的图片格式不受支持".into()))?;
+                .map_err(|_| AppError::Process("收到的图片格式不受支持".into()))?;
             let extension = match format {
                 image::ImageFormat::Png => "png",
                 image::ImageFormat::Jpeg => "jpg",
                 image::ImageFormat::WebP => "webp",
                 image::ImageFormat::Gif => "gif",
-                _ => return Err(AppError::Process("微信返回的图片格式不受支持".into())),
+                _ => return Err(AppError::Process("收到的图片格式不受支持".into())),
             };
             (plaintext.to_vec(), extension.to_string())
         }
@@ -786,7 +786,7 @@ async fn save_inbound(
     let path = directory.join(format!("{stem}-{suffix}.{extension}"));
     tokio::fs::write(&path, bytes)
         .await
-        .map_err(|_| AppError::Process("无法保存微信附件".into()))?;
+        .map_err(|_| AppError::Process("无法保存渠道附件".into()))?;
     Ok(ChannelMedia {
         path: path.to_string_lossy().into_owned(),
         kind,

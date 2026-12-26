@@ -11,24 +11,69 @@ const agents: Agent[] = [
   { id: 'main', name: 'Coordinator', description: '', is_builtin: true, avatar_icon: 'crown', avatar_color: '#2563eb', model_provider_id: 'provider', model_id: 'model', created_at: '', updated_at: '' },
   { id: 'member', name: 'Researcher', description: 'Research tasks', is_builtin: false, avatar_icon: 'bot', avatar_color: '#22c55e', model_provider_id: 'provider', model_id: 'model', created_at: '', updated_at: '' },
 ];
-beforeEach(() => { localStorage.setItem('weiagent-locale', 'en'); vi.clearAllMocks(); });
+beforeEach(() => { sessionStorage.clear(); localStorage.setItem('weiagent-locale', 'en'); vi.clearAllMocks(); });
 
 function wrap(children: React.ReactNode) {
   return render(<I18nProvider><FeedbackProvider>{children}</FeedbackProvider></I18nProvider>);
 }
 
-test('creates a group using existing members and an implicit fixed coordinator', async () => {
+test('requires a lead agent and at least one separate subagent, including the built-in agent', async () => {
   const onSaved = vi.fn();
-  vi.mocked(saveGroup).mockResolvedValue({ id: 'group', name: 'Product team', coordinator_agent_id: 'main', member_ids: ['member'], created_at: '', updated_at: '' });
+  const payload = { name: 'Product team', coordinator_agent_id: 'member', member_ids: ['main'] };
+  vi.mocked(saveGroup).mockResolvedValue({ id: 'group', ...payload, created_at: '', updated_at: '' });
   wrap(<GroupEditor open agents={agents} onSaved={onSaved} onClose={vi.fn()} />);
-  const dialog = screen.getByRole('dialog');
-  expect(within(dialog).getByText('Coordinator')).toBeVisible();
-  expect(within(dialog).getAllByRole('checkbox')).toHaveLength(1);
-  fireEvent.change(within(dialog).getByRole('textbox', { name: 'Group name' }), { target: { value: 'Product team' } });
-  fireEvent.click(within(dialog).getByRole('checkbox'));
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Create group' }));
+  const lead = screen.getByRole('combobox', { name: 'Lead agent' });
+  const create = screen.getByRole('button', { name: 'Create group' });
+  expect(lead).toHaveValue('');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Product team' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: /Researcher/ }));
+  expect(create).toBeDisabled();
+  fireEvent.change(lead, { target: { value: 'member' } });
+  expect(screen.queryByRole('checkbox', { name: /Researcher/ })).toBeNull();
+  expect(create).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Coordinator' }));
+  fireEvent.click(create);
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
-  expect(saveGroup).toHaveBeenCalledWith({ name: 'Product team', member_ids: ['member'] }, undefined);
+  expect(saveGroup).toHaveBeenCalledWith(payload, undefined);
+});
+
+test('changes the lead in settings and retains other subagents across draft restoration', async () => {
+  const allAgents = [...agents, { ...agents[1], id: 'writer', name: 'Writer' }];
+  const group: ChatGroup = { id: 'team', name: 'Team', coordinator_agent_id: 'member', member_ids: ['main', 'writer'], created_at: '', updated_at: '' };
+  const onSaved = vi.fn();
+  const editor = <GroupEditor open group={group} agents={allAgents} onSaved={onSaved} onClose={vi.fn()} />;
+  const view = wrap(editor);
+  const lead = screen.getByRole('combobox', { name: 'Lead agent' });
+  expect(lead).toHaveValue('member');
+  fireEvent.change(lead, { target: { value: 'main' } });
+  expect(screen.getByRole('checkbox', { name: /Researcher/ })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('checkbox', { name: /Researcher/ }));
+  fireEvent.change(lead, { target: { value: 'writer' } });
+  view.unmount();
+  wrap(editor);
+  expect(screen.getByRole('combobox')).toHaveValue('writer');
+  expect(screen.getByRole('checkbox', { name: /Researcher/ })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Coordinator' })).not.toBeChecked();
+  const payload = { name: 'Team', coordinator_agent_id: 'writer', member_ids: ['member'] };
+  vi.mocked(saveGroup).mockResolvedValue({ ...group, ...payload });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(saveGroup).toHaveBeenCalledWith(payload, 'team');
+});
+
+test('allows selecting and saving a 33rd subagent', async () => {
+  const subagents = Array.from({ length: 33 }, (_, i) => ({ ...agents[1], id: String(i), name: `Agent ${i + 1}` }));
+  const ids = subagents.map((agent) => agent.id);
+  const group: ChatGroup = { id: 'large', name: 'Team', coordinator_agent_id: 'main', member_ids: ids.slice(0, 32), created_at: '', updated_at: '' };
+  const onSaved = vi.fn();
+  vi.mocked(saveGroup).mockResolvedValue({ ...group, member_ids: ids });
+  wrap(<GroupEditor open group={group} agents={[agents[0], ...subagents]} onSaved={onSaved} onClose={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('checkbox', { name: /Agent 33/ }));
+  expect(screen.getByText('Subagents · 33 selected')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(saveGroup).toHaveBeenCalledWith({ name: 'Team', coordinator_agent_id: 'main', member_ids: ids }, 'large');
 });
 
 test('drops group members that were deleted before saving', async () => {
@@ -37,10 +82,10 @@ test('drops group members that were deleted before saving', async () => {
   vi.mocked(saveGroup).mockResolvedValue(group);
   wrap(<GroupEditor open group={group} agents={agents} onSaved={onSaved} onClose={vi.fn()} />);
   const dialog = screen.getByRole('dialog');
-  expect(within(dialog).getByText('Members \u00b7 2')).toBeVisible();
+  expect(within(dialog).getByText('Subagents · 1 selected')).toBeVisible();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
-  expect(saveGroup).toHaveBeenCalledWith({ name: 'Family', member_ids: ['member'] }, 'group');
+  expect(saveGroup).toHaveBeenCalledWith({ name: 'Family', coordinator_agent_id: 'main', member_ids: ['member'] }, 'group');
 });
 
 function task(id: string, status: GroupDispatch['status']): GroupDispatch {
@@ -190,10 +235,10 @@ test('renders delegated reference images in task details', async () => {
 });
 
 
-test('renders an avatar mosaic for group chats and keeps the member total', () => {
-  const members: Agent[] = ['member-2', 'member-3', 'member-4', 'member-5'].map((id, index) => ({
+test.each([1, 2, 3, 4, 7])('shows the total for a group of %i and at most four avatars', (total) => {
+  const members: Agent[] = Array.from({ length: total - 1 }, (_, index) => ({
     ...agents[1],
-    id,
+    id: `member-${index + 2}`,
     name: `Member ${index + 2}`,
     avatar_icon: index % 2 === 0 ? 'sparkles' : 'star',
   }));
@@ -203,9 +248,9 @@ test('renders an avatar mosaic for group chats and keeps the member total', () =
   };
   const { container } = wrap(<GroupAvatar group={team} agents={[agents[0], ...members]} />);
 
-  expect(container.querySelectorAll('.group-avatar-tile')).toHaveLength(4);
+  expect(container.querySelectorAll('.group-avatar-tile')).toHaveLength(Math.min(total, 4));
   expect(container.querySelector('.group-avatar')).toHaveClass('has-mosaic');
-  expect(container.querySelector('.group-avatar small')).toHaveTextContent('5');
+  expect(container.querySelector('.group-avatar small')?.textContent).toBe(String(total));
 });
 
 

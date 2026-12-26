@@ -323,7 +323,10 @@ export function AgentsPanel({
       setAgentFormDirty(false);
       toast.success(t('notification.agentDeleted'));
     } catch (cause) {
-      toast.error(agentActionError(cause));
+      const prefix = 'conflict: change the group coordinator before deleting this agent: ';
+      toast.error(cause instanceof Error && cause.message.startsWith(prefix)
+        ? t('error.agentIsCoordinator', { name: cause.message.slice(prefix.length) })
+        : agentActionError(cause));
     }
   }
 

@@ -150,7 +150,7 @@ export function McpServerSettings({
   const authSupported = server.transport.type === 'stdio' || server.transport.type === 'streamable_http' || server.transport.type === 'sse';
   const lastOperation = server.diagnostics?.last_operation;
   const lastOperationValue = lastOperation
-    ? `${lastOperation}${server.diagnostics?.last_duration_ms != null ? ` (${server.diagnostics.last_duration_ms} ms)` : ''}; ${t('tools.mcp.retryCount')}: ${server.diagnostics?.retry_count ?? 0}`
+    ? `${lastOperation}${server.diagnostics?.last_duration_ms != null ? ` (${server.diagnostics.last_duration_ms}\u00a0ms)` : ''}; ${t('tools.mcp.retryCount')}: ${server.diagnostics?.retry_count ?? 0}`
     : t('tools.mcp.never');
 
   return (
@@ -247,7 +247,6 @@ export function McpServerSettings({
               {selectedToolCount > 0 ? (
                 <div className="mcp-tool-selection-controls">
                   <span className="mcp-selected-count">{t('tools.mcp.selectedTools', { count: selectedToolCount })}</span>
-                  <span className="mcp-tool-action-divider" aria-hidden="true" />
                   <Button size="sm" className="mcp-tool-bulk-action mcp-tool-bulk-action-enable" variant="ghost" type="button" disabled={saving || !server.enabled} onClick={() => void setSelectedTools(true)} icon={<CheckCheck size={15} />}>{t('tools.mcp.enableSelected')}</Button>
                   <Button size="sm" className="mcp-tool-bulk-action mcp-tool-bulk-action-disable" variant="ghost" type="button" disabled={saving || !server.enabled} onClick={() => void setSelectedTools(false)} icon={<XCircle size={15} />}>{t('tools.mcp.disableSelected')}</Button>
                 </div>

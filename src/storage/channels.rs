@@ -1,8 +1,9 @@
 use super::Store;
+mod feishu;
 use crate::{
     domain::channels::{
         Channel, ChannelDelivery, ChannelInput, ChannelInputQueue, ChannelMedia,
-        ChannelQueuedInput, ChannelQuote, MediaKind,
+        ChannelQueuedInput, ChannelQuote, ChannelTarget, MediaKind,
     },
     error::{AppError, AppResult},
 };
@@ -50,7 +51,12 @@ pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
         CREATE INDEX IF NOT EXISTS idx_channel_outbox_pending ON channel_outbox(channel_id,status,retry_at);
         CREATE INDEX IF NOT EXISTS idx_channel_inbox_pending ON channel_inbox(channel_id,status);
         CREATE INDEX IF NOT EXISTS idx_channel_message_refs_created ON channel_message_refs(channel_id,created_at);
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_bot ON channels(json_extract(payload,'$.bot_id')) WHERE json_extract(payload,'$.bot_id')!='';")?;
+        CREATE TABLE IF NOT EXISTS feishu_routes (
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        route TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        PRIMARY KEY(channel_id,route));
+        DROP INDEX IF EXISTS idx_channels_bot;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_bot_kind ON channels(COALESCE(json_extract(payload,'$.kind'),'weixin'),json_extract(payload,'$.bot_id')) WHERE json_extract(payload,'$.bot_id')!='';")?;
     add_channel_columns(conn)?;
     conn.execute("INSERT OR IGNORE INTO app_schema_migrations(version,name,applied_at) VALUES(30,'channels_v1',?1)", [Utc::now().to_rfc3339()])?;
     conn.execute("INSERT OR IGNORE INTO app_schema_migrations(version,name,applied_at) VALUES(32,'channels_media_reply',?1)", [Utc::now().to_rfc3339()])?;
@@ -139,33 +145,74 @@ fn read(conn: &Connection, id: Uuid) -> AppResult<Channel> {
     Ok(serde_json::from_str(&payload)?)
 }
 
+// A group conversation is stored under its coordinator but can only be bound
+// through the group. Use the same ownership check for messages and notifications.
+fn conversation_target(conn: &Connection, id: Uuid) -> AppResult<Option<ChannelTarget>> {
+    let owner: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT c.agent_id, g.group_id FROM conversations c
+         JOIN agents a ON a.id = c.agent_id
+         LEFT JOIN group_conversations g ON g.conversation_id = c.id
+         WHERE c.id = ?1",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    owner
+        .map(|(agent, group)| {
+            let id = Uuid::parse_str(group.as_deref().unwrap_or(&agent))
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            Ok(if group.is_some() {
+                ChannelTarget::Group(id)
+            } else {
+                ChannelTarget::Agent(id)
+            })
+        })
+        .transpose()
+}
+
 pub(super) fn notification_channel(conn: &Connection, id: Uuid) -> AppResult<Channel> {
     let channel = match read(conn, id) {
         Err(AppError::NotFound) => return Err(AppError::BadRequest("提醒渠道不存在".into())),
         result => result?,
     };
-    let valid: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM group_conversations WHERE conversation_id=?1 AND group_id=?2)",
-        params![channel.conversation_id.to_string(), channel.group_id.to_string()],
-        |row| row.get(0),
-    )?;
-    if !channel.enabled || channel.token.is_empty() || !valid {
-        return Err(AppError::BadRequest("提醒渠道未连接、已暂停或绑定已失效".into()));
+    let valid = conversation_target(conn, channel.conversation_id)? == Some(channel.target);
+    if !channel.notifications_enabled() || !valid {
+        return Err(AppError::BadRequest(
+            "提醒渠道未连接、已暂停或绑定已失效".into(),
+        ));
     }
     Ok(channel)
 }
 
 fn write(conn: &Connection, channel: &Channel) -> AppResult<()> {
+    if let Some(f) = &channel.feishu {
+        let used:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM channels WHERE id<>?1 AND json_extract(payload,'$.feishu.app_id')=?2)",params![channel.id.to_string(), f.app_id],|r|r.get(0))?;
+        if used {
+            return Err(AppError::Conflict(
+                "这个飞书应用已绑定其他渠道，请先断开原渠道".into(),
+            ));
+        }
+    }
     conn.execute("INSERT INTO channels(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", params![channel.id.to_string(), serde_json::to_string(channel)?])?;
     Ok(())
 }
 
 pub(super) fn subscribe(conn: &Connection, channel: &Channel) -> AppResult<()> {
+    if channel.kind == crate::domain::channels::ChannelKind::Feishu {
+        return Ok(());
+    }
     conn.execute("INSERT OR IGNORE INTO channel_subscriptions(channel_id,conversation_id,cursor) SELECT ?1,?2,(SELECT COALESCE(MAX(seq),0) FROM conversation_messages WHERE conversation_id=?2) WHERE EXISTS(SELECT 1 FROM conversations WHERE id=?2)", params![channel.id.to_string(),channel.conversation_id.to_string()])?;
     Ok(())
 }
 
 impl Store {
+    pub async fn channel_conversation_target(&self, id: Uuid) -> AppResult<Option<ChannelTarget>> {
+        self.database
+            .read(move |conn| conversation_target(conn, id))
+            .await
+    }
+
     pub async fn list_channels(&self) -> AppResult<Vec<Channel>> {
         self.database
             .read(|conn| {
@@ -226,7 +273,7 @@ impl Store {
     ) -> AppResult<()> {
         self.database.call(move |conn| {
             let tx=conn.transaction()?; let mut channel=read(&tx,id)?;
-            if channel.token!=token || !channel.enabled {return Ok(())}
+            if channel.feishu.is_some() || channel.token!=token || !channel.enabled {return Ok(())}
             let was_stale = channel.status == "session_stale";
             let mut refreshed_context = false;
             for input in inputs {
@@ -432,6 +479,32 @@ impl Store {
         let status = status.to_string();
         self.database.call(move |conn| {conn.execute("UPDATE channel_inbox SET payload=?3,status=?4,claimed_at=0 WHERE channel_id=?1 AND message_key=?2",params![id.to_string(),input.key,if status=="done"{"{}".to_string()}else{serde_json::to_string(&input)?},status])?;Ok(())}).await
     }
+    pub(crate) async fn queue_task_result(
+        &self,
+        id: Uuid,
+        run: Uuid,
+        text: String,
+        success: bool,
+    ) -> AppResult<()> {
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let c = notification_channel(&tx, id)?;
+                for destination in c.notification_destinations() {
+                    let key = notification_key(&c, &format!("task-run:{run}"), destination);
+                    let body = if !success && destination != c.destination() {
+                        "⚠️ AI 执行未完成，请在 WeiAgent 中查看详情。"
+                    } else {
+                        &text
+                    };
+                    queue_text(&tx, &c, &key, body, destination, "")?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
     pub async fn queue_channel_text(
         &self,
         id: Uuid,
@@ -442,7 +515,7 @@ impl Store {
         self.database
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                queue_text(&tx, id, &key, &text, &context, "")?;
+                queue_text(&tx, &read(&tx, id)?, &key, &text, &context, "")?;
                 tx.commit()?;
                 Ok(())
             })
@@ -526,6 +599,8 @@ impl Store {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let channel = read(&tx, id)?;
+                // Feishu only delivers replies attributable to a received turn.
+                if channel.feishu.is_some(){return Ok(())}
                 let subscriptions: Vec<(String, i64, String, i64, String)> = {
                     let mut statement = tx.prepare(
                         "SELECT conversation_id,cursor,quote_message_key,quote_after_seq,reply_context_token
@@ -579,7 +654,7 @@ impl Store {
                             let quote = (quote_available && message.seq > quote_after_seq)
                                 .then_some(quote_key.as_str());
                             let used = ReplyOutbox {
-                                conn: &tx, id, context_token, workspace: &workspace, attachments: &attachments,
+                                conn: &tx, channel: &channel, context_token, workspace: &workspace, attachments: &attachments,
                             }.queue(&key, &title, &name, &message.content, quote)?;
                             quote_available &= !used;
                             quote_used |= used;
@@ -658,12 +733,21 @@ impl Store {
                 if status == "claimed" {
                     continue;
                 }
-                queue_text(conn,id,&format!("interrupted:{key}"),"服务重启中断了上一条消息的处理。请先查看会话中的执行结果，再决定是否重新发送。",&input.context_token,"")?;
+                queue_text(conn,&read(conn,id)?,&format!("interrupted:{key}"),"服务重启中断了上一条消息的处理。请先查看会话中的执行结果，再决定是否重新发送。",&input.context_token,"")?;
             }
             conn.execute("UPDATE channel_inbox SET status='pending',claimed_at=0 WHERE status='claimed'",[])?;
             conn.execute("UPDATE channel_inbox SET status='interrupted',payload='{}' WHERE status IN ('processing','running')",[])?;
             Ok(())
         }).await
+    }
+}
+
+// Stable per-recipient ids keep retries independent without changing existing private ids.
+fn notification_key(channel: &Channel, key: &str, destination: &str) -> String {
+    if destination == channel.destination() {
+        key.to_owned()
+    } else {
+        format!("{key}:group:{destination}")
     }
 }
 
@@ -678,7 +762,7 @@ pub(super) fn queue_cron_result(
 ) -> AppResult<()> {
     let channel = notification_channel(conn, channel_id)?;
     let key = format!("cron:{execution_id}");
-    let context = &channel.context_token;
+    let destinations = channel.notification_destinations();
     if status == "completed" {
         // Only the final public reply, after any group delegation has settled.
         let reply: Option<(String, String)> = conn
@@ -696,8 +780,22 @@ pub(super) fn queue_cron_result(
             )
             .optional()?;
         if let Some((name, content)) = reply {
-            ReplyOutbox { conn, id: channel_id, context_token: context, workspace, attachments }
-                .queue(&key, "定时任务执行完成", &name, &content, None)?;
+            for context in destinations {
+                ReplyOutbox {
+                    conn,
+                    channel: &channel,
+                    context_token: context,
+                    workspace,
+                    attachments,
+                }
+                .queue(
+                    &notification_key(&channel, &key, context),
+                    "定时任务执行完成",
+                    &name,
+                    &content,
+                    None,
+                )?;
+            }
             return Ok(());
         }
     }
@@ -707,12 +805,22 @@ pub(super) fn queue_cron_result(
         "cancelled" => "定时任务已取消。",
         _ => "定时任务执行失败，请在 WeiAgent 中查看详情。",
     };
-    queue_text(conn, channel_id, &key, notice, context, "")
+    for context in destinations {
+        queue_text(
+            conn,
+            &channel,
+            &notification_key(&channel, &key, context),
+            notice,
+            context,
+            "",
+        )?;
+    }
+    Ok(())
 }
 
 struct ReplyOutbox<'a> {
     conn: &'a Connection,
-    id: Uuid,
+    channel: &'a Channel,
     context_token: &'a str,
     workspace: &'a std::path::Path,
     attachments: &'a std::path::Path,
@@ -732,11 +840,14 @@ impl ReplyOutbox<'_> {
         let extraction = crate::domain::channels::attachments::extract(content);
         let mut queued = 0;
         if !extraction.text.trim().is_empty() {
+            let body = crate::domain::channels::delivery::reply(
+                self.channel, title, name, &extraction.text,
+            );
             queue_text(
                 self.conn,
-                self.id,
+                self.channel,
                 key,
-                &crate::domain::channels::text::reply(title, name, &extraction.text),
+                &body,
                 self.context_token,
                 quote.take().unwrap_or(""),
             )?;
@@ -753,7 +864,7 @@ impl ReplyOutbox<'_> {
             }
             queue_media(
                 self.conn,
-                self.id,
+                self.channel.id,
                 key,
                 queued,
                 &media,
@@ -773,7 +884,7 @@ impl ReplyOutbox<'_> {
             let notice = crate::domain::channels::attachments::skipped_notice(&skipped);
             queue_text(
                 self.conn,
-                self.id,
+                self.channel,
                 &format!("{key}:skipped"),
                 &notice,
                 self.context_token,
@@ -786,19 +897,15 @@ impl ReplyOutbox<'_> {
 
 fn queue_text(
     conn: &Connection,
-    id: Uuid,
+    channel: &Channel,
     key: &str,
     text: &str,
     context: &str,
     quote: &str,
 ) -> AppResult<()> {
-    let chunks = text_chunks(text);
-    for (index, chunk) in chunks.iter().enumerate() {
-        let body = if chunks.len() > 1 {
-            format!("[{}/{}]\n{chunk}", index + 1, chunks.len())
-        } else {
-            (*chunk).to_string()
-        };
+    let id = channel.id;
+    let parts = crate::domain::channels::delivery::parts(channel, key, text, context, quote)?;
+    for (index, body) in parts.iter().enumerate() {
         let item_quote = if index == 0 { quote } else { "" };
         conn.execute("INSERT OR IGNORE INTO channel_outbox(channel_id,id,text,context_token,quote_id) VALUES(?1,?2,?3,?4,?5)",params![id.to_string(),format!("{key}:{index}"),body,context,item_quote])?;
     }
@@ -942,6 +1049,7 @@ impl Store {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let mut c = read(&tx, id)?;
+                c.feishu = None;
                 c.token.clear();
                 c.owner_id.clear();
                 c.bot_id.clear();
@@ -954,6 +1062,7 @@ impl Store {
                 c.last_received_at = None;
                 c.last_sent_at = None;
                 for table in [
+                    "feishu_routes",
                     "channel_inbox",
                     "channel_outbox",
                     "channel_subscriptions",
@@ -993,6 +1102,7 @@ impl Store {
                 }
                 if !c.owner_id.is_empty() && (c.owner_id != owner || c.bot_id != bot) {
                     for table in [
+                        "feishu_routes",
                         "channel_inbox",
                         "channel_outbox",
                         "channel_subscriptions",
@@ -1032,38 +1142,6 @@ impl Store {
             })
             .await
     }
-}
-
-/// Bound UTF-8 bytes as well as character count, without splitting Chinese or emoji.
-fn text_chunks(text: &str) -> Vec<&str> {
-    let mut chunks = Vec::new();
-    let mut remaining = text;
-    // Leave space for the sequence label added by queue_text.
-    const LIMIT: usize = 2900;
-    while remaining.len() > LIMIT {
-        let mut end = LIMIT;
-        while !remaining.is_char_boundary(end) {
-            end -= 1;
-        }
-        let prefix = &remaining[..end];
-        let boundary = prefix
-            .rfind("\n\n")
-            .map(|i| i + 2)
-            .filter(|i| *i >= LIMIT / 2)
-            .or_else(|| {
-                prefix
-                    .rfind('\n')
-                    .map(|i| i + 1)
-                    .filter(|i| *i >= LIMIT / 2)
-            })
-            .unwrap_or(end);
-        chunks.push(&remaining[..boundary]);
-        remaining = &remaining[boundary..];
-    }
-    if !remaining.is_empty() {
-        chunks.push(remaining);
-    }
-    chunks
 }
 
 fn input_preview(text: &str) -> String {
@@ -1117,15 +1195,6 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
-    fn splits_long_chinese_and_emoji_without_truncation() {
-        let text = "长消息🦞👨‍👩‍👧‍👦".repeat(1000);
-        let chunks = text_chunks(&text);
-        assert!(chunks.len() > 1);
-        assert!(chunks.iter().all(|chunk| chunk.len() <= 3000));
-        assert_eq!(chunks.join(""), text);
-    }
-
-    #[test]
     fn validates_image_extension_and_content() {
         let directory = tempfile::tempdir().unwrap();
         let valid = directory.path().join("valid.png");
@@ -1145,21 +1214,6 @@ mod tests {
         let unsupported = directory.path().join("drawing.svg");
         std::fs::write(&unsupported, b"<svg></svg>").unwrap();
         assert!(validate_image_path(&unsupported).is_err());
-    }
-
-    #[test]
-    fn splits_at_paragraph_or_line_boundaries_and_reserves_label_space() {
-        for separator in ["\n\n", "\n"] {
-            let paragraph = "段落".repeat(350);
-            let text = format!("{paragraph}{separator}{}", "后续".repeat(300));
-            let chunks = text_chunks(&text);
-            assert_eq!(chunks.len(), 2);
-            assert!(chunks[0].ends_with(separator));
-            assert_eq!(chunks.join(""), text);
-            for (index, chunk) in chunks.iter().enumerate() {
-                assert!(format!("[{}/{}]\n{chunk}", index + 1, chunks.len()).len() <= 3000);
-            }
-        }
     }
 
     #[test]

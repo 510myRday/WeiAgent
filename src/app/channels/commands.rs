@@ -1,11 +1,11 @@
 use crate::{
     app::{AppState, handlers::conversations},
     domain::{
-        AgentResponse, AssistantTaskSource, AssistantTaskStatus,
-        AssistantTaskView, ChatShortcutAction, ChatShortcutKind, CreateConversationRequest,
+        AgentResponse, AssistantTaskSource, AssistantTaskStatus, AssistantTaskView,
+        ChatShortcutAction, ChatShortcutKind, Conversation, CreateConversationRequest,
         ImageAttachment, ImageSource, McpServer, NewAssistantTask, RunTaskRequest,
         SendMessageRequest, SkillManifest,
-        channels::{Channel, ChannelMedia, ChannelQuote},
+        channels::{Channel, ChannelMedia, ChannelQuote, ChannelTarget},
     },
     error::{AppError, AppResult},
 };
@@ -14,15 +14,15 @@ use uuid::Uuid;
 
 pub const HELP: &str = r#"╭━ 🧭 WeiAgent 指令卡 ━╮
 ┃ 直接发消息 → 交给智能体
-┃ @成员名 内容 → 指定成员（可多人）
+┃ @智能体名 内容 → 指定智能体（可多个）
 ┃ 核心命令中英文等价 · 英文不区分大小写
 ┃
-┣━ 💬 会话
+┣━ 💬 WeiAgent 会话
 ┃ 「/new」「/新建」[名称] → 新建并切换
 ┃ 「/sessions」「/会话列表」 → 查看会话
 ┃ 「/switch」「/切换」ID/名称 → 切换会话
 ┃ 「/status」「/状态」 → 当前会话状态
-┃ 「/members」「/成员」 → 查看群成员
+┃ 「/members」「/成员」 → 查看智能体群聊成员
 ┃ 「/stop」「/停止」 → 停止当前任务
 ┃
 ┣━ 🛠 任务与队列
@@ -107,9 +107,7 @@ pub(super) fn canonical_command(command: &str) -> Option<&'static str> {
             Some("/tasks")
         }
         _ if english("/done") || command == "/完成" => Some("/done"),
-        _ if english("/reopen") || command == "/重开" || command == "/恢复" => {
-            Some("/reopen")
-        }
+        _ if english("/reopen") || command == "/重开" || command == "/恢复" => Some("/reopen"),
         _ if english("/run") || command == "/执行" => Some("/run"),
         // Extension commands are intentionally English-only. Chinese aliases
         // such as /技能、/MCP服务、/工具 are not registered.
@@ -169,14 +167,15 @@ pub fn parse_mentions(text: &str, members: &[AgentResponse]) -> AppResult<(Strin
         matches.sort_by_key(|a| std::cmp::Reverse(a.name.len()));
         let Some(agent) = matches.first() else {
             return Err(AppError::BadRequest(
-                "未找到被 @ 的群成员，请用「/members」「/成员」查看；成员名后需要空格".into(),
+                "未找到被 @ 的智能体，请用「/members」「/成员」查看。智能体名后需要空格".into(),
             ));
         };
         if matches.iter().filter(|a| a.name == agent.name).count() > 1
             && !rest.starts_with(&agent.id.to_string())
         {
             return Err(AppError::BadRequest(
-                "群中存在同名成员，请使用「/members」「/成员」中的成员 ID 进行 @".into(),
+                "WeiAgent 群聊中有同名智能体，请使用「/members」「/成员」中的智能体 ID 进行 @"
+                    .into(),
             ));
         }
         let len = if rest.starts_with(&agent.id.to_string()) {
@@ -374,29 +373,38 @@ pub async fn request(
     media: &[ChannelMedia],
     quote: Option<&ChannelQuote>,
 ) -> AppResult<SendMessageRequest> {
-    let group = state.store.get_group(channel.group_id).await?;
-    let members: Vec<_> = state
-        .store
-        .list_agents()
-        .await?
-        .into_iter()
-        .filter(|a| group.member_ids.contains(&a.id))
-        .collect();
     let normalized = text
         .strip_prefix("//")
         .map(|s| format!("/{s}"))
         .unwrap_or_else(|| text.to_string());
-    let (body, mentions) = if normalized.trim().is_empty() {
-        (String::new(), Vec::new())
-    } else {
-        parse_mentions(&normalized, &members)?
+    let (agent_id, body, mentions) = match channel.target {
+        ChannelTarget::Agent(id) => (id, normalized, Vec::new()),
+        ChannelTarget::Group(id) => {
+            let group = state.store.get_group(id).await?;
+            let members: Vec<_> = state
+                .store
+                .list_agents()
+                .await?
+                .into_iter()
+                .filter(|a| group.member_ids.contains(&a.id))
+                .collect();
+            let (body, mentions) = if normalized.trim().is_empty() {
+                (String::new(), Vec::new())
+            } else {
+                parse_mentions(&normalized, &members)?
+            };
+            let agent_id = mentions
+                .first()
+                .copied()
+                .unwrap_or(group.coordinator_agent_id);
+            (agent_id, body, mentions)
+        }
     };
     let mut request: SendMessageRequest =
         serde_json::from_value(serde_json::json!({"content":body,"mention_agent_ids":mentions}))?;
-    let agent_id = mentions
-        .first()
-        .copied()
-        .unwrap_or(group.coordinator_agent_id);
+    if let Some(f) = &channel.feishu {
+        request.stream = f.options.cards && f.options.progress;
+    }
     // Request-level shortcuts mirror the web composer: planning, plus
     // selecting an enabled Skill, MCP server, or built-in tool.
     if let Some((command, args)) = split_command(&request.content.clone())
@@ -418,6 +426,13 @@ pub async fn request(
             request.content = args.into();
             request.goal_mode = Some(true);
         } else if matches!(command, "/skill" | "/mcp" | "/tool") {
+            if channel
+                .feishu
+                .as_ref()
+                .is_some_and(|f| !f.options.shortcuts)
+            {
+                return Err(AppError::BadRequest("此渠道未开启快捷指令".into()));
+            }
             let (selector, content) = args.split_once(char::is_whitespace).ok_or_else(|| {
                 AppError::BadRequest(format!(
                     "用法：「{command}」#编号|名称 内容。先单独发送「{command}」查看已启用列表。"
@@ -619,7 +634,7 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
         other => {
             return Err(AppError::BadRequest(format!(
                 "未知任务视图 '{other}'。可用：manual、manual_with_runs、manual_without_runs、scheduled、automatic、paused、ended、todo、inbox、done、today、all"
-            )))
+            )));
         }
     };
     let tasks = state.store.list_tasks(view, None, 20, 0).await?;
@@ -678,6 +693,35 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
     ))
 }
 
+async fn sessions(state: &AppState, target: ChannelTarget) -> AppResult<Vec<Conversation>> {
+    match target {
+        ChannelTarget::Agent(id) => state.store.list_conversations(id).await,
+        ChannelTarget::Group(id) => state.store.list_group_conversations(id).await,
+    }
+}
+
+async fn binding_agent(state: &AppState, target: ChannelTarget) -> AppResult<Uuid> {
+    match target {
+        ChannelTarget::Agent(id) => Ok(id),
+        ChannelTarget::Group(id) => Ok(state.store.get_group(id).await?.coordinator_agent_id),
+    }
+}
+
+async fn switch_session(state: &AppState, channel: &Channel, conversation: Uuid) -> AppResult<()> {
+    let target = channel.target;
+    state
+        .store
+        .update_channel(channel.id, move |current| {
+            if current.target != target {
+                return Err(AppError::Conflict("渠道绑定已变更，请重新选择会话".into()));
+            }
+            current.conversation_id = conversation;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
 /// Channel-only controls are intercepted before the shared message executor.
 /// None means this is an ordinary message (including a shared composer shortcut).
 pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResult<Option<String>> {
@@ -690,6 +734,11 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
         ));
     };
     let reply = match command {
+        "/help" if matches!(channel.target, ChannelTarget::Agent(_)) => HELP
+            .lines()
+            .filter(|line| !line.contains("@智能体名") && !line.contains("/members"))
+            .collect::<Vec<_>>()
+            .join("\n"),
         "/help" => HELP.into(),
         "/approvals" => {
             let approvals = pending_approvals(state, channel.conversation_id).await?;
@@ -747,10 +796,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
             }
         }
         "/sessions" => {
-            let sessions = state
-                .store
-                .list_group_conversations(channel.group_id)
-                .await?;
+            let sessions = sessions(state, channel.target).await?;
             let items = sessions
                 .iter()
                 .take(50)
@@ -775,67 +821,72 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
             } else {
                 format!("{} 个", sessions.len())
             };
-            format!("💬 会话列表 · {count}\n\n{items}\n\n切换 → 「/switch」「/切换」ID 或名称")
+            format!(
+                "💬 WeiAgent 会话列表 · {count}\n\n{items}\n\n切换 → 「/switch」「/切换」序号、ID 或名称"
+            )
         }
         "/new" => {
             if args.chars().count() > 80 {
                 return Err(AppError::BadRequest("会话名称最多 80 个字符".into()));
             }
-            let c = state
-                .store
-                .create_group_conversation(
-                    channel.group_id,
-                    CreateConversationRequest {
-                        title: Some(if args.is_empty() {
-                            "微信新会话".into()
-                        } else {
-                            args.into()
-                        }),
-                    },
-                )
-                .await?;
-            let conversation = c.id;
-            state
-                .store
-                .update_channel(channel.id, move |c| {
-                    c.conversation_id = conversation;
-                    Ok(())
-                })
-                .await?;
+            let title = if !args.is_empty() {
+                args
+            } else if channel.feishu.is_some() {
+                "飞书新会话"
+            } else {
+                "微信新会话"
+            };
+            let request = CreateConversationRequest {
+                title: Some(title.into()),
+            };
+            let c = match channel.target {
+                ChannelTarget::Agent(id) => state.store.create_conversation(id, request).await?,
+                ChannelTarget::Group(id) => {
+                    state.store.create_group_conversation(id, request).await?
+                }
+            };
+            switch_session(state, channel, c.id).await?;
             format!(
                 "✅ 已新建并切换\n\n💬 {}\n现在发送消息，即可开始新话题。",
                 c.title
             )
         }
         "/switch" => {
-            let matches: Vec<_> = state
-                .store
-                .list_group_conversations(channel.group_id)
-                .await?
-                .into_iter()
+            let sessions = sessions(state, channel.target).await?;
+            let mut matches: Vec<_> = sessions
+                .iter()
                 .filter(|c| c.id.to_string() == args || c.title == args)
                 .collect();
+            // Existing IDs and exact conversation titles still take precedence.
+            if matches.is_empty()
+                && let Some(session) = args
+                    .trim_start_matches('#')
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=50).contains(n))
+                    .and_then(|n| sessions.get(n - 1))
+            {
+                matches.push(session);
+            }
             if matches.len() != 1 {
                 return Err(AppError::BadRequest(
                     "会话名称不存在或有重名，请用「/sessions」「/会话列表」查看，并使用完整会话 ID"
                         .into(),
                 ));
             }
-            let id = matches[0].id;
-            state
-                .store
-                .update_channel(channel.id, move |c| {
-                    c.conversation_id = id;
-                    Ok(())
-                })
-                .await?;
+            switch_session(state, channel, matches[0].id).await?;
             format!(
                 "✅ 已切换会话\n\n💬 {}\n接下来的消息会发到这个会话。",
                 matches[0].title
             )
         }
         "/members" => {
-            let group = state.store.get_group(channel.group_id).await?;
+            let ChannelTarget::Group(id) = channel.target else {
+                return Ok(Some(
+                    "当前绑定的是单个智能体，直接发送消息即可。只有智能体群聊支持 @ 成员。".into(),
+                ));
+            };
+            let group = state.store.get_group(id).await?;
             let items = state
                 .store
                 .list_agents()
@@ -846,11 +897,14 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .collect::<Vec<_>>()
                 .join("\n\n");
             format!(
-                "👥 群成员\n\n{items}\n\n指定成员 → @成员名 消息内容\n同名成员可用 @成员ID 区分。"
+                "👥 WeiAgent 群聊中的智能体\n\n{items}\n\n指定智能体 → @智能体名 消息内容\n同名时可用 @智能体ID 区分。"
             )
         }
         "/status" => {
-            let group = state.store.get_group(channel.group_id).await?;
+            let (kind, name) = match channel.target {
+                ChannelTarget::Agent(id) => ("智能体单聊", state.store.get_agent(id).await?.name),
+                ChannelTarget::Group(id) => ("智能体群聊", state.store.get_group(id).await?.name),
+            };
             let c = state
                 .store
                 .get_conversation(channel.conversation_id)
@@ -866,8 +920,8 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 })
                 .unwrap_or("空闲，可以发消息");
             format!(
-                "📍 当前会话\n\n群聊：{}\n会话：{}\n\n状态：{status}\nID：{}",
-                group.name, c.title, c.id,
+                "📍 当前会话\n\nWeiAgent {kind}：{name}\nWeiAgent 会话：{}\n\n状态：{status}\nID：{}",
+                c.title, c.id,
             )
         }
         "/queue" => {
@@ -972,7 +1026,11 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                 .create_task(NewAssistantTask {
                     title: title.to_string(),
                     notes: String::new(),
-                    source: AssistantTaskSource::Wechat,
+                    source: if channel.feishu.is_some() {
+                        AssistantTaskSource::Api
+                    } else {
+                        AssistantTaskSource::Wechat
+                    },
                     source_conversation_id: Some(channel.conversation_id),
                     source_channel_id: Some(channel.id),
                     executor_agent_id: None,
@@ -1027,15 +1085,31 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
                         None,
                     )
                     .await?;
-                    format!(
-                        "🤖 已交给 AI 执行任务\n\n执行编号：{}\n执行结束后会在这里通知你。",
-                        run.id
-                    )
+                    let notice = if let Some(f) = &channel.feishu {
+                        if f.options.notifications {
+                            "执行结果将发到此渠道配置的任务通知目标。"
+                        } else {
+                            "此渠道已关闭任务通知。"
+                        }
+                    } else {
+                        "执行结束后会在这里通知你。"
+                    };
+                    format!("🤖 已交给 AI 执行任务\n\n执行编号：{}\n{notice}", run.id)
                 }
             }
         }
         "/stop" => {
-            crate::app::groups::stop(state, channel.conversation_id).await?;
+            match channel.target {
+                ChannelTarget::Agent(_) => {
+                    state
+                        .run_manager
+                        .cancel_conversation_and_wait(channel.conversation_id)
+                        .await?
+                }
+                ChannelTarget::Group(_) => {
+                    crate::app::groups::stop(state, channel.conversation_id).await?
+                }
+            }
             "⏹ 已停止当前会话的任务。".into()
         }
         "/compress" => {
@@ -1047,11 +1121,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
             "✅ 上下文已压缩\n\n可以在当前会话中继续交流。".into()
         }
         "/skill" | "/mcp" | "/tool" if args.is_empty() => {
-            let agent = state
-                .store
-                .get_group(channel.group_id)
-                .await?
-                .coordinator_agent_id;
+            let agent = binding_agent(state, channel.target).await?;
             match command {
                 "/skill" => list_skills(state, agent).await?,
                 "/mcp" => list_mcp_servers(state, agent).await?,
@@ -1059,11 +1129,7 @@ pub async fn control(state: &AppState, channel: &Channel, text: &str) -> AppResu
             }
         }
         "/shortcuts" => {
-            let agent = state
-                .store
-                .get_group(channel.group_id)
-                .await?
-                .coordinator_agent_id;
+            let agent = binding_agent(state, channel.target).await?;
             list_shortcuts(state, agent).await?
         }
         "/plan" | "/skill" | "/mcp" | "/tool" => return Ok(None),

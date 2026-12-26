@@ -70,6 +70,7 @@
 }
 
 .pane-title-block p {
+  max-width: var(--prose-width);
   margin: var(--space-1) 0 0;
   color: var(--color-muted);
   font-size: var(--font-size-label);
@@ -121,11 +122,14 @@
 }
 
 .config-page-header h2 {
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.02em;
   font-size: var(--font-size-page-title);
 }
 
 .config-page-header .pane-title-block p {
-  max-width: var(--reading-max-width);
+  max-width: var(--prose-width);
+  text-wrap: balance;
   margin-top: var(--space-1);
   font-size: var(--font-size-ui);
 }
@@ -185,6 +189,7 @@
 }
 
 .form-field-hint {
+  max-width: var(--prose-width);
   margin: 0;
   color: var(--color-muted);
   font-size: var(--font-size-label);
@@ -202,16 +207,14 @@
 .settings-card {
   min-width: 0;
   margin: 0 0 var(--section-gap);
-  padding: 0 0 var(--section-gap);
+  padding: 0;
   border: 0;
-  border-bottom: 1px solid var(--border-subtle);
   background: transparent;
 }
 
 .settings-card:last-child {
   margin-bottom: 0;
   padding-bottom: 0;
-  border-bottom: 0;
 }
 
 .card-header {
@@ -267,10 +270,11 @@
 }
 
 .empty-state h3 {
+  line-height: var(--line-height-tight);
   margin: 0;
   color: var(--color-text);
   font-size: var(--font-size-feature-title);
-  letter-spacing: 0;
+  letter-spacing: -0.01em;
 }
 
 .empty-state {
@@ -286,7 +290,7 @@
 }
 
 .empty-state p {
-  max-width: 420px;
+  max-width: min(420px, var(--prose-width));
   margin: 0;
   color: var(--color-muted);
   line-height: var(--line-height-normal);
@@ -360,7 +364,6 @@
   margin: -2px -5px -2px 2px;
   padding: 2px 7px;
   border: 0;
-  border-left: 1px solid currentColor;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -416,7 +419,7 @@
 }
 
 .settings-section-title p {
-  max-width: 680px;
+  max-width: var(--prose-width);
   margin: 0;
   color: var(--color-muted);
   font-size: var(--font-size-ui);

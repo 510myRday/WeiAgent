@@ -1,18 +1,20 @@
 :root {
   color-scheme: dark;
 
-  --font-sans: "Inter Variable", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-sans: "Inter Variable", "Inter Fallback", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 
   --font-size-page-title: 24px;
   --font-size-content-title: 20px;
   --font-size-feature-title: 18px;
   --font-size-pane-title: 18px;
+  --font-size-brand: 17px;
+  --font-size-subheading: 16px;
+  --font-size-reading: 15px;
   --font-size-body: 14px;
   --font-size-ui: 13px;
   --font-size-label: 12px;
   --font-size-caption: 11px;
-  --font-size-micro: 10px;
 
   --font-weight-regular: 400;
   --font-weight-medium: 500;
@@ -160,6 +162,7 @@
   --list-row-height: 66px;
   --content-max-width: 1100px;
   --reading-max-width: 880px;
+  --prose-width: 40em;
   --page-inline-padding: clamp(20px, 2.5vw, 40px);
 
   --duration-fast: 140ms;
@@ -170,6 +173,13 @@
   --z-backdrop: 90;
   --z-popover: 100;
   --z-toast: 120;
+}
+
+/* Prose can differ from the UI language. Keep media and editors on the wider canvas. */
+@supports (width: 1ic) {
+  :root {
+    --prose-width: min(40ic, 65ch);
+  }
 }
 
 :root[data-theme='light'] {

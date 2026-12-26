@@ -309,16 +309,16 @@ export function ChatPanel({
     isVisible && isPageVisible && isGroupMode && Boolean(activeConversationId),
     false,
   );
-  const wechatQueuedMessages = useMemo<QueuedChatMessage[]>(() => channels.flatMap((channel) => {
+  const channelQueuedMessages = useMemo<QueuedChatMessage[]>(() => channels.flatMap((channel) => {
     const items = channel.inbound_queue?.items ?? [];
     return items
       .filter((item) => item.conversation_id === activeConversationId
         || (item.conversation_id == null && channel.conversation_id === activeConversationId))
       .map((item) => ({
-        id: `weixin:${channel.id}:${item.key}`,
+        id: `${channel.kind}:${channel.id}:${item.key}`,
         content: item.preview,
         attachmentCount: item.attachment_count,
-        source: 'weixin' as const,
+        source: channel.kind,
         channelId: channel.id,
         channelKey: item.key,
       }));
@@ -326,9 +326,9 @@ export function ChatPanel({
   const allQueuedMessages = useMemo<QueuedChatMessage[]>(
     () => [
       ...pendingMessages.map((message) => ({ ...message, source: 'web' as const })),
-      ...wechatQueuedMessages,
+      ...channelQueuedMessages,
     ],
-    [pendingMessages, wechatQueuedMessages],
+    [pendingMessages, channelQueuedMessages],
   );
 
   const conversationSearchRef = useRef<HTMLInputElement>(null);
@@ -1062,12 +1062,12 @@ export function ChatPanel({
     message: QueuedChatMessage,
     direction: QueuedMessageMoveDirection,
   ) => {
-    if (message.source === 'weixin') return;
+    if (message.source === 'weixin' || message.source === 'feishu') return;
     movePendingMessage(message.id, direction);
   }, [movePendingMessage]);
 
   const handleRemoveQueuedMessage = useCallback((message: QueuedChatMessage) => {
-    if (message.source !== 'weixin' || !message.channelId || !message.channelKey) {
+    if ((message.source !== 'weixin' && message.source !== 'feishu') || !message.channelId || !message.channelKey) {
       removePendingMessage(message.id);
       return;
     }
@@ -1080,7 +1080,7 @@ export function ChatPanel({
   }, [applyChannelQueueResponse, conversationActionError, refreshChannels, removePendingMessage, toast]);
 
   const handleSteerQueuedMessage = useCallback((message: QueuedChatMessage) => {
-    if (message.source !== 'weixin' || !message.channelId || !message.channelKey) {
+    if ((message.source !== 'weixin' && message.source !== 'feishu') || !message.channelId || !message.channelKey) {
       void steerPendingMessage(message.id);
       return;
     }

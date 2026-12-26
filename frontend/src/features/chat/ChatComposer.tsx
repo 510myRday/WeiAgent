@@ -56,8 +56,8 @@ export type QueuedChatMessage = {
   shortcutActions?: ChatShortcutAction[];
   planMode?: boolean;
   mentionAgentIds?: string[];
-  /** Queue provenance. WeChat items are server-backed and use the same row UI. */
-  source?: 'web' | 'weixin';
+  /** Queue provenance. Channel items are server-backed and use the same row UI. */
+  source?: 'web' | 'weixin' | 'feishu';
   channelId?: string;
   channelKey?: string;
   attachmentCount?: number;
@@ -763,7 +763,7 @@ export function QueuedMessages({
   return queuedMessages.length > 0 ? (
     <div className="composer-queue" aria-label={t('chat.queuedMessages')}>
       {queuedMessages.map((message, index) => {
-        const inbound = message.source === 'weixin';
+        const inbound = message.source === 'weixin' || message.source === 'feishu';
         return (
           <div className="composer-queue-row" key={message.id}>
             <span className="composer-queue-index">{index + 1}</span>

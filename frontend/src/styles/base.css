@@ -1,3 +1,26 @@
+/* Approximate Inter at 14–15px. Keep Chinese glyphs on the native CJK stack. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial");
+  font-weight: 100 500;
+  size-adjust: 106%;
+  ascent-override: 91.5%;
+  descent-override: 22.8%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-024F;
+}
+
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial Bold"), local("Arial-BoldMT");
+  font-weight: 501 900;
+  size-adjust: 102%;
+  ascent-override: 95%;
+  descent-override: 23.7%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-024F;
+}
+
 *,
 *::before,
 *::after {
@@ -157,6 +180,28 @@ select {
 
 .centered {
   text-align: center;
+}
+
+/* Optically center only the final line when it ends in full-width punctuation. */
+.end-punctuation::after {
+  content: '';
+  margin-inline-start: -0.5em;
+}
+
+:where(h1, h2, h3, h4, h5, h6) {
+  text-wrap: balance;
+}
+
+:where(p, li, h1, h2, h3, h4, h5, h6) {
+  text-autospace: normal;
+}
+
+:where(p) {
+  text-wrap: pretty;
+}
+
+:where(code, pre, kbd, samp, input, textarea, select, .katex) {
+  text-autospace: no-autospace;
 }
 
 code,

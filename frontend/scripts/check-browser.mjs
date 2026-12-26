@@ -82,6 +82,44 @@ async function mockPage(browser, url, width, data, onWrite) {
   return { page, errors, requests };
 }
 
+async function checkGroupAvatars(browser, url) {
+  const data = fixtures('zh');
+  const agents = Array.from({ length: 7 }, (_, i) => ({ ...agent, id: 'agent-' + i }));
+  const sizes = [1, 2, 3, 4, 7];
+  data.set('/api/agents', agents);
+  data.set('/api/groups', sizes.map((size) => ({
+    id: 'group-' + size, name: 'Team ' + size, coordinator_agent_id: agents[0].id,
+    member_ids: agents.slice(1, size).map((member) => member.id), created_at: time, updated_at: time,
+  })));
+  const { page, errors } = await mockPage(browser, url, 390, data);
+  try {
+    await page.goto(url + '#page=groups&view=list', { waitUntil: 'networkidle' });
+    const mosaics = await page.locator('.chat-list-pane .group-avatar:visible').evaluateAll((nodes) => nodes.map((node) => {
+      const grid = node.querySelector('.group-avatar-mosaic').getBoundingClientRect();
+      const tiles = Array.from(node.querySelectorAll('.group-avatar-tile'), (tile) => {
+        const rect = tile.getBoundingClientRect();
+        return [rect.x - grid.x, rect.y - grid.y, rect.width, rect.height];
+      });
+      return { count: Number(node.querySelector('small')?.textContent), width: grid.width, tiles };
+    }));
+    assert.deepEqual(mosaics.map((m) => m.count).sort((a, b) => a - b), sizes);
+    const side = mosaics.find((m) => m.count === 4).tiles[0][2];
+    for (const { count, width, tiles } of mosaics) {
+      const end = width - side;
+      const center = end / 2;
+      const positions = count === 1 ? [[center, center]]
+        : count === 2 ? [[0, center], [end, center]]
+        : count === 3 ? [[center, 0], [0, end], [end, end]]
+        : [[0, 0], [end, 0], [0, end], [end, end]];
+      assert.deepEqual(tiles, positions.map(([x, y]) => [x, y, side, side]), 'Group avatar for ' + count);
+    }
+    assert.deepEqual(errors, []);
+    console.log('Group avatar alignment, square tiles and total counts passed');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkViewport(browser, url, width) {
   const mobile = width <= 920;
   const language = width === 1440 || width === 768 ? 'zh' : 'en';
@@ -395,6 +433,8 @@ async function checkSubpages(browser, url) {
     await checkTable('.monitor-table-wrap');
     await page.locator('.monitor-table-wrap tbody button').click();
     await page.locator('.monitor-detail-code').filter({ hasText: 'test input' }).waitFor();
+    assert(await page.locator('.monitor-detail .monitor-cost-badge').evaluate((badge) =>
+      badge.scrollWidth <= badge.clientWidth + 1), 'Cost label fits the detail card');
     await page.locator('#monitor-detail-tab-response').click();
     assert.match(await page.locator('.monitor-detail-code').textContent(), /test output/);
     await page.keyboard.press('Escape');
@@ -569,6 +609,101 @@ async function checkShortcuts(browser, url) {
   }
 }
 
+async function checkTypography(browser, url, language) {
+  const data = fixtures(language);
+  const content = [
+    '这是用于测试中英文混排与正文宽度的示例。'.repeat(8),
+    '## Summary',
+    'Compare the latest changes with the previous report. '.repeat(8),
+    '### Details',
+    '使用API调用GPT4需要128 GB空间，执行 `npm run build` 查看结果。',
+    'Long identifier: `' + 'x'.repeat(140) + '`',
+    '```js\nconst value = "' + 'x'.repeat(140) + '";\n```',
+  ].join('\n\n');
+  data.set('/api/conversations/example/messages/page', { messages: [{ ...messages[0], content }], has_more: false });
+  data.set('/api/tools/mcp', [{
+    id: 'remote', name: 'Remote', enabled: true, status: 'ready', description: '', tags: [], tools: [],
+    transport: { type: 'streamable_http', url: 'https://example.invalid/mcp', headers: {}, timeout_ms: 30000 },
+  }]);
+  data.set('/api/tools/mcp/remote/auth', {
+    status: 'idle', browser_opened: false, last_success_at: time, authorize_url: 'https://example.invalid/oauth',
+    last_error: 'Authorization failed: ' + 'x'.repeat(100),
+  });
+  const { page, errors } = await mockPage(browser, url, 1440, data);
+  const open = async (route, width) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(url + '?type=' + route + '#page=' + route + '&agent=a&view=main', { waitUntil: 'networkidle' });
+    await page.evaluate(() => globalThis.document.fonts.ready);
+  };
+
+  try {
+    await open('chat', 1440);
+    const markdown = page.locator('.message-markdown');
+    await markdown.locator('pre code').waitFor();
+    const metrics = await markdown.evaluate((node) => {
+      const style = (selector) => globalThis.getComputedStyle(node.querySelector(selector));
+      const probe = node.ownerDocument.createElement('div');
+      probe.style.width = 'min(40ic, 65ch)';
+      node.append(probe);
+      const limit = probe.clientWidth;
+      probe.remove();
+      return {
+        limit,
+        paragraphs: [...node.querySelectorAll(':scope > p')].map((p) => p.clientWidth),
+        code: node.querySelector('pre').clientWidth,
+        h2: parseFloat(style('h2').fontSize), h3: parseFloat(style('h3').fontSize),
+        above: parseFloat(style('h2').marginTop), below: parseFloat(style('h2 + p').marginTop),
+      };
+    });
+    assert(metrics.paragraphs.length >= 2 && metrics.paragraphs.every((w) => w > 0 && w <= metrics.limit + 1));
+    assert(metrics.code > metrics.limit, 'Fenced code may use the full reading canvas');
+    assert(metrics.h2 > metrics.h3 && metrics.above > metrics.below, 'Heading hierarchy and grouping');
+    await open('chat', 390);
+    await markdown.locator('p > code').nth(1).waitFor();
+    assert(await markdown.locator('p > code').evaluateAll(([command, identifier]) =>
+      command.getClientRects().length === 1 && identifier.offsetWidth <= identifier.parentElement.clientWidth + 1
+        && identifier.scrollWidth <= identifier.clientWidth + 1), 'Short commands stay together and long identifiers wrap');
+
+    await open('monitor', 921);
+    const labels = page.locator('.monitor-status-scope-item .list-item-body strong');
+    await labels.first().waitFor();
+    assert(await labels.evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth + 1)), 'Monitor filter titles');
+    await open('monitor', 320);
+    const hint = page.locator('.monitor-header-hint');
+    await hint.waitFor();
+    assert(await hint.evaluate((node) => {
+      const text = node.firstChild;
+      const start = text.data.indexOf('30');
+      if (start < 0) return false;
+      const range = node.ownerDocument.createRange();
+      range.setStart(text, start);
+      range.setEnd(text, start + 4);
+      return new Set([...range.getClientRects()].map((r) => r.top)).size === 1;
+    }), 'Retention amount and unit should stay on one line');
+
+    await page.evaluate(() => globalThis.sessionStorage.setItem('weiagent:session:active-tool', JSON.stringify({ kind: 'mcp', id: 'remote' })));
+    await open('tools', 320);
+    await page.locator('.mcp-auth-actions button').nth(2).waitFor();
+    for (const width of [320, 390, 921, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      const auth = page.locator('.mcp-auth-body');
+      assert(await auth.evaluate((node) => {
+        const details = node.querySelector('.mcp-auth-details');
+        const hint = details.lastElementChild;
+        const actions = node.querySelector('.mcp-auth-actions');
+        const error = node.querySelector('.mcp-error-line');
+        return details.clientWidth >= 200 && hint.clientHeight <= 2 * parseFloat(globalThis.getComputedStyle(hint).lineHeight) + 1
+          && error.clientWidth === node.clientWidth && error.scrollWidth <= error.clientWidth + 1
+          && actions.scrollWidth <= actions.clientWidth + 1 && node.scrollWidth <= node.clientWidth + 1;
+      }), 'MCP authorization text and actions at ' + width + 'px (' + language + ')');
+    }
+    assert.deepEqual(errors, []);
+    console.log('Reading width, heading rhythm, labels, units and MCP layout passed (' + language + ')');
+  } finally {
+    await page.close();
+  }
+}
+
 // Do not start the development proxy or read local application settings.
 const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } });
 try {
@@ -578,6 +713,9 @@ try {
     await Promise.all([
       ...widths.map((width) => checkViewport(browser, url, width)),
       checkSubpages(browser, url),
+      checkGroupAvatars(browser, url),
+      checkTypography(browser, url, 'zh'),
+      checkTypography(browser, url, 'en'),
       checkFirstChat(browser, url),
       checkShortcuts(browser, url),
     ]);

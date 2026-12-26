@@ -5,9 +5,9 @@ import { proxyProtocolLabel } from './proxy';
 
 describe('formatBytes', () => {
   it('formats byte sizes with compact units', () => {
-    expect(formatBytes(512)).toBe('512 B');
-    expect(formatBytes(1536)).toBe('1.5 KB');
-    expect(formatBytes(1024 * 1024)).toBe('1 MB');
+    expect(formatBytes(512)).toBe('512\u00a0B');
+    expect(formatBytes(1536)).toBe('1.5\u00a0KB');
+    expect(formatBytes(1024 * 1024)).toBe('1\u00a0MB');
   });
 });
 

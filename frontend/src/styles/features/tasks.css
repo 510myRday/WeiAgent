@@ -109,7 +109,6 @@
 
 .task-subfilters {
   margin: var(--space-1) 0 var(--space-2) 20px;
-  border-inline-start: 1px solid var(--border-strong);
   padding-inline-start: var(--space-2);
 }
 
@@ -369,7 +368,6 @@
   gap: var(--space-3);
   min-width: 0;
   padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
   transition: background-color var(--duration-fast) var(--ease-standard);
 }
 
@@ -385,7 +383,6 @@
 .task-row:last-child {
   border-end-start-radius: var(--radius-md);
   border-end-end-radius: var(--radius-md);
-  border-bottom: 0;
 }
 
 .task-row:hover,
@@ -563,7 +560,6 @@
   display: flex;
   justify-content: center;
   padding: var(--space-3);
-  border-top: 1px solid var(--border-subtle);
 }
 
 .task-list-surface > .empty-state {
@@ -595,7 +591,6 @@ body:has(.tasks-main > .task-detail) .toast-viewport {
   z-index: 2;
   align-items: center;
   padding: var(--space-3) 0;
-  border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-main);
 }
 
@@ -704,7 +699,6 @@ body:has(.tasks-main > .task-detail) .toast-viewport {
   flex-direction: column;
   gap: var(--form-gap);
   padding-top: var(--space-5);
-  border-top: 1px solid var(--border-subtle);
 }
 
 .task-editor-section {
@@ -728,8 +722,6 @@ body:has(.tasks-main > .task-detail) .toast-viewport {
   .task-execution {
     padding-top: 0;
     padding-inline-start: var(--space-5);
-    border-top: 0;
-    border-inline-start: 1px solid var(--border-subtle);
   }
 
   .task-content > fieldset,
@@ -829,7 +821,6 @@ body:has(.tasks-main > .task-detail) .toast-viewport {
   row-gap: var(--space-3);
   min-width: 0;
   padding-block: var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .task-run-entry:first-child {
@@ -838,7 +829,6 @@ body:has(.tasks-main > .task-detail) .toast-viewport {
 
 .task-run-entry:last-child {
   padding-bottom: 0;
-  border-bottom: 0;
 }
 
 .task-run-entry > .task-status {

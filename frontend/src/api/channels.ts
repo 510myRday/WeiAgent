@@ -1,4 +1,4 @@
-import type { ChatChannel, ChatChannelPayload, ChannelConnectOptions } from '../types';
+import type { ChatChannel, ChatChannelPayload, ChannelConnectOptions, FeishuOptions } from '../types';
 import { request } from './client';
 
 export function listChannels(): Promise<ChatChannel[]> {
@@ -20,6 +20,16 @@ export function connectChannel(
   options: ChannelConnectOptions = {},
 ): Promise<ChatChannel> {
   return request(`/api/channels/${encodeURIComponent(id)}/login`, { method: 'POST', body: JSON.stringify(options) }, undefined, 45000);
+}
+
+export function connectFeishu(id: string, appId: string, secret: string, options: FeishuOptions): Promise<ChatChannel> {
+  return request(`/api/channels/${encodeURIComponent(id)}/feishu/connect`, {
+    method: 'POST', body: JSON.stringify({ app_id: appId, app_secret: secret, options }),
+  }, undefined, 65000);
+}
+
+export function pairFeishu(id: string): Promise<{ code: string; expires_at: number }> {
+  return request(`/api/channels/${encodeURIComponent(id)}/feishu/pair`, { method: 'POST' });
 }
 
 export function disconnectChannel(id: string): Promise<void> {

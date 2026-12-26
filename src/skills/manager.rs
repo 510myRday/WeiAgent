@@ -1108,7 +1108,9 @@ impl SkillManager {
         self.store
             .update_skill_source(&manifest.name, source_url.map(str::to_string))
             .await?;
-        self.store.set_skill_group(&manifest.name, group_id).await?;
+        self.store
+            .set_skill_group_with_attachments(&manifest.name, group_id, &attached_skill_names)
+            .await?;
         self.refresh().await
     }
 
@@ -2903,6 +2905,109 @@ mod tests {
                 .and_then(|skill| skill.source_url.as_deref()),
             Some(expected_source.as_str()),
         );
+    }
+
+    #[tokio::test]
+    async fn remote_import_groups_actual_attached_skills_and_preserves_manual_moves() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(data.path()).await.unwrap());
+        let manager = SkillManager::new(store.clone()).await.unwrap();
+        let selected = store.create_skill_group("Feishu").await.unwrap();
+        let other = store.create_skill_group("Other").await.unwrap();
+        // Simulate the catalog being read before installation finishes.
+        store
+            .ensure_skill_group_assignments(&["calendar".into()])
+            .await
+            .unwrap();
+        for update in [false, true] {
+            let staging = manager.import_temporary_path(None);
+            let siblings = staging.join("siblings");
+            write_skill(&staging, "skill", "docs", "metadata").await;
+            write_skill(&siblings, "calendar-dir", "calendar", "metadata").await;
+            write_skill(&siblings, "tasks", "tasks", "metadata").await;
+            fs::create_dir_all(siblings.join("assets")).await.unwrap();
+            if update {
+                manager
+                    .assign_skill_group("tasks", Some(&other.id))
+                    .await
+                    .unwrap();
+                write_skill(&siblings, "wiki", "wiki", "metadata").await;
+            }
+            manager
+                .finish_import(
+                    staging.join("skill"),
+                    Some(&siblings),
+                    Some("https://example.org/skills/docs/SKILL.md"),
+                    Some(&selected.id),
+                    update.then_some("docs"),
+                )
+                .await
+                .unwrap();
+
+            let settings = manager.settings(None).await.unwrap();
+            let group_names = settings
+                .defaults
+                .iter()
+                .filter(|item| item.group_id.as_deref() == Some(&selected.id))
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                group_names,
+                ["docs", "calendar", if update { "wiki" } else { "tasks" }]
+            );
+            let tasks = settings
+                .defaults
+                .iter()
+                .find(|item| item.name == "tasks")
+                .unwrap();
+            assert_eq!(tasks.source_skill.as_deref(), Some("docs"));
+            assert_eq!(
+                tasks.group_id.as_ref(),
+                Some(if update { &other.id } else { &selected.id })
+            );
+            assert!(
+                !store
+                    .read_skill_group_assignments()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|item| item.skill_name == "assets" || item.skill_name == "calendar-dir")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ungrouped_import_does_not_clear_an_attached_skills_group() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(data.path()).await.unwrap());
+        let manager = SkillManager::new(store.clone()).await.unwrap();
+        let group = store.create_skill_group("Custom").await.unwrap();
+        manager
+            .assign_skill_group("calendar", Some(&group.id))
+            .await
+            .unwrap();
+        let staging = manager.import_temporary_path(None);
+        let siblings = staging.join("siblings");
+        write_skill(&staging, "skill", "docs", "metadata").await;
+        write_skill(&siblings, "calendar", "calendar", "metadata").await;
+        write_skill(&siblings, "tasks", "tasks", "metadata").await;
+        manager
+            .finish_import(staging.join("skill"), Some(&siblings), None, None, None)
+            .await
+            .unwrap();
+        let settings = manager.settings(None).await.unwrap();
+        for (name, expected) in [
+            ("docs", None),
+            ("tasks", None),
+            ("calendar", Some(&group.id)),
+        ] {
+            let item = settings
+                .defaults
+                .iter()
+                .find(|item| item.name == name)
+                .unwrap();
+            assert_eq!(item.group_id.as_ref(), expected);
+        }
     }
 
     #[tokio::test]
