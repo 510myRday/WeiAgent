@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Clock3, ExternalLink, History, LoaderCircle, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
+import { ArrowLeft, Clock3, ExternalLink, History, LoaderCircle, Play, Square, Trash2 } from 'lucide-react';
 import type { Agent, AssistantTask, AssistantTaskRun, ChatGroup, TaskKind } from '../../types';
 import { cancelTaskRun, createTask, deleteTask, listConversations, listTaskRuns, readTask, runTask, updateTask } from '../../api';
 import { useI18n } from '../../i18n';
@@ -63,7 +63,6 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
   const confirming = useRef(false);
   const value = useMemo(() => draft ?? taskDraft(task), [draft, task]);
   const { kind } = value;
-  const todo = kind === 'todo';
   const scheduled = kind === 'scheduled';
   const ended = scheduled && task.status === 'done';
   const enabled = Boolean(activeTaskSchedule(task));
@@ -76,17 +75,20 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
   draftSerializedRef.current = draftSerialized;
   dirtyRef.current = dirty;
   const { items: runs, loading: runsLoading, error: runsError, refresh: refreshRuns, invalidate, updateRun, more } =
-    useExecutionHistory(setup || todo ? undefined : initialTaskSeq, listTaskRuns, t('tasks.loadFailed'));
+    useExecutionHistory(setup ? undefined : initialTaskSeq, listTaskRuns, t('tasks.loadFailed'));
   const activeRun = runs.find((run) => run.status === 'running');
   const rule = value.schedule?.rule;
   const savedRule = task.schedule?.rule;
   // An existing occurrence may already have run. Validate only a newly selected time.
-  const needsFutureTime = rule?.kind === 'once' && task.status === 'open' && Boolean(rule.at)
-    && (setup || savedRule?.kind !== 'once' || Date.parse(rule.at) !== Date.parse(savedRule.at))
-    && (Date.parse(rule.at) <= Date.now() || rule.at === rejectedTime);
-  const timingValid = !rule || (rule.kind === 'once' ? Number.isFinite(Date.parse(rule.at)) && !needsFutureTime
-    : rule.kind === 'interval' ? Number.isInteger(rule.seconds) && rule.seconds >= 60 && rule.seconds <= 2592000
-    : Boolean(rule.expression.trim() && rule.timezone.trim()));
+  const selectedTime = rule?.kind === 'interval' ? value.schedule?.intervalAt
+    : rule?.kind === 'once' && (setup || savedRule?.kind !== 'once' || rule.at !== savedRule.at) ? rule.at : undefined;
+  const needsFutureTime = task.status === 'open' && selectedTime !== undefined && selectedTime !== ''
+    && (Date.parse(selectedTime) <= Date.now() || selectedTime === rejectedTime);
+  const invalidTime = selectedTime !== undefined && (!Number.isFinite(Date.parse(selectedTime)) || needsFutureTime)
+    ? selectedTime : undefined;
+  const timingValid = invalidTime === undefined && (!rule || rule.kind === 'once' || (rule.kind === 'interval'
+    ? Number.isInteger(rule.seconds) && rule.seconds >= 60 && rule.seconds <= 2592000
+    : Boolean(rule.expression.trim() && rule.timezone.trim())));
   const timingError = timingValid ? undefined : t(needsFutureTime ? 'tasks.plan.futureTime' : 'tasks.plan.invalid');
   const titleHintId = useId();
   const executorHintId = useId();
@@ -94,12 +96,11 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
   const titleLength = [...value.title.trim()].length;
   const invalidTitle = titleLength === 0 || titleLength > TASK_TITLE_LIMIT;
   const showTitleError = invalidTitle && (!setup || !!value.title);
-  const needsExecutor = !todo && !value.executor;
+  const needsExecutor = !value.executor;
   const showExecutorError = needsExecutor && (!setup || !!value.title);
   const valid = !needsExecutor && timingValid && !invalidTitle;
   useBeforeUnloadGuard(dirty);
 
-  const invalidTime = rule?.kind === 'once' && !timingValid ? rule.at : undefined;
   useEffect(() => {
     if (invalidTime === undefined || !timingError) return;
     const id = toast.error(timingError);
@@ -131,17 +132,21 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
       if (!alive.current) return;
       setTask(updated);
       const savedSerialized = serializeTask(updated);
+      if (item.draft.schedule?.intervalAt) {
+        return { serialized: savedSerialized, commit: () => setDraft(null) };
+      }
       if (draftSerializedRef.current === item.serialized || draftSerializedRef.current === savedSerialized) {
         setDraft(null);
       }
+      return undefined;
     },
     onSaved: async () => {
       await onChanged().catch(() => undefined);
     },
     onError: (cause, attempt) => {
       // The server clock can pass the selected time during the save debounce.
-      if (rule?.kind === 'once' && cause instanceof Error && cause.message.endsWith('choose a future execution time')) {
-        setRejectedTime(rule.at);
+      if (selectedTime && cause instanceof Error && cause.message.endsWith('choose a future execution time')) {
+        setRejectedTime(selectedTime);
         return;
       }
       if (attempt === 1) toast.error(cause instanceof Error ? cause.message : t('tasks.saveFailed'));
@@ -165,7 +170,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
     }
   }, [initialTaskSeq, markPersisted, setDraft, t]);
 
-  const refresh = useCallback(() => Promise.all([refreshTask(), todo ? null : refreshRuns()]), [refreshTask, refreshRuns, todo]);
+  const refresh = useCallback(() => Promise.all([refreshTask(), refreshRuns()]), [refreshTask, refreshRuns]);
 
   useEffect(() => {
     alive.current = true;
@@ -190,7 +195,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
     catch (cause) {
       if (!alive.current) return;
       const message = cause instanceof Error ? cause.message : fallback;
-      if (rule?.kind === 'once' && message.endsWith('choose a future execution time')) setRejectedTime(rule.at);
+      if (selectedTime && message.endsWith('choose a future execution time')) setRejectedTime(selectedTime);
       else setError(message);
     }
     finally { locked.current = false; if (alive.current) setBusy(false); }
@@ -204,8 +209,8 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
 
   async function configure() {
     if (!setup || !valid) return;
-    if (rule?.kind === 'once' && Date.parse(rule.at) <= Date.now()) {
-      setRejectedTime(rule.at);
+    if (selectedTime && Date.parse(selectedTime) <= Date.now()) {
+      setRejectedTime(selectedTime);
       return;
     }
     await perform(async () => {
@@ -238,8 +243,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
       if (scheduled && !enabled && rule?.kind === 'once' && Date.parse(rule.at) <= Date.now()) {
         throw new Error(t('tasks.pausedPast'));
       }
-      const updated = await updateTask(taskSeq, scheduled ? { schedule_enabled: !enabled }
-        : { status: task.status === 'done' ? 'open' : 'done' });
+      const updated = await updateTask(taskSeq, { schedule_enabled: !enabled });
       if (alive.current) {
         markPersisted(taskSeq, serializeTask(updated));
         setDraft(null);
@@ -318,7 +322,6 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
   };
   const runHint = !rule ? t('tasks.detail.runHint') : ended ? t('tasks.endedHint') : !enabled ? t('tasks.pausedHint')
     : rule.kind === 'once' ? t('tasks.detail.onceHint') : t('tasks.detail.repeatHint');
-  const completionLabel = t(task.status === 'done' ? 'tasks.detail.reopen' : 'tasks.detail.complete');
   const setupTitle = t(setup?.original ? 'tasks.convertTo' : 'tasks.newTask', { kind: t(`tasks.singular.${kind}`) });
   const setupLabel = t(setup?.original ? 'tasks.confirmConvert' : scheduled ? 'tasks.createScheduled' : 'tasks.createManual');
   const displayedAutoSaveStatus: AutoSaveStatus = valid ? autoSaveStatus : 'invalid';
@@ -336,7 +339,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
         description={(
           <span className="task-detail-meta">
             {setup ? <strong>{setupTitle}</strong> : <>
-              <span className="task-status">{todo ? t(`tasks.status.${task.status}`) : t(`tasks.kind.${kind}`)}</span>
+              <span className="task-status">{t(`tasks.kind.${kind}`)}</span>
               <span className="task-detail-created">
                 <Clock3 size={15} aria-hidden="true" />
                 {t('tasks.detail.createdAt', { time: formatTaskTime(task.created_at, locale) })}
@@ -351,19 +354,16 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
           </Button>
         ) : (
           <>
-            {todo && <Button variant="secondary" title={completionLabel} aria-label={completionLabel}
-              icon={task.status === 'done' ? <RotateCcw size={16} /> : <CheckCircle2 size={16} />}
-              disabled={busy || !valid} onClick={() => void changeStatus()}>{completionLabel}</Button>}
             {scheduled && (ended ? <span className="task-status">{t('tasks.ended')}</span> :
               <span className="task-detail-toggle">
                 <span>{t(enabled ? 'tasks.enabled' : 'tasks.paused')}</span>
                 <Toggle label={t(enabled ? 'tasks.pause' : 'tasks.resume')} title={enabled ? t('tasks.stopHint') : t('tasks.resume')} disabled={busy || !valid}
                   checked={enabled} onChange={() => void changeStatus()} />
               </span>)}
-            <TaskKindMenu kind={kind} convert disabled={busy || (dirty && !valid) || Boolean(activeRun) || (!todo && (runsLoading || Boolean(runsError)))}
+            <TaskKindMenu kind={kind} convert disabled={busy || (dirty && !valid) || Boolean(activeRun) || (runsLoading || Boolean(runsError))}
               onSelect={(next) => void convert(next)} />
             <Button variant="danger" title={t('common.delete')} aria-label={t('common.delete')} icon={<Trash2 size={16} />}
-              disabled={busy || Boolean(activeRun) || (!todo && (runsLoading || Boolean(runsError)))} onClick={() => void remove()}>{t('common.delete')}</Button>
+              disabled={busy || Boolean(activeRun) || (runsLoading || Boolean(runsError))} onClick={() => void remove()}>{t('common.delete')}</Button>
           </>
         )}
       />
@@ -392,7 +392,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
               </FormField>
             </fieldset>
           </section>
-          {!todo && <section className="entity-form task-execution" aria-label={t('tasks.detail.runTitle')}>
+          <section className="entity-form task-execution" aria-label={t('tasks.detail.runTitle')}>
             <PaneHeader variant="section" title={t('tasks.detail.runTitle')} />
             {activeRun ? (
               <div className="task-run-progress" role="status">
@@ -429,12 +429,12 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
                 </FormField>
               </>
             )}
-          </section>}
+          </section>
         </div>
         {scheduled && value.schedule && <TaskScheduleFields plan={value.schedule} invalidTime={invalidTime !== undefined} disabled={busy || task.status === 'done' || Boolean(activeRun)}
           onChange={(schedule) => patch({ schedule })} />}
-        {rule?.kind !== 'once' && timingError && <p className="error-text" role="alert">{timingError}</p>}
-        {!todo && !activeRun && !setup && (
+        {invalidTime === undefined && timingError && <p className="error-text" role="alert">{timingError}</p>}
+        {!activeRun && !setup && (
           <footer className="task-execution-actions">
             <p className="form-field-hint" id={runHintId}>{runHint}</p>
             <Button variant={rule ? 'secondary' : 'primary'} icon={<Play size={16} />} aria-describedby={runHintId}
@@ -443,7 +443,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
           </footer>
         )}
       </form>
-      {!setup && !todo && <section className="form-card task-runs-card" aria-label={t('tasks.detail.runs')}>
+      {!setup && <section className="form-card task-runs-card" aria-label={t('tasks.detail.runs')}>
         <PaneHeader variant="section" title={t('tasks.detail.runs')} actions={runs.length > 0 ? <span className="task-run-count">{runs.length}{more.hasMore && '+'}</span> : undefined} />
         {runsLoading ? <p className="form-field-hint" role="status">{t('sidebar.loading')}</p> : null}
         {runsError ? <div className="page-recovery" role="alert"><span>{runsError}</span><Button onClick={() => void refreshRuns()}>{t('common.retry')}</Button></div> : null}

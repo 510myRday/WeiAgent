@@ -116,9 +116,13 @@ async fn process_heartbeats(state: &AppState) -> AppResult<()> {
 
 async fn execute_heartbeat(state: &AppState, heartbeat: ConversationHeartbeat) -> AppResult<()> {
     let execution_id = Uuid::new_v4();
-    let scheduled_at =
-        heartbeat.next_fire_at - chrono::Duration::seconds(heartbeat.interval_seconds as i64);
     let started_at = Utc::now();
+    // The claim returns the original due time, except for a deferred retry.
+    let scheduled_at = if heartbeat.pending && heartbeat.next_fire_at > started_at {
+        heartbeat.next_fire_at - chrono::Duration::seconds(heartbeat.interval_seconds as i64)
+    } else {
+        heartbeat.next_fire_at
+    };
     let conversation = state
         .store
         .get_conversation(heartbeat.conversation_id)

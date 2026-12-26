@@ -84,6 +84,7 @@ export function BindingSessionField({ choices, value, disabled, loading, hint, o
 
 export function ChannelBinding({ channel }: { channel: ChatChannel }) {
   const { t } = useI18n();
+  const sessionTitle = channel.conversation_title ?? t('channels.deletedSession');
   return <div className={`channel-binding${channel.binding_valid ? '' : ' is-invalid'}`}>
     <div className="channel-binding-target">
       {channel.agent_id ? <Bot size={14} aria-hidden="true" /> : <MessagesSquare size={14} aria-hidden="true" />}
@@ -91,7 +92,10 @@ export function ChannelBinding({ channel }: { channel: ChatChannel }) {
       <strong>{channel.agent_id ? channel.agent_name ?? t('tasks.unavailableAgent') : channel.group_name ?? t('channels.deletedGroup')}</strong>
     </div>
     <span className="channel-binding-arrow" aria-hidden="true">→</span>
-    <div className="channel-binding-target"><span>{t('channels.sessionShort')}</span><strong>{channel.conversation_title ?? t('channels.deletedSession')}</strong></div>
+    <div className="channel-binding-target">
+      <span>{t('channels.sessionShort')}</span>
+      <strong className="channel-session-title" title={sessionTitle}>{sessionTitle}</strong>
+    </div>
   </div>;
 }
 

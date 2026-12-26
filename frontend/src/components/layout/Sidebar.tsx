@@ -1,4 +1,4 @@
-import { Moon, Sun, StickyNote, BookOpen, Bot, CalendarClock, MousePointerClick, ChartColumn, Check, CircleDashed, Globe, ListTodo, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, MessageCircle, ArrowUpRight } from 'lucide-react';
+import { Moon, Sun, StickyNote, BookOpen, Bot, CalendarClock, MousePointerClick, ChartColumn, Globe, ListTodo, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, MessageCircle, ArrowUpRight } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { AppSettings, TaskWorkspaceView, AvatarIcon, NavKey, SettingsSection } from '../../types';
@@ -109,12 +109,9 @@ export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount =
     ...(term ? [
       { key: 'chat', icon: MessageCircle, label: t('nav.chat'), keywords: 'chat 聊天 单聊 direct', run: () => onNavChange('chat') },
       { key: 'groups', icon: Users, label: t('nav.groups'), keywords: 'groups 群聊 group chats', run: () => onNavChange('groups') },
-      { key: 'notes', icon: StickyNote, label: t('quickNotes.title'), keywords: 'notes memo sticky 随手记 便签 备忘录', run: () => onNavChange('tasks', 'notes') },
+      { key: 'notes', icon: StickyNote, label: t('quickNotes.title'), keywords: 'notes memo sticky todo 随手记 便签 备忘录 待办事项 笔记', run: () => onNavChange('tasks', 'notes') },
       { key: 'scheduled', icon: CalendarClock, label: t('tasks.kind.scheduled'), keywords: 'scheduling scheduled tasks cron heartbeat 定时任务 心跳 自动执行', run: () => onNavChange('tasks', 'scheduled') },
       { key: 'manual', icon: MousePointerClick, label: t('tasks.kind.manual'), keywords: 'manual script 脚本 手动执行', run: () => onNavChange('tasks', 'manual') },
-      { key: 'todo', icon: ListTodo, label: t('tasks.kind.todo'), keywords: 'todo check 待办事项', run: () => onNavChange('tasks', 'todo') },
-      { key: 'inbox', icon: CircleDashed, label: t('tasks.viewInbox'), keywords: 'inbox unfinished 未完成', run: () => onNavChange('tasks', 'inbox') },
-      { key: 'done', icon: Check, label: t('tasks.viewDone'), keywords: 'done completed 已完成', run: () => onNavChange('tasks', 'done') },
     ] : []),
     ...(term && onOpenSettings ? settingsNavigation.map(({ key, icon, title, description }) => ({
       key, icon, label: t(title),

@@ -18,8 +18,8 @@ const groups = [
     ['plan', '/plan · /规划 内容'], ['goal', '/goal · /目标 内容'],
   ] },
   { key: 'inbox', commands: [
-    ['task', '/task · /任务 内容'], ['tasks', '/tasks · /任务列表 [视图]'],
-    ['done', '/done · /完成 #编号'], ['reopen', '/reopen · /重开 #编号'],
+    ['memo', '/memo · /备忘 内容'], ['memos', '/memos · /备忘录 [关键词]'],
+    ['tasks', '/tasks · /任务列表 [视图]'],
     ['run', '/run · /执行 #编号'],
   ] },
   { key: 'extensions', commands: [

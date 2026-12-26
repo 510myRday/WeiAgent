@@ -8,9 +8,10 @@ import { runA11yCheck } from '../../test/a11y';
 import * as api from '../../api';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { TasksPanel } from './TasksPanel';
-import { formatTaskTime } from './taskPresentation';
+import { formatTaskTime, toLocalInput } from './taskPresentation';
 
 vi.mock('../../api', () => ({
+  listMemoGroups: vi.fn(), saveMemoGroup: vi.fn(), deleteMemoGroup: vi.fn(), reorderMemoGroups: vi.fn(),
   listQuickNotes: vi.fn(), readQuickNote: vi.fn(), saveQuickNote: vi.fn(), deleteQuickNote: vi.fn(),
   listTasks: vi.fn(), taskSummary: vi.fn(), listChannels: vi.fn(),
   readTask: vi.fn(), listTaskRuns: vi.fn(), readConversationMessages: vi.fn(), createTask: vi.fn(), updateTask: vi.fn(),
@@ -49,8 +50,8 @@ const chatGroup: ChatGroup = {
   id: 'group-a', name: 'Study group', coordinator_agent_id: 'agent-coordinator', member_ids: ['agent-a', 'agent-b'],
   created_at: '2026-12-15T00:00:00Z', updated_at: '2026-12-15T00:00:00Z',
 };
-function mount({ agents = [], onOpenConversation = () => {} }: { agents?: Agent[]; onOpenConversation?: (scopeId: string, conversationId: string) => void } = {}) {
-  return render(<I18nProvider><FeedbackProvider><TasksPanel agents={agents} onOpenMain={() => {}} onBackToList={() => {}} onOpenConversation={onOpenConversation} /></FeedbackProvider></I18nProvider>);
+function mount({ memos = false, agents = [], onOpenConversation = () => {} }: { memos?: boolean; agents?: Agent[]; onOpenConversation?: (scopeId: string, conversationId: string) => void } = {}) {
+  return render(<I18nProvider><FeedbackProvider><TasksPanel request={memos ? undefined : {view: 'manual'}} agents={agents} onOpenMain={() => {}} onBackToList={() => {}} onOpenConversation={onOpenConversation} /></FeedbackProvider></I18nProvider>);
 }
 async function openTask() { fireEvent.click(await screen.findByRole('button', { name: 'Open task: Prepare the lesson' })); }
 function sleep(ms: number) { return new Promise((resolve) => setTimeout(resolve, ms)); }
@@ -59,8 +60,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
   localStorage.setItem('weiagent-locale', 'en');
-  vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [] : [task]);
-  vi.mocked(api.taskSummary).mockResolvedValue({ manual: 0, scheduled: 0, todo: 1, automatic: 0, open: 1, done: 0, total: 1, today: 1, added_today: 1, completed_today: 0 });
+  vi.mocked(api.listTasks).mockResolvedValue([task]);
+  vi.mocked(api.taskSummary).mockResolvedValue({ manual: 1, scheduled: 0, automatic: 0, total: 1, today: 1, added_today: 1 });
+  vi.mocked(api.listMemoGroups).mockResolvedValue({ groups: [], ungrouped: 1 });
+  vi.mocked(api.listQuickNotes).mockResolvedValue([]);
   vi.mocked(api.listChannels).mockResolvedValue([familyChannel, pausedChannel]);
   vi.mocked(api.listGroups).mockResolvedValue([]);
   vi.mocked(api.listConversations).mockResolvedValue([]);
@@ -81,42 +84,69 @@ function useScheduled() {
 }
 
 const note = {
-  id: 'memo-a', title: 'Field notes', content: 'First line\nSecond line', version: 1,
+  id: 'memo-a', group_id: null, title: 'Field notes', content: 'First line\nSecond line', version: 1,
   created_at: task.created_at, updated_at: task.updated_at,
 };
 
-test('quick notes is a standalone entry above the default to-do group and only searches notes', async () => {
-  vi.mocked(api.listQuickNotes).mockResolvedValue([note]);
-  mount();
-  await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
+test('Tasks defaults to grouped memos and only searches the selected group', async () => {
+  vi.mocked(api.listMemoGroups).mockResolvedValue({ groups: [{ id: 'g', name: 'Reading', count: 1 }], ungrouped: 0 });
+  vi.mocked(api.listQuickNotes).mockResolvedValue([{ ...note, group_id: 'g' }]);
+  const { container } = mount({ memos: true });
   const nav = within(screen.getByRole('navigation'));
-  const notes = nav.getByRole('button', { name: 'Quick notes' });
-  expect(nav.getAllByRole('button')[0]).toBe(notes);
-  expect(notes).not.toHaveAttribute('aria-expanded');
-  expect(nav.getByRole('button', { name: 'All to-dos' })).toHaveAttribute('aria-pressed', 'true');
-  vi.mocked(api.listTasks).mockClear();
-  fireEvent.click(notes);
-  expect(notes).toHaveAttribute('aria-pressed', 'true');
-  expect(nav.queryByRole('group')).toBeNull();
-  expect(await screen.findByRole('button', { name: 'Open note: Field notes' })).toBeVisible();
+  expect(nav.getAllByRole('button', { expanded: true })[0]).toHaveAccessibleName('Memos');
+  expect(nav.getByRole('button', { name: 'All memos', pressed: true })).toBeVisible();
+  expect(nav.queryByRole('button', { name: /To-dos|Unfinished|Done/ })).toBeNull();
+  const header = screen.getByRole('heading', { name: 'Memos' }).closest('header')!;
+  const description = header.querySelector('.pane-title-block p')!;
+  expect(description).toHaveTextContent('Notes, references and reminders');
+  fireEvent.click(within(header).getByRole('button', { name: 'List view' }));
+  fireEvent.click(await nav.findByRole('button', { name: 'Reading' }));
+  expect(description).toHaveTextContent(/^Reading$/);
+  expect(within(header).getByRole('button', { name: 'List view', pressed: true })).toBeVisible();
+  fireEvent.click(within(header).getByRole('button', { name: 'Grid view' }));
+  expect(await screen.findByRole('button', { name: 'Open memo: Field notes' })).toBeVisible();
   expect(screen.queryByRole('checkbox')).toBeNull();
-  expect(screen.queryByRole('button', { name: /Complete task/ })).toBeNull();
+  expect((await runA11yCheck(container)).violations).toHaveLength(0);
   vi.mocked(api.listQuickNotes).mockResolvedValue([]);
-  fireEvent.change(screen.getByLabelText('Search note titles or text'), { target: { value: 'no match' } });
-  await screen.findByText('No matching notes');
-  expect(api.listQuickNotes).toHaveBeenLastCalledWith('no match', 0, 25);
+  fireEvent.change(screen.getByLabelText('Search memo titles or text'), { target: { value: 'report' } });
+  await waitFor(() => expect(api.listQuickNotes).toHaveBeenLastCalledWith('report', 0, 25, 'g'));
+  fireEvent.click(nav.getByRole('button', { name: 'Ungrouped' }));
+  expect(description).toHaveTextContent(/^Ungrouped$/);
+  await waitFor(() => expect(api.listQuickNotes).toHaveBeenLastCalledWith('report', 0, 25, 'ungrouped'));
+  fireEvent.click(nav.getByRole('button', { name: 'All memos' }));
+  expect(description).toHaveTextContent('Notes, references and reminders');
   expect(api.listTasks).not.toHaveBeenCalled();
-  fireEvent.click(nav.getByRole('button', { name: /^To-dos/ }));
+  fireEvent.click(nav.getByRole('button', { name: /^Manual tasks/ }));
   expect(screen.getByLabelText('Search titles or notes')).toHaveValue('');
+});
+
+test('custom memo groups support keyboard sorting and roll back failed writes', async () => {
+  const groups = ['Work', 'Ideas', 'Notes'].map(name => ({ id: name, name, count: 1 }));
+  vi.mocked(api.listMemoGroups).mockResolvedValue({ groups, ungrouped: 0 });
+  vi.mocked(api.reorderMemoGroups).mockRejectedValueOnce(new Error('offline'));
+  mount({ memos: true });
+  const work = await screen.findByRole('button', { name: 'Work' });
+  const names = () => within(work.parentElement!).getAllByRole('button').map(el => el.getAttribute('aria-label'));
+  fireEvent.click(work);
+  fireEvent.keyDown(work, { key: 'ArrowUp', altKey: true });
+  expect(api.reorderMemoGroups).not.toHaveBeenCalled();
+  fireEvent.keyDown(work, { key: 'ArrowDown', altKey: true });
+  expect(names()).toEqual(['All memos', 'Ungrouped', 'Ideas', 'Work', 'Notes']);
+  expect(api.reorderMemoGroups).toHaveBeenCalledWith(['Ideas', 'Work', 'Notes']);
+  await screen.findByText(/Could not save the group order/);
+  expect(names()).toEqual(['All memos', 'Ungrouped', 'Work', 'Ideas', 'Notes']);
+  expect(work).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('quick note creation supports a body alone, IME input, and recovery after a failed save', async () => {
   vi.mocked(api.listQuickNotes).mockResolvedValue([]);
   vi.mocked(api.saveQuickNote).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(note);
   mount();
-  fireEvent.click(screen.getByRole('button', { name: 'Quick notes' }));
-  fireEvent.click(screen.getByRole('button', { name: 'New note' }));
-  const body = screen.getByLabelText('Note text');
+  fireEvent.click(screen.getByRole('button', { name: 'Memos' }));
+  fireEvent.click(screen.getByRole('button', { name: 'New memo' }));
+  const body = screen.getByLabelText('Memo text');
+  expect(body).not.toHaveAttribute('maxlength');
+  expect(screen.getByLabelText('Title')).not.toHaveAttribute('maxlength');
   expect(body).toHaveFocus();
   const save = screen.getByRole('button', { name: 'Save' });
   expect(save).toBeDisabled();
@@ -128,7 +158,7 @@ test('quick note creation supports a body alone, IME input, and recovery after a
   expect(body).toHaveValue(note.content);
   fireEvent.click(save);
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(api.saveQuickNote).toHaveBeenLastCalledWith({ title: '', content: note.content }, undefined);
+  expect(api.saveQuickNote).toHaveBeenLastCalledWith({ title: '', content: note.content, group_id: null }, undefined);
   expect(api.createTask).not.toHaveBeenCalled();
 });
 
@@ -138,16 +168,28 @@ test('note details fetch the full text, edit with a version and confirm deletion
   vi.mocked(api.saveQuickNote).mockResolvedValue(note);
   vi.mocked(api.deleteQuickNote).mockResolvedValue(undefined);
   mount();
-  fireEvent.click(screen.getByRole('button', { name: 'Quick notes' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Open note: Field notes' }));
-  expect(await screen.findByRole('article')).toHaveTextContent('Second line');
+  fireEvent.click(screen.getByRole('button', { name: 'Memos' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open memo: Field notes' }));
+  const reader = await screen.findByRole('article');
+  const header = screen.getByRole('dialog').querySelector('header')!;
+  expect(within(header).getByText(note.title)).toBeVisible();
+  expect(within(header).getByText('Ungrouped')).toBeVisible();
+  expect(within(header).getByText(/^Updated /)).toBeVisible();
+  expect(reader.textContent).toBe(note.content);
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-  expect(screen.getByLabelText('Note text')).toHaveValue(note.content);
-  fireEvent.change(screen.getByLabelText('Note text'), { target: { value: 'Revised' } });
+  const editor = screen.getByRole('dialog');
+  expect(editor.querySelector('footer')).toBeNull();
+  expect(within(editor).queryByRole('button', { name: 'Cancel' })).toBeNull();
+  expect(within(header).getByRole('button', { name: 'Close' })).toBeVisible();
+  expect(within(header).getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(within(editor).getByLabelText('Title')).toHaveValue(note.title);
+  expect(within(editor).getByLabelText('Group')).toHaveValue('');
+  expect(screen.getByLabelText('Memo text')).toHaveValue(note.content);
+  fireEvent.change(screen.getByLabelText('Memo text'), { target: { value: 'Revised' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(api.saveQuickNote).toHaveBeenCalledWith({ title: note.title, content: 'Revised' }, note));
+  await waitFor(() => expect(api.saveQuickNote).toHaveBeenCalledWith({ title: note.title, content: 'Revised', group_id: null }, note));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  fireEvent.click(await screen.findByRole('button', { name: 'Open note: Field notes' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open memo: Field notes' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
   expect(api.deleteQuickNote).not.toHaveBeenCalled();
   const prompt = await screen.findByRole('alertdialog');
@@ -157,37 +199,31 @@ test('note details fetch the full text, edit with a version and confirm deletion
   expect(api.listTaskRuns).not.toHaveBeenCalled();
 });
 
-test('to-dos open by default with all items selected and counts on the expanded filters', async () => {
-  vi.mocked(api.taskSummary).mockResolvedValue({
-    manual: 2, manual_with_runs: 2, manual_without_runs: 0,
-    scheduled: 3, automatic: 1, paused: 2, ended: 0,
-    todo: 4, open: 3, done: 1, total: 9, today: 5,
-    added_today: 2, completed_today: 1,
-  });
-  const { container } = mount();
-  const main = container.querySelector('.main-pane') as HTMLElement;
-  const filters = screen.getByRole('region', { name: 'Task filters' });
-  const categories = within(filters).getAllByRole('button', { expanded: false });
-  expect(categories).toHaveLength(2);
-  expect(categories[0]).toHaveAccessibleName(/^Manual tasks/);
-  expect(categories[1]).toHaveAccessibleName(/^Scheduled tasks/);
-  const open = within(filters).getByRole('button', { expanded: true });
-  expect(open).toHaveAccessibleName(/^To-dos/);
-  const badges = (element: HTMLElement) => Array.from(element.querySelectorAll('.task-category-count'), (badge) => badge.textContent);
-  await waitFor(() => expect(badges(filters)).toEqual(['4', '3', '1', '2', '3']));
-  expect(badges(open)).toEqual([]);
-  expect(badges(within(filters).getByRole('group'))).toEqual(['4', '3', '1']);
-  expect(within(filters).getByRole('button', { name: 'All to-dos', pressed: true })).toBeVisible();
-  expect(within(main).getByRole('heading', { name: 'To-dos' })).toBeVisible();
-  expect(within(main).queryByRole('button', { name: 'Done' })).toBeNull();
-  fireEvent.click(open);
-  expect(badges(filters)).toEqual(['4', '2', '3']);
-  fireEvent.click(categories[0]);
-  expect(badges(categories[0])).toEqual([]);
-  expect(badges(within(filters).getByRole('group'))).toEqual(['2', '2', '0']);
-  fireEvent.click(categories[1]);
-  expect(badges(categories[1])).toEqual([]);
-  expect(badges(within(filters).getByRole('group'))).toEqual(['3', '1', '2', '0']);
+test('creating a label selects it and prefills a new memo, deleting the group keeps the memos', async () => {
+  const group = { id: 'g', name: 'Work', count: 0 };
+  vi.mocked(api.saveMemoGroup).mockResolvedValue(group);
+  vi.mocked(api.saveQuickNote).mockResolvedValue({ ...note, group_id: 'g' });
+  mount({ memos: true });
+  fireEvent.click(screen.getByRole('button', { name: 'New group' }));
+  fireEvent.change(screen.getByLabelText('Group name'), { target: { value: group.name } });
+  vi.mocked(api.listMemoGroups).mockResolvedValue({ groups: [group], ungrouped: 0 });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('button', { name: 'Work', pressed: true });
+  expect(api.saveMemoGroup).toHaveBeenCalledWith('Work', undefined);
+  fireEvent.click(screen.getByRole('button', { name: 'New memo' }));
+  expect(screen.getByRole('combobox', { name: 'Group' })).toHaveValue('g');
+  fireEvent.change(screen.getByLabelText('Memo text'), { target: { value: 'Plan' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(api.saveQuickNote).toHaveBeenCalledWith({ title: '', content: 'Plan', group_id: 'g' }, undefined));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'Manage group' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Delete group' }));
+  const prompt = await screen.findByRole('alertdialog');
+  expect(prompt).toHaveTextContent('Ungrouped');
+  fireEvent.click(within(prompt).getByRole('button', { name: 'Delete' }));
+  await screen.findByRole('button', { name: 'Ungrouped', pressed: true });
+  expect(api.deleteMemoGroup).toHaveBeenCalledWith('g');
+  expect(api.deleteQuickNote).not.toHaveBeenCalled();
 });
 
 test('manual tasks show run status in the list and execution controls in details', async () => {
@@ -246,34 +282,20 @@ test('selecting a task view requests the matching server filter', async () => {
   mount();
   await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
   const nav = within(screen.getByRole('navigation', { name: 'Task filters' }));
-  expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'todo' }));
+  expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'manual' }));
   for (const [label, view] of [
-    ['Manual tasks', 'manual'], ['With runs', 'manual_with_runs'], ['Never run', 'manual_without_runs'],
+    ['With runs', 'manual_with_runs'], ['Never run', 'manual_without_runs'],
     ['Scheduled tasks', 'scheduled'], ['Active', 'automatic'], ['Paused', 'paused'], ['Ended', 'ended'],
-    ['To-dos', 'todo'], ['Unfinished', 'inbox'], ['Done', 'done'], ['All to-dos', 'todo'],
   ]) {
     fireEvent.click(nav.getByRole('button', { name: new RegExp(`^${label}`) }));
     await waitFor(() => expect(api.listTasks).toHaveBeenLastCalledWith(expect.objectContaining({ view })));
     expect(nav.getAllByRole('button', { expanded: true })).toHaveLength(1);
   }
-  const todos = nav.getByRole('button', { name: /^To-dos/ });
-  fireEvent.click(todos);
-  expect(nav.queryByRole('button', { name: 'Done' })).toBeNull();
-  fireEvent.click(todos);
-  expect(nav.getByRole('button', { name: 'All to-dos', pressed: true })).toBeVisible();
-});
-
-test('adding a to-do from Done returns to unfinished items', async () => {
-  mount();
-  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
-  const search = screen.getByRole('textbox', { name: 'Search titles or notes' });
-  const input = screen.getByRole('textbox', { name: 'Add a to-do' });
-  fireEvent.change(search, { target: { value: 'keep' } });
-  fireEvent.change(input, { target: { value: 'New follow-up' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-  await waitFor(() => expect(api.createTask).toHaveBeenCalledWith({ title: 'New follow-up' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Unfinished' })).toHaveAttribute('aria-pressed', 'true'));
-  expect(search).toHaveValue('');
+  const schedules = nav.getByRole('button', { name: /^Scheduled tasks/ });
+  fireEvent.click(schedules);
+  expect(nav.queryByRole('button', { name: 'Ended' })).toBeNull();
+  fireEvent.click(schedules);
+  expect(nav.getByRole('button', { name: 'Ended', pressed: true })).toBeVisible();
 });
 
 test('summary failures hide stale counts and retry without blocking the task list', async () => {
@@ -283,9 +305,9 @@ test('summary failures hide stale counts and retry without blocking the task lis
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent('summary offline');
   expect(screen.getByRole('navigation').querySelector('.task-category-count') === null).toBe(true);
-  vi.mocked(api.taskSummary).mockResolvedValue({ manual: 0, scheduled: 0, todo: 1, automatic: 0, open: 1, done: 0, total: 1, today: 1, added_today: 1, completed_today: 0 });
+  vi.mocked(api.taskSummary).mockResolvedValue({ manual: 1, scheduled: 0, automatic: 0, total: 1, today: 1, added_today: 1 });
   fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Unfinished' })).toHaveAccessibleDescription('1'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'All manual tasks' })).toHaveAccessibleDescription('1'));
 });
 
 test('search and keyboard-navigable vertical filters share the sidebar, leaving capture in the main pane', async () => {
@@ -297,7 +319,8 @@ test('search and keyboard-navigable vertical filters share the sidebar, leaving 
   expect(filters.getByRole('navigation')).toBeVisible();
   expect(filters.queryByRole('checkbox')).toBeNull();
   expect(main.queryByRole('tablist')).toBeNull();
-  expect(main.getByRole('textbox', { name: 'Add a to-do' })).toBeVisible();
+  expect(main.getByRole('button', { name: 'New manual task' })).toBeVisible();
+  fireEvent.click(filters.getByRole('button', { name: /^Manual tasks/ }));
   fireEvent.keyDown(filters.getByRole('button', { name: /^Manual tasks/ }), { key: 'ArrowDown' });
   expect(filters.getByRole('button', { name: /^Scheduled tasks/ })).toHaveFocus();
   fireEvent.keyDown(filters.getByRole('button', { name: /^Scheduled tasks/ }), { key: 'ArrowUp' });
@@ -315,8 +338,8 @@ test('searching from a task detail returns to results without stealing focus', a
   expect(screen.queryByRole('form', { name: 'Task details' })).toBeNull();
   await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ search: 'lesson' })));
   await openTask();
-  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
-  await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'done', search: 'lesson' })));
+  fireEvent.click(screen.getByRole('button', { name: 'With runs' }));
+  await waitFor(() => expect(api.listTasks).toHaveBeenCalledWith(expect.objectContaining({ view: 'manual_with_runs', search: 'lesson' })));
 });
 
 test('old searches cannot replace a newer result', async () => {
@@ -346,7 +369,7 @@ test('empty search explains the result and offers clearing without changing the 
   expect(await screen.findByRole('heading', { name: 'No matching tasks' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
   expect(await screen.findByRole('button', { name: 'Open task: Prepare the lesson' })).toBeVisible();
-  expect(screen.getByRole('button', { name: 'All to-dos' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: 'All manual tasks' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('load more fetches the next page and preserves earlier tasks', async () => {
@@ -459,7 +482,7 @@ test('group executor appears in task rows and run history, and opens the group c
     conversation_id: 'conversation-group', status: 'completed',
   };
   vi.mocked(api.listGroups).mockResolvedValue([chatGroup]);
-  vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [] : [groupTask]);
+  vi.mocked(api.listTasks).mockResolvedValue([groupTask]);
   vi.mocked(api.readTask).mockResolvedValue(groupTask);
   vi.mocked(api.listTaskRuns).mockResolvedValue([groupRun]);
   const onOpenConversation = vi.fn();
@@ -551,7 +574,7 @@ test('unavailable long results retain the saved preview and empty runs still lin
 
 test('detail requires an execution agent before running', async () => {
   const unassigned: AssistantTask = { ...task, kind: 'manual', executor_agent_id: null };
-  vi.mocked(api.listTasks).mockImplementation(async (query) => query?.view === 'done' ? [] : [unassigned]);
+  vi.mocked(api.listTasks).mockResolvedValue([unassigned]);
   vi.mocked(api.readTask).mockResolvedValue(unassigned);
   mount({ agents: taskAgents });
   await openTask();
@@ -682,22 +705,6 @@ test('run-history errors expose retry and do not claim an empty history', async 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
 });
 
-test('completed tasks can reopen', async () => {
-  const done: AssistantTask = { ...task, executor_agent_id: null, status: 'done' };
-  vi.mocked(api.listTasks).mockResolvedValue([done]);
-  vi.mocked(api.readTask).mockResolvedValue(done);
-  vi.mocked(api.updateTask).mockResolvedValue({ ...done, status: 'open' });
-  mount();
-  await openTask();
-  const header = screen.getByRole('button', { name: 'Back to tasks' }).closest('header')!;
-  expect(within(header).getByText('Done')).toHaveClass('task-status');
-  const reopen = await screen.findByRole('button', { name: 'Reopen' });
-  await waitFor(() => expect(reopen).toBeEnabled());
-  fireEvent.click(reopen);
-  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith(String(task.seq), { status: 'open' }));
-  await waitFor(() => expect(within(header).getByText('Unfinished')).toHaveClass('task-status'));
-});
-
 test('delete requires confirmation and cancellation leaves the task intact', async () => {
   const user = userEvent.setup();
   mount();
@@ -709,20 +716,6 @@ test('delete requires confirmation and cancellation leaves the task intact', asy
   expect(api.deleteTask).not.toHaveBeenCalled();
 });
 
-
-test('a to-do has only content and completion, without AI settings or history polling', async () => {
-  const todo: AssistantTask = { ...task, executor_agent_id: null, kind: 'todo' };
-  vi.mocked(api.listTasks).mockResolvedValue([todo]);
-  vi.mocked(api.readTask).mockResolvedValue(todo);
-  mount();
-  await openTask();
-  expect(api.listTaskRuns).not.toHaveBeenCalled();
-  expect(screen.queryByRole('radiogroup')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
-  expect(screen.queryByRole('combobox')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));
-  await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('1', { status: 'done' }));
-});
 
 test('a running execution allows cancellation but blocks conversion and deletion', async () => {
   vi.mocked(api.listTaskRuns).mockResolvedValueOnce([]).mockResolvedValue([run]);
@@ -789,7 +782,7 @@ test('required markers follow the active timing rule and leave optional fields u
   const marked = () => Array.from(form.querySelectorAll('.required-marker'), (marker) => marker.parentElement?.textContent);
   expect(screen.getAllByRole('radio')).toHaveLength(3);
   fireEvent.click(screen.getByRole('radio', { name: 'Fixed interval' }));
-  expect(marked()).toEqual(['Title*', 'Executor*', 'Schedule *', 'Check interval*']);
+  expect(marked()).toEqual(['Title*', 'Executor*', 'Schedule *', 'Next run time*', 'Check interval*']);
   expect(screen.getByRole('spinbutton', { name: 'Check interval' })).toBeRequired();
   fireEvent.click(screen.getByRole('radio', { name: 'Calendar repeat' }));
   const frequency = screen.getByRole('combobox', { name: 'Frequency' });
@@ -832,8 +825,52 @@ test('recurring plans show the next run under Schedule without execution switche
   const execution = screen.getByRole('region', { name: 'Ask AI to execute' });
   expect(screen.getByRole('checkbox', { name: 'Pause schedule' })).toBeChecked();
   expect(within(execution).queryByRole('checkbox')).not.toBeInTheDocument();
-  expect(within(screen.getByRole('form', { name: 'Task details' })).getByText(/^Next run /)).toBeVisible();
+  const next = screen.getByLabelText('Next run time*') as HTMLInputElement;
+  expect(next).toHaveAttribute('step', '1');
+  expect(new Date(next.value).toISOString()).toBe('2030-01-22T02:30:00.000Z');
   expect(api.runTask).not.toHaveBeenCalled();
+});
+
+test('an interval starts at the selected second and keeps that time across unit changes', async () => {
+  mount({ agents: taskAgents });
+  fireEvent.click(screen.getByRole('button', { name: /^Scheduled tasks/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), { target: { value: 'Collect updates' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Executor' }), { target: { value: 'agent-a' } });
+  fireEvent.click(screen.getByRole('radio', { name: 'Fixed interval' }));
+  const next = screen.getByLabelText('Next run time*');
+  const create = screen.getByRole('button', { name: 'Create and enable' });
+  fireEvent.change(next, { target: { value: '2001-01-01T12:00:15' } });
+  expect(create).toBeDisabled();
+  expect(next).toHaveAttribute('aria-invalid', 'true');
+  const at = '2099-03-01T12:00:15.000Z';
+  fireEvent.change(next, { target: { value: toLocalInput(at, true) } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Interval unit' }), { target: { value: '1' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Check interval' }), { target: { value: '90' } });
+  fireEvent.click(create);
+  expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
+    schedule: expect.objectContaining({ next_at: at, rule: { kind: 'interval', seconds: 90 } }),
+  }));
+});
+
+test('changing only the next interval run saves once, without replaying it on a title edit', async () => {
+  const scheduled: AssistantTask = { ...task, schedule: {
+    rule: { kind: 'interval', seconds: 600 }, next_at: '2099-01-22T02:30:17Z',
+    conversation_id: null, notify_channel_id: null,
+  } };
+  vi.mocked(api.listTasks).mockResolvedValue([scheduled]);
+  vi.mocked(api.readTask).mockResolvedValue(scheduled);
+  mount({ agents: taskAgents });
+  await openTask();
+  const at = '2099-01-22T02:30:40.000Z';
+  fireEvent.change(screen.getByLabelText('Next run time*'), { target: { value: toLocalInput(at, true) } });
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.updateTask).mock.calls[0][1].schedule?.next_at).toBe(at);
+  await act(async () => { await sleep(AUTO_SAVE_DELAY_MS + 100); });
+  expect(api.updateTask).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), { target: { value: 'New title' } });
+  await waitFor(() => expect(api.updateTask).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.updateTask).mock.calls[1][1].schedule).not.toHaveProperty('next_at');
 });
 
 test.each([
@@ -852,7 +889,8 @@ test.each([
   mount();
   const time = formatTaskTime(at, locale);
   expect(await screen.findByText(single + ' · ' + time)).toBeVisible();
-  expect(screen.getAllByText(recurring + ' ' + time)).toHaveLength(2);
+  expect(screen.getByText(recurring + ' ' + time)).toBeVisible();
+  expect(screen.getByText(recurring + ' ' + formatTaskTime(at, locale, true))).toBeVisible();
   expect(screen.getByText(task.title).closest('.task-row-open')?.querySelector('.task-plan-meta')).toBeNull();
 });
 
@@ -1076,10 +1114,9 @@ test('the schedule filter shows paused tasks and resumes without rewriting the r
 
 test('choosing a scheduled task carries the title into a draft and creates only after confirmation', async () => {
   mount({ agents: taskAgents });
-  fireEvent.change(screen.getByPlaceholderText('Add a to-do'), { target: { value: 'Weekly review' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Choose task type' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: /Scheduled tasks/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Configure' }));
+  fireEvent.click(screen.getByRole('button', { name: /^Scheduled tasks/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), { target: { value: 'Weekly review' } });
   fireEvent.change(screen.getByRole('combobox', { name: 'Executor' }), { target: { value: 'agent-a' } });
   fireEvent.click(screen.getByRole('radio', { name: 'Calendar repeat' }));
   fireEvent.change(screen.getByRole('combobox', { name: 'Frequency' }), { target: { value: 'weekly' } });
@@ -1100,7 +1137,7 @@ test('leaving an unconfirmed conversion keeps the original schedule', async () =
   const menu = screen.getByRole('button', { name: 'Change type' });
   await waitFor(() => expect(menu).toBeEnabled());
   fireEvent.click(menu);
-  fireEvent.click(screen.getByRole('menuitem', { name: /Convert to to-do/ }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /Convert to manual task/ }));
   await screen.findByRole('button', { name: 'Convert' });
   expect(screen.queryByRole('radiogroup')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));

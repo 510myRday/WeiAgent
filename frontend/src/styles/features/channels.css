@@ -184,6 +184,13 @@
   font-weight: var(--font-weight-medium);
 }
 
+.channel-session-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .channel-binding-arrow {
   align-self: center;
   color: var(--color-muted);

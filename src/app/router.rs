@@ -105,6 +105,18 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             get(quick_notes::list).post(quick_notes::create),
         )
         .route(
+            "/api/quick-notes/groups",
+            get(quick_notes::groups).post(quick_notes::create_group),
+        )
+        .route(
+            "/api/quick-notes/groups/order",
+            put(quick_notes::reorder_groups),
+        )
+        .route(
+            "/api/quick-notes/groups/{id}",
+            axum::routing::put(quick_notes::rename_group).delete(quick_notes::delete_group),
+        )
+        .route(
             "/api/quick-notes/{id}",
             get(quick_notes::read)
                 .put(quick_notes::update)

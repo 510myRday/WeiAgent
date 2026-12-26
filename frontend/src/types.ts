@@ -738,8 +738,8 @@ export type ChannelConnectOptions = {
 
 export type AssistantTaskStatus = 'open' | 'done';
 export type AssistantTaskSource = 'web' | 'wechat' | 'agent' | 'api';
-export type TaskKind = 'manual' | 'scheduled' | 'todo';
-export type AssistantTaskView = TaskKind | 'manual_with_runs' | 'manual_without_runs' | 'paused' | 'ended' | 'automatic' | 'today' | 'inbox' | 'done' | 'all';
+export type TaskKind = 'manual' | 'scheduled';
+export type AssistantTaskView = TaskKind | 'manual_with_runs' | 'manual_without_runs' | 'paused' | 'ended' | 'automatic' | 'today' | 'all';
 
 export type TaskRule =
   | { kind: 'once'; at: string }
@@ -793,7 +793,11 @@ export type AssistantTaskRun = {
 
 export type TaskWorkspaceView = AssistantTaskView | 'notes';
 
+export type MemoGroup = { id: string; name: string; count: number };
+export type MemoGroups = { groups: MemoGroup[]; ungrouped: number };
+
 export type QuickNote = {
+  group_id: string | null;
   id: string;
   title: string;
   content: string;
@@ -810,14 +814,10 @@ export type AssistantTaskSummary = {
   scheduled?: number;
   paused?: number;
   ended?: number;
-  todo?: number;
   automatic: number;
-  open: number;
-  done: number;
   total: number;
   today: number;
- added_today: number;
-  completed_today: number;
+  added_today: number;
 };
 
 export type CreateTaskPayload = {
@@ -841,7 +841,6 @@ export type UpdateTaskPayload = {
   schedule_enabled?: boolean;
   title?: string;
   notes?: string;
-  status?: AssistantTaskStatus;
   executor_agent_id?: string | null;
   executor_group_id?: string | null;
   default_instruction?: string;

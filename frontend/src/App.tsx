@@ -1,7 +1,7 @@
 import { countUnreadConversations, readUnreadConversations } from './hooks/conversationStorage';
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { AppSettings, AssistantTaskView, TaskWorkspaceView, MobileView, NavKey, SettingsSection } from './types';
+import type { AppSettings, TaskWorkspaceView, MobileView, NavKey, SettingsSection } from './types';
 import { useSettings, useProviders, useAgents, useAgentActivity } from './hooks';
 import { WorkspaceNavigationContext } from './components/layout/WorkspaceNavigation';
 import { Sidebar } from './components/layout';
@@ -52,7 +52,7 @@ export function App() {
     if (activeNav === 'chat' || activeNav === 'groups') setConversationTab(activeNav);
   }, [activeNav, setConversationTab]);
   const [taskRequest, setTaskRequest] = useState<{ view: TaskWorkspaceView }>(() => ({
-    view: new URLSearchParams(location.hash.slice(1)).get('page') === 'scheduling' ? 'scheduled' : 'todo',
+    view: new URLSearchParams(location.hash.slice(1)).get('page') === 'scheduling' ? 'scheduled' : 'notes',
   }));
   const [initialLoadError, setInitialLoadError] = useState('');
   const [isRefreshingInitialData, setIsRefreshingInitialData] = useState(false);
@@ -222,7 +222,7 @@ export function App() {
     return updated;
   }
 
-  function handleNavChange(nav: NavKey, taskView: TaskWorkspaceView = 'todo') {
+  function handleNavChange(nav: NavKey, taskView: TaskWorkspaceView = 'notes') {
     if (nav === 'tasks') setTaskRequest({ view: taskView });
     if (nav !== activeNav) setContextCollapsed(false);
     setReturnRoutes([]);
@@ -262,7 +262,7 @@ export function App() {
     setMobileView('list');
   }
 
-  function openTasks(view?: AssistantTaskView) {
+  function openTasks(view?: TaskWorkspaceView) {
     handleNavChange('tasks', view);
   }
 

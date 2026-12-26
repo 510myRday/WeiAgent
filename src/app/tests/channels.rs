@@ -2308,6 +2308,130 @@ async fn invalid_image_content_is_reported_instead_of_sent() {
 }
 
 #[tokio::test]
+async fn task_notice_sends_final_reply_media_and_ignores_markers_in_the_title() {
+    use crate::domain::channels::MediaKind;
+    let (mut state, group, channel) = channel_test_state().await;
+    let root = &state.store.attachments_dir;
+    write_valid_png(&root.join("chart.png"));
+    std::fs::write(root.join("report.html"), "report").unwrap();
+    std::fs::write(root.join("private.txt"), "not a deliverable").unwrap();
+    let answer = "**报告好了**\n![走势](attachments/chart.png)\n[[file:attachments/report.html]]";
+    state.llm_registry = Arc::new(MockLlmRegistry {
+        client: Arc::new(ScriptedChatClient::new(vec![ChatCompletionOutput {
+            content: answer.into(),
+            reasoning_content: String::new(),
+            openai_response_items: vec![],
+            tool_calls: vec![],
+            usage: Default::default(),
+        }])),
+    });
+    let app = build_router(state.clone());
+    let (_, task) = json_api_request(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "title": "Weekly [[file:attachments/private.txt]]",
+            "executor_agent_id": group.member_ids[0], "notify_channel_id": channel.id,
+        })),
+    )
+    .await;
+    let path = format!("/api/tasks/{}/runs", task["seq"]);
+    let (status, run) = json_api_request(&app, "POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while state
+            .store
+            .channel_queue_counts(channel.id)
+            .await
+            .unwrap()
+            .0
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (3, 0)
+    );
+    for kind in [None, Some(MediaKind::Image), Some(MediaKind::File)] {
+        let delivery = state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.context_token, channel.context_token);
+        assert_eq!(delivery.media.as_ref().map(|m| m.kind), kind);
+        if let Some(media) = delivery.media {
+            assert!(delivery.text.is_empty());
+            assert!(!media.path.ends_with("private.txt"));
+        } else {
+            assert!(delivery.text.contains("「报告好了」"));
+            assert!(!delivery.text.contains("chart.png"));
+            assert!(!delivery.text.contains("report.html"));
+        }
+        state
+            .store
+            .finish_channel_delivery(channel.id, delivery.id, true)
+            .await
+            .unwrap();
+    }
+    let (_, runs) = json_api_request(&app, "GET", &path, None).await;
+    assert_eq!(runs[0]["output_preview"], answer);
+}
+
+#[tokio::test]
+async fn attachment_only_task_results_report_skips_and_failures_cannot_upload() {
+    let (state, _, channel) = channel_test_state().await;
+    let store = &state.store;
+    std::fs::write(store.attachments_dir.join("report.txt"), "report").unwrap();
+    let marker = "[[file:attachments/report.txt]]";
+    let answer = format!("{marker}\n[[file:attachments/missing.txt]]");
+    store
+        .queue_task_result(channel.id, Uuid::new_v4(), "files", &answer, true)
+        .await
+        .unwrap();
+    let file = store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(file.media.unwrap().path.ends_with("report.txt"));
+    store
+        .finish_channel_delivery(channel.id, file.id, true)
+        .await
+        .unwrap();
+    let skip = store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skip.text.contains("missing.txt（找不到文件）"));
+    store
+        .finish_channel_delivery(channel.id, skip.id, true)
+        .await
+        .unwrap();
+    store
+        .queue_task_result(channel.id, Uuid::new_v4(), "error", marker, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.channel_queue_counts(channel.id).await.unwrap(),
+        (1, 0)
+    );
+    let error = store
+        .next_channel_delivery(channel.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(error.media.is_none() && error.text.contains("执行未完成"));
+}
+
+#[tokio::test]
 async fn task_result_queues_one_notice_when_the_reply_repeats_the_title() {
     let (state, group, channel) = channel_test_state().await;
     let agent = state.store.get_agent(group.member_ids[0]).await.unwrap();
@@ -2814,7 +2938,7 @@ async fn wechat_direct_binding_routes_messages_commands_and_notifications_to_one
     );
     state
         .store
-        .queue_task_result(old.id, Uuid::new_v4(), "done".into(), true)
+        .queue_task_result(old.id, Uuid::new_v4(), "Test", "done", true)
         .await
         .unwrap();
 }

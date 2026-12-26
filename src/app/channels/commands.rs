@@ -1,10 +1,9 @@
 use crate::{
     app::{AppState, handlers::conversations},
     domain::{
-        AgentResponse, AssistantTaskSource, AssistantTaskStatus, AssistantTaskView,
-        ChatShortcutAction, ChatShortcutKind, Conversation, CreateConversationRequest,
-        ImageAttachment, ImageSource, McpServer, NewAssistantTask, RunTaskRequest,
-        SendMessageRequest, SkillManifest,
+        AgentResponse, AssistantTaskStatus, AssistantTaskView, ChatShortcutAction,
+        ChatShortcutKind, Conversation, CreateConversationRequest, ImageAttachment, ImageSource,
+        McpServer, RunTaskRequest, SendMessageRequest, SkillManifest,
         channels::{Channel, ChannelMedia, ChannelQuote, ChannelTarget},
     },
     error::{AppError, AppResult},
@@ -55,14 +54,12 @@ fn command_card(group: bool, options: Option<&crate::domain::channels::FeishuOpt
     sections.push(
         "┃
 ┣━ 📝 共享任务清单
-┃ 「/task」「/任务」内容 → 新建待办，不会自动执行
-┃ 「/tasks」「/任务列表」[视图] → 默认查看未完成待办
-┃ 待办：inbox 未完成 · done 已完成 · todo 全部待办
+┃ 「/memo」「/备忘」内容 → 存入未分组
+┃ 「/memos」「/备忘录」[关键词] → 搜索备忘录
+┃ 「/tasks」「/任务列表」[视图] → 默认查看全部任务
 ┃ 手动：manual · manual_with_runs · manual_without_runs
 ┃ 定时：scheduled · automatic · paused · ended
 ┃ 跨类型：today 今日 · all 全部
-┃ 「/done」「/完成」#编号 → 勾选待办事项
-┃ 「/reopen」「/重开」#编号 → 重新打开待办
 ┃ 「/run」「/执行」#编号 → 执行一次手动或定时任务，不改变定时规则
 ┃",
     );
@@ -138,12 +135,13 @@ pub(super) fn canonical_command(command: &str) -> Option<&'static str> {
         _ if english("/shortcuts") || command == "/快捷指令" => Some("/shortcuts"),
         _ if english("/plan") || command == "/规划" => Some("/plan"),
         _ if english("/goal") || command == "/目标" => Some("/goal"),
-        _ if english("/task") || command == "/任务" => Some("/task"),
+        _ if english("/memo") || english("/task") || matches!(command, "/备忘" | "/任务") => {
+            Some("/memo")
+        }
+        _ if english("/memos") || command == "/备忘录" => Some("/memos"),
         _ if english("/tasks") || command == "/任务列表" || command == "/任务清单" => {
             Some("/tasks")
         }
-        _ if english("/done") || command == "/完成" => Some("/done"),
-        _ if english("/reopen") || command == "/重开" || command == "/恢复" => Some("/reopen"),
         _ if english("/run") || command == "/执行" => Some("/run"),
         // Extension commands are intentionally English-only. Chinese aliases
         // such as /技能、/MCP服务、/工具 are not registered.
@@ -645,31 +643,21 @@ async fn channel_agent_supports_images(state: &AppState, agent_id: Uuid) -> AppR
         .any(|config| config.model_id == agent.model_id && config.multimodal))
 }
 
-fn task_status_label(status: AssistantTaskStatus) -> &'static str {
-    match status {
-        AssistantTaskStatus::Open => "未完成",
-        AssistantTaskStatus::Done => "已完成",
-    }
-}
-
 async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
     use chrono::Local;
     let view = match args.trim().to_ascii_lowercase().as_str() {
-        "" | "inbox" | "收件箱" | "未完成" => AssistantTaskView::Inbox,
         "manual" | "手动任务" => AssistantTaskView::Manual,
         "manual_with_runs" | "有执行记录" => AssistantTaskView::ManualWithRuns,
         "manual_without_runs" | "从未执行" => AssistantTaskView::ManualWithoutRuns,
         "scheduled" | "定时任务" => AssistantTaskView::Scheduled,
         "paused" | "已暂停" => AssistantTaskView::Paused,
         "ended" | "已结束" => AssistantTaskView::Ended,
-        "todo" | "待办事项" => AssistantTaskView::Todo,
         "automatic" | "自动执行" => AssistantTaskView::Automatic,
         "today" | "今日" | "今天" => AssistantTaskView::Today,
-        "done" | "已完成" => AssistantTaskView::Done,
-        "all" | "全部" => AssistantTaskView::All,
+        "" | "all" | "全部" => AssistantTaskView::All,
         other => {
             return Err(AppError::BadRequest(format!(
-                "未知任务视图 '{other}'。可用：manual、manual_with_runs、manual_without_runs、scheduled、automatic、paused、ended、todo、inbox、done、today、all"
+                "未知任务视图 '{other}'。可用：manual、manual_with_runs、manual_without_runs、scheduled、automatic、paused、ended、today、all"
             )));
         }
     };
@@ -681,17 +669,12 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
         AssistantTaskView::Scheduled => "定时任务",
         AssistantTaskView::Paused => "已暂停的定时任务",
         AssistantTaskView::Ended => "已结束的定时任务",
-        AssistantTaskView::Todo => "待办事项",
         AssistantTaskView::Automatic => "自动执行任务",
         AssistantTaskView::Today => "今日任务",
-        AssistantTaskView::Inbox => "未完成待办",
-        AssistantTaskView::Done => "已完成待办",
         AssistantTaskView::All => "全部任务",
     };
     if tasks.is_empty() {
-        return Ok(format!(
-            "📝 {title}\n\n暂无任务。\n\n记录一条 → 「/task」「/任务」 内容"
-        ));
+        return Ok(format!("📝 {title}\n\n暂无任务。"));
     }
     let items = tasks
         .iter()
@@ -706,7 +689,6 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
                 "#{} · {} · {}\n创建于 {}{}",
                 task.seq,
                 match task.kind {
-                    crate::domain::tasks::TaskKind::Todo => task_status_label(task.status),
                     crate::domain::tasks::TaskKind::Manual => "手动任务",
                     crate::domain::tasks::TaskKind::Scheduled
                         if task.status == AssistantTaskStatus::Done =>
@@ -724,7 +706,7 @@ async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {
         .collect::<Vec<_>>()
         .join("\n\n");
     Ok(format!(
-        "📝 {title} · {} 条\n\n{items}\n\n完成待办 → 「/done」#编号\n运行手动或定时任务 → 「/run」#编号",
+        "📝 {title} · {} 条\n\n{items}\n\n运行手动或定时任务 → 「/run」#编号",
         tasks.len()
     ))
 }
@@ -1080,92 +1062,77 @@ pub(super) async fn control_with_context(
                 )
             }
         }
-        "/task" => {
-            let title = args.trim();
-            if title.is_empty() {
-                return Err(AppError::BadRequest(
-                    "用法：「/task」「/任务」 要做的事情".into(),
-                ));
+        "/memo" => {
+            if args.trim().is_empty() {
+                return Err(AppError::BadRequest("用法：「/memo」「/备忘」 内容".into()));
             }
-            let task = state
+            state
                 .store
-                .create_task(NewAssistantTask {
-                    title: title.to_string(),
-                    notes: String::new(),
-                    source: if channel.feishu.is_some() {
-                        AssistantTaskSource::Api
-                    } else {
-                        AssistantTaskSource::Wechat
-                    },
-                    source_conversation_id: Some(channel.conversation_id),
-                    source_channel_id: Some(channel.id),
-                    executor_agent_id: None,
-                    executor_group_id: None,
-                    default_instruction: String::new(),
+                .create_quick_note(crate::domain::quick_notes::NoteInput {
+                    content: args.to_string(),
+                    ..Default::default()
                 })
                 .await?;
-            format!(
-                "✅ 已添加待办 #{}\n\n{}\n\n查看 → 「/tasks」\n完成 → 「/done」#{}",
-                task.seq, task.title, task.seq
-            )
+            "已保存到备忘录 · 未分组。发送 /memos 查看。".into()
+        }
+        "/memos" => {
+            let notes = state
+                .store
+                .list_quick_notes(args.to_string(), None, false, 0, 20)
+                .await?;
+            if notes.is_empty() {
+                "没有找到备忘录。".into()
+            } else {
+                let items = notes
+                    .iter()
+                    .map(|n| {
+                        format!(
+                            "• {}",
+                            if n.title.is_empty() {
+                                &n.content
+                            } else {
+                                &n.title
+                            }
+                            .chars()
+                            .take(100)
+                            .collect::<String>()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("📝 备忘录 · {} 条\n\n{items}", notes.len())
+            }
         }
         "/tasks" => tasks_inbox_reply(state, args).await?,
-        "/done" | "/reopen" | "/run" => {
+        "/run" => {
             let reference = args.trim().trim_start_matches('#').trim_start_matches('＃');
             if reference.is_empty() {
-                return Err(AppError::BadRequest(match command {
-                    "/done" => "用法：「/done」「/完成」#任务编号".into(),
-                    "/reopen" => "用法：「/reopen」「/重开」#任务编号".into(),
-                    _ => "用法：「/run」「/执行」#任务编号".into(),
-                }));
+                return Err(AppError::BadRequest(
+                    "用法：「/run」「/执行」#任务编号".into(),
+                ));
             }
             let task = state.store.find_task(reference).await?;
-            let todo = task.kind == crate::domain::tasks::TaskKind::Todo;
-            match command {
-                "/done" | "/reopen" if !todo => "只有待办事项可以勾选完成或重新打开。".into(),
-                "/run" if todo => "请先在任务详情中把待办事项转换为手动任务或定时任务。".into(),
-                "/done" => {
-                    if task.status == AssistantTaskStatus::Done {
-                        format!("任务 #{} 已经是完成状态。", task.seq)
-                    } else {
-                        let done = state
-                            .store
-                            .set_task_status(task.id, AssistantTaskStatus::Done)
-                            .await?;
-                        format!("✅ 已完成任务 #{}：{}", done.seq, done.title)
-                    }
+            let run = crate::app::handlers::tasks::run_task_record(
+                state.clone(),
+                task,
+                RunTaskRequest::default(),
+                Some(channel.id),
+                None,
+            )
+            .await?;
+            let notice = if let Some(f) = &channel.feishu {
+                if f.options.notifications {
+                    "执行结果将发到此渠道配置的任务通知目标。"
+                } else {
+                    "此渠道已关闭任务通知。"
                 }
-                "/reopen" => {
-                    let reopened = state
-                        .store
-                        .set_task_status(task.id, AssistantTaskStatus::Open)
-                        .await?;
-                    format!("🔄 已重新打开任务 #{}：{}", reopened.seq, reopened.title)
-                }
-                _ => {
-                    let run = crate::app::handlers::tasks::run_task_record(
-                        state.clone(),
-                        task,
-                        RunTaskRequest::default(),
-                        Some(channel.id),
-                        None,
-                    )
-                    .await?;
-                    let notice = if let Some(f) = &channel.feishu {
-                        if f.options.notifications {
-                            "执行结果将发到此渠道配置的任务通知目标。"
-                        } else {
-                            "此渠道已关闭任务通知。"
-                        }
-                    } else {
-                        "执行结束后会在这里通知你。"
-                    };
-                    format!(
-                        "🤖 已开始执行任务 #{reference}，定时规则不变。\n\n执行编号：{}\n{notice}",
-                        run.id
-                    )
-                }
-            }
+            } else {
+                "执行结束后会在这里通知你。"
+            };
+            format!(
+                "🤖 已开始执行任务 #{reference}，定时规则不变。\n\n执行编号：{}\n{notice}",
+                run.id
+            )
         }
         "/stop" => {
             match channel.target {
@@ -1256,10 +1223,9 @@ mod tests {
             ("/shortcuts", "/快捷指令", "/shortcuts"),
             ("/plan", "/规划", "/plan"),
             ("/goal", "/目标", "/goal"),
-            ("/task", "/任务", "/task"),
+            ("/memo", "/备忘", "/memo"),
+            ("/memos", "/备忘录", "/memos"),
             ("/tasks", "/任务列表", "/tasks"),
-            ("/done", "/完成", "/done"),
-            ("/reopen", "/重开", "/reopen"),
             ("/run", "/执行", "/run"),
         ];
         for (english, chinese, canonical) in pairs {

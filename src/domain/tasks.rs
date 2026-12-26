@@ -65,7 +65,6 @@ impl AssistantTaskSource {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
-    Todo,
     Manual,
     Scheduled,
 }
@@ -73,7 +72,6 @@ pub enum TaskKind {
 impl TaskKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Todo => "todo",
             Self::Manual => "manual",
             Self::Scheduled => "scheduled",
         }
@@ -89,11 +87,8 @@ pub enum AssistantTaskView {
     Scheduled,
     Paused,
     Ended,
-    Todo,
     Automatic,
     Today,
-    Inbox,
-    Done,
     All,
 }
 
@@ -106,11 +101,8 @@ impl AssistantTaskView {
             "scheduled" => Some(Self::Scheduled),
             "paused" => Some(Self::Paused),
             "ended" => Some(Self::Ended),
-            "todo" => Some(Self::Todo),
             "automatic" => Some(Self::Automatic),
             "today" => Some(Self::Today),
-            "inbox" => Some(Self::Inbox),
-            "done" => Some(Self::Done),
             "all" => Some(Self::All),
             _ => None,
         }
@@ -118,10 +110,11 @@ impl AssistantTaskView {
 }
 
 /// Input distinguishes omission (preserve a pause on edit) from explicit activation.
-/// Clients cannot choose the service-owned next occurrence.
+/// Only fixed intervals accept an explicit next occurrence.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ScheduleInput {
     pub rule: TaskRule,
+    pub next_at: Option<DateTime<Utc>>,
     pub enabled: Option<bool>,
     pub conversation_id: Option<Uuid>,
     pub notify_channel_id: Option<Uuid>,
@@ -130,11 +123,13 @@ pub struct ScheduleInput {
 impl ScheduleInput {
     pub fn into_plan(self) -> TaskSchedule {
         TaskSchedule {
+            next_at: self
+                .next_at
+                .filter(|_| matches!(self.rule, TaskRule::Interval { .. })),
             rule: self.rule,
             enabled: self.enabled.unwrap_or(true),
             conversation_id: self.conversation_id,
             notify_channel_id: self.notify_channel_id,
-            next_at: None,
         }
     }
 }
@@ -225,14 +220,10 @@ pub struct AssistantTaskSummary {
     pub scheduled: usize,
     pub paused: usize,
     pub ended: usize,
-    pub todo: usize,
     pub automatic: usize,
-    pub open: usize,
-    pub done: usize,
     pub total: usize,
     pub today: usize,
     pub added_today: usize,
-    pub completed_today: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]

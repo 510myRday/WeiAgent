@@ -16,7 +16,7 @@ import {
 import type {
   Agent,
   AppSettings,
-  AssistantTaskView,
+  TaskWorkspaceView,
   Conversation,
   ChatGroup,
   GroupDispatch,
@@ -28,7 +28,7 @@ import type {
   ChatShortcutAction,
   ChatChannel,
 } from '../../types';
-import { listGroups, listChannels, deleteGroup, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage, createTask as createTaskRequest, readTask as readTaskRequest, updateTask as updateTaskRequest, runTask as runTaskRequest } from '../../api';
+import { listGroups, listChannels, deleteGroup, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage, saveQuickNote, readTask as readTaskRequest, runTask as runTaskRequest } from '../../api';
 import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } from './GroupChat';
 import { approveToolCall, compressConversationContext } from '../../api';
 import { useGroupSync } from './useGroupSync';
@@ -94,7 +94,7 @@ interface ChatPanelProps {
   onUnreadCountChange: (count: number) => void;
   onGroupUnreadCountChange?: (count: number) => void;
   onOpenConversation?: (agentId: string, conversationId: string) => void;
-  onOpenTasks?: (view?: AssistantTaskView) => void;
+  onOpenTasks?: (view?: TaskWorkspaceView) => void;
 }
 
 type ModelOption = {
@@ -868,45 +868,33 @@ export function ChatPanel({
     if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
     const split = trimmed.split(/\s+/);
     const command = (split[0] ?? '').toLowerCase();
-    const args = split.slice(1).join(' ').trim();
+    const args = trimmed.slice(command.length).trim();
     const taskSeq = args.replace(/^[#＃]+/, '').trim();
     if (command === '/tasks' || command === '/任务列表' || command === '/任务清单') {
       const requested = args.toLowerCase();
       if (['today', '今日', '今天'].includes(requested)) onOpenTasks?.('today');
       else if (['manual', '手动任务'].includes(requested)) onOpenTasks?.('manual');
       else if (['scheduled', '定时任务'].includes(requested)) onOpenTasks?.('scheduled');
-      else if (['', 'todo', '待办事项'].includes(requested)) onOpenTasks?.('todo');
+      else if (['memo', 'notes', '备忘录'].includes(requested)) onOpenTasks?.('notes');
+      else if (requested === 'manual_with_runs' || requested === 'manual_without_runs') onOpenTasks?.(requested);
       else if (['paused', '已暂停'].includes(requested)) onOpenTasks?.('paused');
       else if (['ended', '已结束'].includes(requested)) onOpenTasks?.('ended');
       else if (['automatic', '自动执行'].includes(requested)) onOpenTasks?.('automatic');
-      else if (['done', '已完成'].includes(requested)) onOpenTasks?.('done');
-      else if (['all', '全部'].includes(requested)) onOpenTasks?.('all');
-      else onOpenTasks?.('inbox');
+      else onOpenTasks?.('all');
       return true;
     }
-    if (command === '/task' || command === '/任务') {
+    if (command === '/memos' || command === '/备忘录') {
+      onOpenTasks?.('notes');
+      return true;
+    }
+    if (['/memo', '/备忘', '/task', '/任务'].includes(command)) {
       if (!args) {
-        toast.error(t('tasks.commandUsage'));
+        toast.error(t('quickNotes.usage'));
         return true;
       }
-      void createTaskRequest({ title: args, source_conversation_id: activeConversationId || undefined })
-        .then((task) => toast.success(t('tasks.commandCreated', { id: task.seq })))
-        .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.createFailed')));
-      return true;
-    }
-    if (command === '/done' || command === '/完成' || command === '/reopen' || command === '/重开') {
-      if (!taskSeq) {
-        toast.error(t('tasks.commandIdRequired'));
-        return true;
-      }
-      const status = command === '/done' || command === '/完成' ? 'done' : 'open';
-      void readTaskRequest(taskSeq)
-        .then((task) => {
-          if (task.kind && task.kind !== 'todo') throw new Error(t('tasks.onlyTodo'));
-          return updateTaskRequest(String(task.seq), { status });
-        })
-        .then(() => toast.success(t(status === 'done' ? 'tasks.commandDone' : 'tasks.commandReopened')))
-        .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('tasks.saveFailed')));
+      void saveQuickNote({ title: '', content: args, group_id: null })
+        .then(() => toast.success(t('quickNotes.saved')))
+        .catch((error: unknown) => toast.error(error instanceof Error ? error.message : t('quickNotes.saveFailed')));
       return true;
     }
     if (command === '/run' || command === '/执行') {
@@ -916,7 +904,6 @@ export function ChatPanel({
       }
       void readTaskRequest(taskSeq)
         .then((task) => {
-          if (task.kind === 'todo') throw new Error(t('tasks.notRunnable'));
           return runTaskRequest(String(task.seq), {});
         })
         .then(() => toast.success(t('tasks.runStarted')))
@@ -924,7 +911,7 @@ export function ChatPanel({
       return true;
     }
     return false;
-  }, [activeConversationId, onOpenTasks, t, toast]);
+  }, [onOpenTasks, t, toast]);
 
   const handleSendMessage = useCallback((
     content: string,

@@ -45,7 +45,9 @@ function fixtures(language) {
     '/api/skills': skills,
     '/api/skills/changes': { events: [], revision: 0 },
     '/api/llm-logs': { items: [], total: 0 },
-    '/api/tasks/summary': { automatic: 0, open: 0, done: 0, total: 0, today: 0, added_today: 0, completed_today: 0 },
+    '/api/tasks/summary': { automatic: 0, total: 0, today: 0, added_today: 0 },
+    '/api/quick-notes/groups': { groups: [], ungrouped: 0 },
+    '/api/quick-notes': [],
     '/api/agents/a/conversations': [{
       id: 'example', agent_id: 'a', title: '示例会话', message_count: messages.length,
       is_pinned: false, created_at: time, updated_at: time,
@@ -80,6 +82,39 @@ async function mockPage(browser, url, width, data, onWrite) {
   });
 
   return { page, errors, requests };
+}
+
+async function checkMemoGroupSort(browser, url) {
+  const data = fixtures('en');
+  const groups = ['Work', 'Ideas', 'Reading'].map((name, i) => ({ name, id: String(i), count: i }));
+  const root = '/api/quick-notes/groups';
+  data.set(root, { groups, ungrouped: 0 });
+  const writes = [];
+  const { page, errors } = await mockPage(browser, url, 1280, data, (method, path, body) => {
+    if (method !== 'PUT' || path !== root + '/order') return;
+    writes.push(body.ids);
+    data.set(root, { groups: body.ids.map(id => groups[Number(id)]), ungrouped: 0 });
+    return {};
+  });
+  try {
+    await page.goto(url + '#page=tasks&view=main');
+    const filters = page.locator('.memo-filters');
+    const work = filters.getByRole('button', { name: 'Work' });
+    const reading = filters.getByRole('button', { name: 'Reading' });
+    await work.click();
+    await reading.dragTo(work, { sourcePosition: { x: 40, y: 16 }, targetPosition: { x: 40, y: 16 } });
+    await filters.locator('.memo-sortable').first().getByText('Reading').waitFor();
+    assert.equal(await work.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await filters.locator('.memo-name').allTextContents(),
+      ['All memos', 'Ungrouped', 'Reading', 'Work', 'Ideas']);
+    await page.reload();
+    await filters.locator('.memo-sortable').first().getByText('Reading').waitFor();
+    assert.deepEqual(writes, [['2', '0', '1']]);
+    assert.deepEqual(errors, []);
+    console.log('Memo drag sorting, selection and reload passed');
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkGroupAvatars(browser, url) {
@@ -133,9 +168,10 @@ async function checkViewport(browser, url, width) {
     path: 'SKILL.md', cwd: '/local/skills/weiagentcli', content: '# CLI', media_type: 'text/markdown', updated_at: time,
     files: [], scripts: [], references: [], examples: [],
   });
+  data.set('/api/quick-notes/groups', { groups: [{ id: 'design', name: 'Design', count: 4 }], ungrouped: 2 });
   Object.assign(data.get('/api/tasks/summary'), {
-    quick_notes: 6, total: 111, manual: 23, manual_with_runs: 20, manual_without_runs: 3,
-    scheduled: 17, automatic: 12, paused: 5, ended: 0, todo: 71, open: 46, done: 25,
+    quick_notes: 6, total: 40, manual: 23, manual_with_runs: 20, manual_without_runs: 3,
+    scheduled: 17, automatic: 12, paused: 5, ended: 0,
   });
   if (width === 1440) {
     data.set('/api/conversations/example/task-plans', [{
@@ -196,14 +232,14 @@ async function checkViewport(browser, url, width) {
         const categories = page.locator('.task-categories');
         assert.equal(await page.locator('.main-pane .task-categories, .main-pane .search-input').count(), 0, label);
         assert.equal(await page.locator('.task-filter-pane .search-input').count(), 1, label);
-        const selected = nav === 'scheduling' ? 'scheduled' : 'todo';
+        const selected = nav === 'scheduling' ? 'scheduled' : 'notes';
         assert.equal(await categories.locator('.task-category').first().getAttribute('id'), 'task-category-notes', label);
         assert.equal(await categories.locator('#task-filters-' + selected + ' button').first().getAttribute('aria-pressed'), 'true', label);
         assert.equal(await categories.locator('[aria-expanded=true]').getAttribute('id'), 'task-category-' + selected, label);
         assert.deepEqual(await categories.locator('.task-category .task-category-count').allTextContents(),
-          selected === 'todo' ? ['6', '23', '17'] : ['6', '71', '23'], label);
-        assert.deepEqual(await categories.locator('.task-subfilters .task-category-count').allTextContents(),
-          selected === 'todo' ? ['71', '46', '25'] : ['17', '12', '5', '0'], label);
+          selected === 'notes' ? ['23', '17'] : ['6', '23'], label);
+        assert.deepEqual(await categories.locator('.task-subfilters:not([hidden]) .task-category-count').allTextContents(),
+          selected === 'notes' ? ['6', '2', '4'] : ['17', '12', '5', '0'], label);
         if (nav === 'tasks') {
           if (mobile) await page.locator('.task-filter-button').click();
           const search = page.locator('.task-filter-pane .search-input input');
@@ -211,7 +247,11 @@ async function checkViewport(browser, url, width) {
           const positions = await categories.locator('.task-category').evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
           assert(positions.every((y, i) => !i || y > positions[i - 1]), label);
           await search.press('Enter');
-          await page.locator('.task-composer').waitFor();
+          const switcher = page.locator('.quick-notes .pane-actions .memo-views');
+          await switcher.waitFor();
+          const create = await page.locator('.quick-notes .task-create').last().boundingBox();
+          const views = await switcher.boundingBox();
+          assert(views.x >= create.x + create.width && Math.abs(views.y + views.height / 2 - create.y - create.height / 2) < 1, label);
           if (mobile) {
             await page.locator('.task-active-search').click();
             await page.locator('.task-filter-button').click();
@@ -228,7 +268,8 @@ async function checkViewport(browser, url, width) {
           assert.equal(await categories.locator('[aria-expanded=true]').getAttribute('id'), 'task-category-scheduled', label);
           if (mobile) await page.locator('.task-filter-button').click();
           await categories.locator('#task-category-notes').click();
-          await page.locator('.quick-notes .task-create').waitFor();
+          await categories.locator('#task-filters-notes button').first().click();
+          assert.equal(await page.locator('.quick-notes .task-create').count(), 2, label);
           const emptyNotes = page.locator('.quick-notes .empty-state');
           await emptyNotes.waitFor();
           const centered = await emptyNotes.evaluate((node) => {
@@ -240,7 +281,7 @@ async function checkViewport(browser, url, width) {
               && Math.abs(group.y + group.height / 2 - bounds.y - pane.clientHeight / 2) < 1;
           });
           assert(centered, 'Quick notes empty state should be centered in the main pane ' + label);
-          assert.equal(await categories.locator('[aria-expanded=true]').count(), 0, label);
+          assert.equal(await categories.locator('[aria-expanded=true]').count(), 1, label);
           assert.equal(await page.locator('.task-composer, .task-complete-button').count(), 0, label);
           assert(!requests.includes('/api/tasks/settings'), label);
         }
@@ -553,11 +594,12 @@ async function checkShortcuts(browser, url) {
     assert(await search.evaluate((node) => node.matches(':focus')));
     await search.fill('tasks');
     await search.press('Enter');
-    const composer = page.locator('.task-composer input');
-    await composer.fill('Review release notes');
-    await composer.press('Enter');
-    await page.locator('.task-row-open').getByText('Review release notes').waitFor();
-    assert.equal(await composer.inputValue(), '');
+    await page.locator('#task-category-manual').click();
+    await page.getByRole('button', { name: 'New manual task' }).click();
+    await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Review release notes');
+    await page.getByRole('combobox', { name: 'Executor', exact: true }).selectOption('a');
+    await page.getByRole('button', { name: 'Create task', exact: true }).click();
+    await page.locator('.auto-save-status').waitFor();
 
     const nav = page.locator('.sidebar-nav');
     await nav.getByRole('button', { name: 'Skills', exact: true }).click();
@@ -565,8 +607,9 @@ async function checkShortcuts(browser, url) {
     await page.getByRole('dialog').waitFor();
     await page.keyboard.press('Escape');
     await nav.getByRole('button', { name: 'Tasks', exact: true }).click();
+    await page.locator('#task-category-manual').click();
     await page.locator('.task-row-open').click();
-    assert.equal(await page.locator('.task-execution, .task-runs-card').count(), 0);
+    assert.equal(await page.locator('.task-execution, .task-runs-card').count(), 2);
     await page.getByRole('button', { name: 'Change type' }).click();
     await page.getByRole('menuitem', { name: /Convert to scheduled task/ }).click();
     const schedule = page.getByRole('radiogroup', { name: 'Schedule' });
@@ -714,6 +757,7 @@ try {
       ...widths.map((width) => checkViewport(browser, url, width)),
       checkSubpages(browser, url),
       checkGroupAvatars(browser, url),
+      checkMemoGroupSort(browser, url),
       checkTypography(browser, url, 'zh'),
       checkTypography(browser, url, 'en'),
       checkFirstChat(browser, url),

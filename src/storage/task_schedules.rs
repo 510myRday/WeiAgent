@@ -142,9 +142,7 @@ pub(super) fn migrate_automatic_plans(conn: &mut Connection) -> AppResult<()> {
             (TaskRule::Once { .. }, _) => next,
             (_, Some(at)) if at > now => at,
             (TaskRule::Interval { seconds }, Some(at)) => {
-                let period = *seconds as i64;
-                let skipped = (now - at).num_seconds() / period + 1;
-                at + Duration::seconds(skipped * period)
+                scheduling::next_interval(at, *seconds, now)?
             }
             _ => next,
         };
@@ -430,10 +428,25 @@ pub(super) fn save(
     if let Some(cid) = p.conversation_id {
         validate_conversation(conn, task, cid)?;
     }
-    p.next_at = match old {
-        Some(previous) if previous.rule == p.rule && (previous.enabled || !p.enabled) => {
+    p.next_at = match (&p.rule, p.next_at, old) {
+        (TaskRule::Interval { seconds }, Some(at), previous)
+            if previous.is_none_or(|s| s.rule != p.rule || s.next_at != Some(at)) =>
+        {
+            scheduling::validate_heartbeat_interval(*seconds)?;
+            if at <= now {
+                return Err(AppError::BadRequest(
+                    "choose a future execution time".into(),
+                ));
+            }
+            b.fired = None;
+            Some(at)
+        }
+        (_, _, Some(previous)) if previous.rule == p.rule && (previous.enabled || !p.enabled) => {
             previous.next_at
         }
+        (TaskRule::Interval { seconds }, _, Some(previous)) if previous.rule == p.rule => Some(
+            scheduling::next_interval(previous.next_at.unwrap_or(now), *seconds, now)?,
+        ),
         _ => {
             b.fired = None;
             p.rule.next(now)?
@@ -505,7 +518,12 @@ pub(super) fn claim(conn: &Connection, snapshot: &AssistantTask) -> AppResult<()
         return Err(AppError::Conflict("task schedule changed".into()));
     }
     let fired = p.next_at;
-    p.next_at = p.rule.next(now)?;
+    p.next_at = match (&p.rule, fired) {
+        (TaskRule::Interval { seconds }, Some(at)) => {
+            Some(scheduling::next_interval(at, *seconds, now)?)
+        }
+        _ => p.rule.next(now)?,
+    };
     put(conn, task.id, &p, None, None, fired)
 }
 
@@ -603,6 +621,19 @@ mod tests {
         let hearts = store.list_conversation_heartbeats().await.unwrap();
         assert!(timers[0].enabled && timers[0].next_run_at > before);
         assert!(hearts[0].enabled && hearts[0].next_fire_at > before);
+        let due = hearts[0].next_fire_at;
+        let claimed = store
+            .claim_due_heartbeats(due + Duration::seconds(607))
+            .await
+            .unwrap();
+        assert_eq!(claimed[0].next_fire_at, due);
+        let next = due + Duration::seconds(1200);
+        assert_eq!(
+            store.list_conversation_heartbeats().await.unwrap()[0].next_fire_at,
+            next
+        );
+        let updated = store.find_task(&hb.seq.to_string()).await.unwrap();
+        assert_eq!(updated.schedule.unwrap().next_at, Some(next));
         assert_eq!(store.task_summary().await.unwrap().automatic, 2);
         assert!(
             store

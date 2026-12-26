@@ -792,7 +792,7 @@ async fn quick_notes_are_searchable_versioned_and_independent_of_tasks() {
     let (_, before) = json_api_request(&app, "GET", "/api/tasks/summary", None).await;
     let (status, _) = json_api_request(&app, "POST", root, Some(json!({"content": "  "}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let content = format!("{}\n100%_折扣", "文".repeat(450));
+    let content = format!("{}\n100%_折扣", "文".repeat(125_000));
     let (status, first) = json_api_request(&app, "POST", root, Some(json!({"content": content}))).await;
     assert_eq!(status, StatusCode::OK);
     assert!(first.get("status").is_none());
@@ -800,7 +800,7 @@ async fn quick_notes_are_searchable_versioned_and_independent_of_tasks() {
     let (_, second) = json_api_request(&app, "POST", root, Some(json!({"title": "Ideas"}))).await;
     let (_, summary) = json_api_request(&app, "GET", "/api/tasks/summary", None).await;
     assert_eq!(summary["quick_notes"], 2);
-    for key in ["total", "open", "done", "added_today", "todo"] {
+    for key in ["total", "manual", "scheduled", "added_today"] {
         assert_eq!(summary[key], before[key]);
     }
     let (_, results) = json_api_request(&app, "GET", "/api/quick-notes?search=%25_", None).await;
@@ -809,10 +809,12 @@ async fn quick_notes_are_searchable_versioned_and_independent_of_tasks() {
     let (_, loaded) = json_api_request(&app, "GET", &path, None).await;
     assert_eq!(loaded["content"], content);
     let original = format!("{path}?version=1");
-    let edit = json!({"title": "Updated", "content": "first\nsecond"});
+    let title = "标题".repeat(120);
+    let edit = json!({"title": title, "content": "first\nsecond"});
     let (status, changed) = json_api_request(&app, "PUT", &original, Some(edit.clone())).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(changed["version"], 2);
+    assert_eq!(changed["title"], title);
     assert_eq!(changed["created_at"], first["created_at"]);
     let (_, page) = json_api_request(&app, "GET", "/api/quick-notes?limit=1&offset=1", None).await;
     assert_eq!(page[0]["id"], second["id"]);
@@ -827,7 +829,7 @@ async fn quick_notes_are_searchable_versioned_and_independent_of_tasks() {
 }
 
 #[tokio::test]
-async fn todos_require_conversion_before_execution() {
+async fn task_creation_requires_executor_and_execution_preserves_source() {
     let (app, agent_id, _, conversation_id) = test_app().await;
     let (status, created) = json_api_request(
         &app,
@@ -835,6 +837,7 @@ async fn todos_require_conversion_before_execution() {
         "/api/tasks",
         Some(json!({
             "title": "Prepare the release checklist",
+            "executor_agent_id": agent_id,
             "notes": "Include rollback steps",
             "source_conversation_id": conversation_id
         })),
@@ -847,30 +850,16 @@ async fn todos_require_conversion_before_execution() {
         assert!(created.get(field).is_none());
     }
     assert_eq!(created["source_conversation_id"], json!(conversation_id));
-    let task_id = created["seq"].as_i64().unwrap().to_string();
-    let seq = task_id.clone();
+    let seq = created["seq"].as_i64().unwrap().to_string();
 
-    let (status, tasks) = json_api_request(&app, "GET", "/api/tasks?view=inbox", None).await;
+    let (status, tasks) = json_api_request(&app, "GET", "/api/tasks", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(tasks.as_array().unwrap().len(), 1);
 
     let path = format!("/api/tasks/{seq}");
-    let (status, _) = json_api_request(
-        &app,
-        "POST",
-        &format!("{path}/runs"),
-        Some(json!({"agent_id":agent_id})),
-    )
-    .await;
+    let (status, _) =
+        json_api_request(&app, "POST", "/api/tasks", Some(json!({"title":"Memo"}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, created) = json_api_request(
-        &app,
-        "PATCH",
-        &path,
-        Some(json!({"kind":"manual","executor_agent_id":agent_id})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(created["kind"], "manual");
     let (status, run) = json_api_request(
         &app,
@@ -906,22 +895,19 @@ async fn todos_require_conversion_before_execution() {
         "a finished run must leave the task unchanged"
     );
 
-    let (status, task) = json_api_request(
+    let (status, _) = json_api_request(
         &app,
         "PATCH",
-        &format!("/api/tasks/{seq}"),
-        Some(json!({"kind":"todo","status": "done"})),
+        &path,
+        Some(json!({"executor_agent_id":null})),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(task["status"], "done");
-    assert!(task["completed_at"].as_str().is_some());
-
-    let (_, done) = json_api_request(&app, "GET", "/api/tasks?view=done", None).await;
-    assert_eq!(
-        done.as_array().unwrap()[0]["seq"],
-        task_id.parse::<i64>().unwrap()
-    );
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for view in ["inbox", "todo", "done"] {
+        let (status, _) =
+            json_api_request(&app, "GET", &format!("/api/tasks?view={view}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
 }
 
 #[tokio::test]
@@ -4224,7 +4210,7 @@ async fn scheduled_tasks_pause_resume_and_convert_atomically() {
             ("paused", usize::from(!enabled)),
             ("automatic", usize::from(enabled)),
             ("scheduled", 1),
-            ("inbox", 0),
+            ("manual", 0),
         ] {
             let (_, list) =
                 json_api_request(&app, "GET", &format!("/api/tasks?view={view}"), None).await;
@@ -4237,16 +4223,14 @@ async fn scheduled_tasks_pause_resume_and_convert_atomically() {
     let (status, _) =
         json_api_request(&app, "PATCH", &path, Some(json!({"kind":"scheduled"}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (_, todo) = json_api_request(&app, "PATCH", &path, Some(json!({"kind":"todo"}))).await;
-    assert!(todo["executor_agent_id"].is_null() && todo["execution_conversation_id"].is_null());
-    assert_eq!(todo["notes"], "Updated");
+    assert_eq!(manual["notes"], "Updated");
 }
 
 #[tokio::test]
 async fn task_categories_partition_the_full_list_when_timers_change() {
     let (app, agent_id, _, _) = test_app().await;
     let mut ids = Vec::new();
-    for title in ["Manual", "Automatic", "Finished"] {
+    for title in ["Manual", "Automatic"] {
         let (status, task) = json_api_request(
             &app,
             "POST",
@@ -4258,29 +4242,19 @@ async fn task_categories_partition_the_full_list_when_timers_change() {
         ids.push(task["seq"].as_i64().unwrap());
     }
     let path = format!("/api/tasks/{}", ids[1]);
-    let done_path = format!("/api/tasks/{}", ids[2]);
-    let (status, _) = json_api_request(
-        &app,
-        "PATCH",
-        &done_path,
-        Some(json!({"kind":"todo","status":"done"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
     for (patch, expected) in [
         (
             json!({"schedule":{"rule":{"kind":"interval","seconds":600}}}),
-            [1, 1, 1],
+            [1, 1],
         ),
-        (json!({"schedule_enabled":false}), [1, 1, 1]),
-        (json!({"schedule":null}), [2, 0, 1]),
-        (json!({"kind":"todo"}), [1, 0, 2]),
+        (json!({"schedule_enabled":false}), [1, 1]),
+        (json!({"schedule":null}), [2, 0]),
     ] {
         let (status, _) = json_api_request(&app, "PATCH", &path, Some(patch)).await;
         assert_eq!(status, StatusCode::OK);
         let (_, summary) = json_api_request(&app, "GET", "/api/tasks/summary", None).await;
         let mut union = Vec::new();
-        for (view, count) in ["manual", "scheduled", "todo"].into_iter().zip(expected) {
+        for (view, count) in ["manual", "scheduled"].into_iter().zip(expected) {
             let (_, list) =
                 json_api_request(&app, "GET", &format!("/api/tasks?view={view}"), None).await;
             let rows = list.as_array().unwrap();
@@ -4292,4 +4266,171 @@ async fn task_categories_partition_the_full_list_when_timers_change() {
         assert_eq!(union, ids);
         assert_eq!(summary["total"], union.len());
     }
+}
+
+#[tokio::test]
+async fn memo_group_order_persists_and_rejects_stale_or_duplicate_ids() {
+    let (app, _, _, _) = test_app().await;
+    let groups = "/api/quick-notes/groups";
+    let order = "/api/quick-notes/groups/order";
+    let (_, first) = json_api_request(&app, "POST", groups, Some(json!({"name":"Work"}))).await;
+    let (_, second) = json_api_request(&app, "POST", groups, Some(json!({"name":"Ideas"}))).await;
+    let a = first["id"].as_str().unwrap();
+    let b = second["id"].as_str().unwrap();
+    let (_, initial) = json_api_request(&app, "GET", groups, None).await;
+    assert_eq!(initial["groups"], json!([first, second]));
+    let (status, _) = json_api_request(&app, "PUT", order, Some(json!({"ids":[b,a]}))).await;
+    assert_eq!(status, StatusCode::OK);
+    for ids in [json!([a]), json!([a,a]), json!([a,uuid::Uuid::new_v4()])] {
+        let (status, _) = json_api_request(&app, "PUT", order, Some(json!({"ids":ids}))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let (_, renamed) = json_api_request(
+        &app,
+        "PUT",
+        &format!("{groups}/{b}"),
+        Some(json!({"name":"Zebra"})),
+    )
+    .await;
+    let (_, third) = json_api_request(&app, "POST", groups, Some(json!({"name":"Books"}))).await;
+    let (_, saved) = json_api_request(&app, "GET", groups, None).await;
+    assert_eq!(saved["groups"], json!([renamed, first, third]));
+}
+
+#[tokio::test]
+async fn memo_group_filters_moves_and_safe_removal() {
+    let (app, _, _, _) = test_app().await;
+    let root = "/api/quick-notes";
+    let groups = "/api/quick-notes/groups";
+    let (_, group) = json_api_request(&app, "POST", groups, Some(json!({"name":"Ideas"}))).await;
+    let id = group["id"].as_str().unwrap();
+    let (status, _) = json_api_request(&app, "POST", groups, Some(json!({"name":" ideas "}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, note) = json_api_request(
+        &app,
+        "POST",
+        root,
+        Some(json!({"content":"Book","group_id":id})),
+    )
+    .await;
+    let path = format!("{root}/{}", note["id"].as_str().unwrap());
+    let (_, saved) = json_api_request(
+        &app,
+        "PUT",
+        &format!("{path}?version=1"),
+        Some(json!({"content":"Link"})),
+    )
+    .await;
+    assert_eq!(saved["group_id"], id);
+    let (_, list) = json_api_request(
+        &app,
+        "GET",
+        &format!("{root}?group_id={id}&search=link"),
+        None,
+    )
+    .await;
+    assert_eq!(list[0]["id"], note["id"]);
+    let (_, moved) = json_api_request(
+        &app,
+        "PUT",
+        &format!("{path}?version=2"),
+        Some(json!({"content":"Link","group_id":null})),
+    )
+    .await;
+    assert!(moved["group_id"].is_null());
+    let (_, _) = json_api_request(
+        &app,
+        "PUT",
+        &format!("{path}?version=3"),
+        Some(json!({"content":"Link","group_id":id})),
+    )
+    .await;
+    let (_, changed) = json_api_request(
+        &app,
+        "PUT",
+        &format!("{groups}/{id}"),
+        Some(json!({"name":"Reading"})),
+    )
+    .await;
+    assert_eq!(changed["count"], 1);
+    let (_, all) = json_api_request(&app, "GET", groups, None).await;
+    assert_eq!(all["groups"][0]["name"], "Reading");
+    assert_eq!(all["ungrouped"], 0);
+    let (status, _) = json_api_request(&app, "DELETE", &format!("{groups}/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, left) = json_api_request(&app, "GET", &format!("{root}?ungrouped=true"), None).await;
+    assert_eq!(left[0]["content"], "Link");
+    assert_eq!(left[0]["version"], 5);
+    assert!(left[0]["group_id"].is_null());
+    let (status, _) = json_api_request(
+        &app,
+        "POST",
+        root,
+        Some(json!({"title":"Lost","group_id":id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn memo_cli_preserves_full_text_when_moving_and_respects_versions() {
+    use crate::cli::Cli;
+    use clap::Parser;
+
+    let (app, _, _, _) = test_app().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let cli = |args: &[&str]| {
+        Cli::try_parse_from(
+            [
+                "weiagent",
+                "--no-start",
+                "--server",
+                &url,
+                "--token",
+                "test",
+                "--quiet",
+            ]
+            .into_iter()
+            .chain(args.iter().copied()),
+        )
+        .unwrap()
+        .run()
+    };
+    cli(&["memo", "group", "create", "--name", "Work"])
+        .await
+        .unwrap();
+    let (_, catalog) = json_api_request(&app, "GET", "/api/quick-notes/groups", None).await;
+    let group = catalog["groups"][0]["id"].as_str().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("memo.json");
+    let body = "资料".repeat(500);
+    std::fs::write(&file, json!({"content":body}).to_string()).unwrap();
+    cli(&["note", "create", "--file", file.to_str().unwrap()])
+        .await
+        .unwrap();
+    let (_, notes) = json_api_request(&app, "GET", "/api/quick-notes?ungrouped=true", None).await;
+    let id = notes[0]["id"].as_str().unwrap();
+    cli(&["memo", "move", id, "--version", "1", "--group", group])
+        .await
+        .unwrap();
+    cli(&["memo", "list", "--group", group]).await.unwrap();
+    assert!(
+        cli(&["memo", "move", id, "--version", "1", "--ungrouped"])
+            .await
+            .is_err()
+    );
+    let (_, memo) = json_api_request(&app, "GET", &format!("/api/quick-notes/{id}"), None).await;
+    assert_eq!(memo["group_id"], group);
+    assert_eq!(memo["content"], body);
+    cli(&["memo", "group", "rename", group, "--name", "Archive"])
+        .await
+        .unwrap();
+    cli(&["memo", "group", "delete", group]).await.unwrap();
+    cli(&["memo", "delete", id, "--version", "3"])
+        .await
+        .unwrap();
+    server.abort();
 }

@@ -8,7 +8,7 @@ import type { AssistantTask, AssistantTaskSummary, AssistantTaskView } from '../
 import { TASK_PAGE_SIZE } from './taskPresentation';
 
 const EMPTY_SUMMARY: AssistantTaskSummary = {
-  automatic: 0, open: 0, done: 0, total: 0, today: 0, added_today: 0, completed_today: 0,
+  automatic: 0, total: 0, today: 0, added_today: 0,
 };
 
 /** A query owns its responses. Late searches, polling and page loads cannot replace a newer query. */

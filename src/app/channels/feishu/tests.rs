@@ -719,6 +719,7 @@ async fn member_direct_chat_has_a_separate_text_only_turn() {
 async fn notifications_fan_out_without_changing_the_approval_destination() {
     let (state, c, client) = fixture().await;
     bind(&state, &c, &client).await;
+    std::fs::write(state.store.attachments_dir.join("summary.txt"), "report").unwrap();
     for (mode, expected) in [
         (NotificationTarget::Owner, vec!["oc_dm"]),
         (NotificationTarget::Both, vec!["oc_dm", "oc_group"]),
@@ -740,7 +741,13 @@ async fn notifications_fan_out_without_changing_the_approval_destination() {
         for _ in 0..2 {
             state
                 .store
-                .queue_task_result(c.id, run, "**result**".into(), true)
+                .queue_task_result(
+                    c.id,
+                    run,
+                    "Report",
+                    "**result**\n[[file:attachments/summary.txt]]",
+                    true,
+                )
                 .await
                 .unwrap();
         }
@@ -754,10 +761,27 @@ async fn notifications_fan_out_without_changing_the_approval_destination() {
             assert_eq!(d.context_token, target);
             // Cards are disabled. The queue holds the final mobile text so the
             // measured payload is the same one sent by the transport.
-            assert_eq!(d.text, "「result」");
+            assert!(d.text.ends_with("「result」"));
+            assert!(!d.text.contains("summary.txt"));
             state
                 .store
                 .finish_channel_delivery(c.id, d.id, true)
+                .await
+                .unwrap();
+            let file = state
+                .store
+                .next_channel_delivery(c.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(file.context_token, target);
+            assert!(file.text.is_empty());
+            let media = file.media.unwrap();
+            assert_eq!(media.kind, MediaKind::File);
+            assert!(media.path.ends_with("summary.txt"));
+            state
+                .store
+                .finish_channel_delivery(c.id, file.id, true)
                 .await
                 .unwrap();
         }
@@ -1215,9 +1239,26 @@ async fn cli_configures_group_task_and_feishu_delivery_without_running_it() {
     commands::control(&state, &channel, "/任务 整理月报")
         .await
         .unwrap();
+    assert!(
+        commands::control(&state, &channel, "/memos 月报")
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("整理月报")
+    );
+    cli(&[
+        "task",
+        "create",
+        "--title",
+        "整理月报",
+        "--executor-group",
+        &group_id,
+    ])
+    .await
+    .unwrap();
     let task = state
         .store
-        .list_tasks(crate::domain::AssistantTaskView::Inbox, None, 1, 0)
+        .list_tasks(crate::domain::AssistantTaskView::Manual, None, 1, 0)
         .await
         .unwrap()
         .pop()

@@ -1,15 +1,16 @@
 import { executorValue, parseTaskExecutor } from '../../utils/executor';
-import type { AssistantTask, CreateTaskPayload, RunTaskPayload, TaskKind, TaskRule } from '../../types';
+import type { AssistantTask, CreateTaskPayload, RunTaskPayload, TaskKind, TaskRule, TaskSchedule } from '../../types';
 
 export const TASK_PAGE_SIZE = 100;
 export const TASK_TITLE_LIMIT = 200;
 
-export function toLocalInput(value: string | null): string {
+export function toLocalInput(value: string | null, withSeconds = false): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
   const pad = (part: number) => String(part).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const local = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return withSeconds ? `${local}:${pad(date.getSeconds())}` : local;
 }
 
 export function fromLocalInput(value: string): string | null {
@@ -18,16 +19,17 @@ export function fromLocalInput(value: string): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-export function formatTaskTime(value: string, locale: string): string {
+export function formatTaskTime(value: string, locale: string, withSeconds = false): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    second: withSeconds ? '2-digit' : undefined,
   }).format(date);
 }
 
 export function taskKind(task: AssistantTask): TaskKind {
-  return task.kind ?? (task.schedule ? 'scheduled' : task.executor_agent_id || task.executor_group_id ? 'manual' : 'todo');
+  return task.kind ?? (task.schedule ? 'scheduled' : 'manual');
 }
 
 export function activeTaskSchedule(task: AssistantTask) {
@@ -53,8 +55,8 @@ export function setupTask(kind: TaskKind, title: string, source?: AssistantTask)
   return {
     seq: 0, title, notes: '', source: 'web', source_conversation_id: null, source_channel_id: null,
     created_at: '', updated_at: '', ...source, kind, status: 'open', completed_at: null,
-    executor_agent_id: kind === 'todo' ? null : source?.executor_agent_id ?? null,
-    executor_group_id: kind === 'todo' ? null : source?.executor_group_id ?? null,
+    executor_agent_id: source?.executor_agent_id ?? null,
+    executor_group_id: source?.executor_group_id ?? null,
     default_instruction: source?.default_instruction ?? '',
     execution_conversation_id: kind === 'manual' ? conversation : null,
     notify_channel_id: kind === 'manual' ? notification : null,
@@ -76,7 +78,12 @@ export function taskRunPayload(executorValue: string, conversationId: string | n
   return conversationId ? { ...target, conversation_id: conversationId } : target;
 }
 
+// Only a deliberate timing edit may send a next_at override. A polled next_at
+// can already be stale when the user saves an unrelated change.
+export type EditableSchedule = TaskSchedule & { intervalAt?: string };
+
 export function taskDraft(task: AssistantTask) {
+  const schedule: EditableSchedule | null = task.schedule ?? null;
   return {
     kind: taskKind(task),
     conversation: task.execution_conversation_id ?? null,
@@ -85,7 +92,7 @@ export function taskDraft(task: AssistantTask) {
     notes: task.notes,
     executor: taskExecutorValue(task),
     instruction: task.default_instruction,
-    schedule: task.schedule ?? null,
+    schedule,
   };
 }
 export type TaskDraft = ReturnType<typeof taskDraft>;
@@ -102,6 +109,8 @@ export function taskPayload(draft: TaskDraft): CreateTaskPayload {
     default_instruction: draft.instruction,
     schedule: draft.schedule ? {
       rule: draft.schedule.rule,
+      ...(draft.schedule.rule.kind === 'interval' && draft.schedule.intervalAt !== undefined
+        ? { next_at: draft.schedule.intervalAt } : {}),
       conversation_id: draft.schedule.conversation_id,
       notify_channel_id: draft.schedule.notify_channel_id,
     } : null,

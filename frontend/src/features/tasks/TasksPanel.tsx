@@ -1,24 +1,20 @@
 import '../../styles/features/tasks.css';
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, Plus, ListChecks, LoaderCircle, RefreshCw, SearchX, StickyNote, ListFilter, ArrowRight, X } from 'lucide-react';
-import type { Agent, AssistantTask, TaskWorkspaceView, ChatChannel, ChatGroup, TaskKind } from '../../types';
-import { createTask, listChannels, listGroups, updateTask } from '../../api';
+import { ArrowLeft, ChevronRight, Plus, ListChecks, LoaderCircle, RefreshCw, SearchX, NotebookPen, ListFilter, ArrowRight, X } from 'lucide-react';
+import type { Agent, AssistantTask, TaskWorkspaceView, MemoGroups, ChatChannel, ChatGroup, TaskKind } from '../../types';
+import { listChannels, listGroups, listMemoGroups, reorderMemoGroups } from '../../api';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
 import { Button, EmptyState, IconButton, PaneHeader, SearchInput, useFeedback } from '../../components/ui';
 import { useTaskList } from './useTaskList';
-import { TaskComposer } from './TaskComposer';
+import { MemoFilters } from './MemoFilters';
 import { TaskDetail } from './TaskDetail';
 import { setupTask, taskKind, taskNotificationId } from './taskPresentation';
 import { kindIcons } from './TaskKindMenu';
-import { writeSessionValue } from '../../hooks/useSessionState';
 import { QuickNotes } from './QuickNotes';
 import { TaskRow } from './TaskRow';
 
 const filterGroups = [
-  { kind: 'todo', items: [
-    ['todo', 'tasks.allTodos'], ['inbox', 'tasks.viewInbox'], ['done', 'tasks.viewDone'],
-  ] },
   { kind: 'manual', items: [
     ['manual', 'tasks.allManual'], ['manual_with_runs', 'tasks.withRuns'], ['manual_without_runs', 'tasks.withoutRuns'],
   ] },
@@ -49,7 +45,7 @@ interface TasksPanelProps {
 export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenConversation }: TasksPanelProps) {
   const { t } = useI18n();
   const { toast } = useFeedback();
-  const [view, setView] = useState<TaskWorkspaceView>(request?.view ?? 'todo');
+  const [view, setView] = useState<TaskWorkspaceView>(request?.view ?? 'notes');
   const [collapsed, setCollapsed] = useState(false);
   const notesOpen = view === 'notes';
   const [search, setSearch] = useState('');
@@ -62,12 +58,50 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
     try { setChannels(await listChannels()); }
     catch { toast.error(t('tasks.loadFailed')); }
   }, [t, toast]);
-  const [pending, setPending] = useState<Set<string>>(new Set());
-  const pendingRef = useRef(new Set<string>());
+  const [memoFilter, setMemoFilter] = useState('');
+  const [catalog, setCatalog] = useState<MemoGroups>({ groups: [], ungrouped: 0 });
+  const [catalogError, setCatalogError] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const catalogRequest = useRef(0);
+  const refreshCatalog = useCallback(async () => {
+    const version = ++catalogRequest.current;
+    try {
+      const next = await listMemoGroups();
+      if (version !== catalogRequest.current) return;
+      setCatalog(next);
+      setCatalogError(false);
+      setMemoFilter(current => current === 'ungrouped' || next.groups.some(g => g.id === current) ? current : '');
+    } catch {
+      if (version === catalogRequest.current) setCatalogError(true);
+    }
+  }, []);
+  async function saveOrder(groups: MemoGroups['groups']) {
+    if (savingOrder) return;
+    const version = ++catalogRequest.current;
+    setSavingOrder(true);
+    setCatalog({ ...catalog, groups });
+    try {
+      await reorderMemoGroups(groups.map(group => group.id));
+      if (version !== catalogRequest.current) void refreshCatalog();
+    } catch {
+      if (version === catalogRequest.current) setCatalog(catalog);
+      toast.error(t('quickNotes.orderError'));
+      void refreshCatalog();
+    } finally {
+      setSavingOrder(false);
+    }
+  }
+  useEffect(() => {
+    const invalidate = () => { catalogRequest.current += 1; };
+    if (!notesOpen) return;
+    void refreshCatalog();
+    window.addEventListener('focus', refreshCatalog);
+    return () => { invalidate(); window.removeEventListener('focus', refreshCatalog); };
+  }, [notesOpen, refreshCatalog]);
   const taskList = useTaskList(view === 'notes' ? null : view, notesOpen ? '' : search);
   const { summary, summaryError, summaryLoaded, tasks, loading, error, hasMore, searching } = taskList;
   const countsReady = summaryLoaded && !summaryError;
-  const counts = { ...summary, inbox: summary.open };
+  const counts = summary;
   const main = useRef<HTMLDivElement>(null);
   const listScroll = useRef(0);
   const focusTask = useRef('');
@@ -80,6 +114,7 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
   useEffect(() => {
     if (!request) return;
     setView(request.view);
+    setMemoFilter('');
     setCollapsed(false);
     setSetup(undefined);
     setSelectedTask(null);
@@ -103,7 +138,7 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
   const aiKind = kind === 'manual' || kind === 'scheduled' ? kind : null;
 
   const summaryText = countsReady && summary.total > 0 ? t('workspace.taskSummary', {
-    added: summary.added_today, done: summary.completed_today,
+    added: summary.added_today,
   }) : undefined;
   const description = kind && activeFilter
     ? (view === kind ? t(`tasks.kindHint.${kind}`) : t(activeFilter[1]))
@@ -147,33 +182,10 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
     setSearch(next);
   }
 
-  async function addTask(title: string) {
-    try {
-      await createTask({ title });
-      if (view === 'done') setView('inbox');
-      setSearch('');
-      await taskList.refreshAll();
-      toast.success(t('tasks.created'));
-      return true;
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : t('tasks.createFailed'));
-      return false;
-    }
-  }
-
-  async function toggleTodo(task: AssistantTask) {
-    if (pendingRef.current.has(String(task.seq))) return;
-    pendingRef.current.add(String(task.seq));
-    setPending(new Set(pendingRef.current));
-    try {
-      await updateTask(String(task.seq), { status: task.status === 'done' ? 'open' : 'done' });
-      await taskList.refreshAll();
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : t('tasks.saveFailed'));
-    } finally {
-      pendingRef.current.delete(String(task.seq));
-      setPending(new Set(pendingRef.current));
-    }
+  function selectMemo(filter: string) {
+    setMemoFilter(filter);
+    setCollapsed(false);
+    selectView('notes');
   }
 
   function startSetup(kind: TaskKind, title: string, original?: AssistantTask) {
@@ -182,7 +194,6 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
   }
 
   function finishSetup(saved: AssistantTask) {
-    if (!setup?.original && !aiKind) writeSessionValue('task-quick-title', '');
     setSetup(undefined);
     setSelectedTask(saved);
     setSearch('');
@@ -217,11 +228,19 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
             </form>
             <nav className="task-categories" aria-label={t('tasks.filters')}>
               <button type="button" id="task-category-notes" className={notesOpen ? 'task-category is-active' : 'task-category'}
-                aria-pressed={notesOpen} aria-label={t('quickNotes.title')} onKeyDown={navigateFilters} onClick={() => selectView('notes')}>
-                <StickyNote size={16} />
+                aria-expanded={notesOpen && !collapsed} aria-controls="task-filters-notes" aria-label={t('quickNotes.title')}
+                onKeyDown={navigateFilters} onClick={() => {
+                  if (notesOpen) { setCollapsed(!collapsed); return; }
+                  showList(); setSearch(''); setView('notes'); setCollapsed(false);
+                }}>
+                <NotebookPen size={16} />
                 <span>{t('quickNotes.title')}</span>
-                {countsReady && summary.quick_notes != null && <span className="task-category-count">{summary.quick_notes}</span>}
+                {(!notesOpen || collapsed) && countsReady && summary.quick_notes != null && <span className="task-category-count">{summary.quick_notes}</span>}
+                <ChevronRight className="task-category-chevron" size={15} />
               </button>
+              <MemoFilters hidden={!notesOpen || collapsed} catalog={catalog} filter={memoFilter}
+                onOrder={saveOrder} savingOrder={savingOrder}
+                onKeyDown={navigateFilters} onSelect={selectMemo} />
               {filterGroups.map((category) => {
                 const { kind: key, items } = category;
                 const Icon = kindIcons[key];
@@ -265,7 +284,12 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
         <div className="main-pane config-main tasks-main" ref={main}>
           {notesOpen ? (
             <QuickNotes search={search} onClearSearch={() => changeSearch('')} onBackToList={onBackToList}
-              onChanged={() => { main.current?.scrollTo({ top: 0 }); void taskList.refreshSummary(); }} />
+              catalog={catalog} filter={memoFilter} catalogError={catalogError} onRefresh={refreshCatalog}
+              onChanged={(filter) => {
+                if (filter !== undefined) { setMemoFilter(filter); setSearch(''); setCollapsed(false); }
+                main.current?.scrollTo({ top: 0 });
+                void refreshCatalog(); void taskList.refreshSummary();
+              }} />
           ) : selectedTask ? (
             <TaskDetail
               key={String(selectedTask.seq) + (setup ? '-setup' : '')}
@@ -301,7 +325,6 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
                 )}
               />
               {summaryError ? <div className="page-recovery" role="alert"><span>{summaryError}</span><Button onClick={() => void taskList.refreshAll()}>{t('common.retry')}</Button></div> : null}
-              {!aiKind && <TaskComposer onCreate={addTask} onSetup={startSetup} />}
               {search.trim() && (
                 <button className="task-active-search" type="button" onClick={() => changeSearch('')}
                   aria-label={t('workspace.clearSearch', { field: search.trim() })}>
@@ -326,9 +349,7 @@ export function TasksPanel({ agents, request, onOpenMain, onBackToList, onOpenCo
                     agents={agents}
                     groups={groups}
                     notificationChannel={notificationChannel(task)}
-                    pending={pending.has(String(task.seq))}
                     onOpen={() => openTask(task)}
-                    onToggle={() => void toggleTodo(task)}
                   />
                 ))}</ul> : null}
                 {hasMore ? <div className="task-list-more"><Button disabled={loading} onClick={taskList.loadMore}>{t('tasks.loadMore')}</Button></div> : null}

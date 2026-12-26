@@ -36,10 +36,10 @@ pub async fn list_tasks(
     Query(query): Query<ListTasksQuery>,
 ) -> AppResult<Json<Vec<AssistantTask>>> {
     let view = match query.view.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-        None => AssistantTaskView::Inbox,
+        None => AssistantTaskView::All,
         Some(value) => AssistantTaskView::parse(value).ok_or_else(|| {
             AppError::BadRequest(
-                "unknown task view (all, manual, manual_with_runs, manual_without_runs, scheduled, automatic, paused, ended, todo, inbox, done, today)".to_string(),
+                "unknown task view (all, manual, manual_with_runs, manual_without_runs, scheduled, automatic, paused, ended, today)".to_string(),
             )
         })?,
     };
@@ -266,14 +266,9 @@ pub(crate) async fn execute_task(
     let notify_channel_id = notify_channel_id
         .or_else(|| task.schedule.as_ref().and_then(|s| s.notify_channel_id))
         .or(task.notify_channel_id);
-    if task.kind == crate::domain::tasks::TaskKind::Todo {
-        return Err(AppError::BadRequest(
-            "convert this to-do to a manual or scheduled task first".into(),
-        ));
-    }
     if scheduled && task.status == AssistantTaskStatus::Done {
         return Err(AppError::Conflict(
-            "task is already completed; reopen it before running".to_string(),
+            "one-time schedule has ended".to_string(),
         ));
     }
     if request.agent_id.is_some() && request.group_id.is_some() {
@@ -414,13 +409,16 @@ pub(crate) async fn execute_task(
             .store
             .finish_task_run(run_id, &status, error.clone(), preview)
             .await;
-        let detail = output.or(error).unwrap_or_default();
+        let success = status == "completed";
+        // Diagnostics are never attachment instructions, even if a provider
+        // returned one alongside an otherwise successful run.
+        let detail = if success { output } else { output.or(error) }.unwrap_or_default();
         notify_run_result(
             &background_state,
             notify_channel_id,
             run_id,
             &task_title,
-            status == "completed",
+            success,
             &detail,
         )
         .await;
@@ -498,7 +496,7 @@ fn status_name(status: AgentRunStatus) -> String {
 
 fn task_run_instruction(task: &AssistantTask, request_instruction: Option<&str>) -> String {
     let mut prompt = String::from(
-        "你正在处理 WeiAgent 任务中心的一条执行任务。请完成它，并用简洁的结果说明是否完成、做了什么、以及需要用户确认或补充的事项。\n\n",
+        "你正在处理 WeiAgent 任务中心的一条执行任务。请完成它，并用简洁的结果说明是否完成、做了什么、以及需要用户确认或补充的事项。若有需要交付的图片或文件，请按系统的附件格式放在最终回复中，不能只写本地路径。\n\n",
     );
     prompt.push_str(&format!("任务：{}\n", task.title));
     if !task.notes.trim().is_empty() {
@@ -542,29 +540,6 @@ async fn task_output(
     Some(content)
 }
 
-fn task_run_notice(task_title: &str, success: bool, detail: &str) -> String {
-    let heading = if success {
-        "🤖 AI 执行完成"
-    } else {
-        "⚠️ AI 执行未完成"
-    };
-    let title = task_title.trim();
-    let mut text = format!("{heading}\n\n标题：{title}\n\n执行结果：");
-    let detail = detail.trim();
-    if detail.is_empty() {
-        text.push_str("无返回内容");
-    } else if success {
-        text.push_str(detail);
-    } else {
-        let mut chars = detail.chars();
-        text.extend(chars.by_ref().take(1200));
-        if chars.next().is_some() {
-            text.push('…');
-        }
-    }
-    text
-}
-
 async fn notify_run_result(
     state: &AppState,
     channel_id: Option<Uuid>,
@@ -576,10 +551,9 @@ async fn notify_run_result(
     let Some(channel_id) = channel_id else {
         return;
     };
-    let text = task_run_notice(task_title, success, detail);
     if let Err(error) = state
         .store
-        .queue_task_result(channel_id, run_id, text, success)
+        .queue_task_result(channel_id, run_id, task_title, detail, success)
         .await
     {
         tracing::warn!(%channel_id, %run_id, %error, "task notification not queued");
@@ -616,25 +590,6 @@ mod tests {
             created_at: now,
             updated_at: now,
         }
-    }
-
-    #[test]
-    fn task_run_notice_labels_title_and_preserves_the_result() {
-        let title = "下载报销文件";
-        let report = format!("{}最后一行", "详细结果".repeat(1800));
-        assert!(task_run_notice(title, true, &report).ends_with(&report));
-        assert_eq!(
-            task_run_notice(title, true, "下载报销文件\n\n已保存到下载目录。"),
-            "🤖 AI 执行完成\n\n标题：下载报销文件\n\n执行结果：下载报销文件\n\n已保存到下载目录。"
-        );
-        assert_eq!(
-            task_run_notice(title, false, "登录已过期。"),
-            "⚠️ AI 执行未完成\n\n标题：下载报销文件\n\n执行结果：登录已过期。"
-        );
-        assert_eq!(
-            task_run_notice(title, true, "  "),
-            "🤖 AI 执行完成\n\n标题：下载报销文件\n\n执行结果：无返回内容"
-        );
     }
 
     #[test]

@@ -104,14 +104,15 @@ pub enum Command {
         #[command(subcommand)]
         command: ProxyCommand,
     },
-    /// Manage quick notes separately from executable tasks.
+    /// Manage memos and their label groups.
+    #[command(name = "memo", visible_alias = "note")]
     Note {
         #[command(subcommand)]
         command: notes::NoteCommand,
     },
     /// Manage shared tasks, schedules, and executions.
     #[command(
-        long_about = "Manage the shared task inbox across conversations and Agents. Create tasks only at the user's explicit request. Only users can check off to-dos in the task page or with /done. Manual and scheduled tasks have separate run histories."
+        long_about = "Manage manual and scheduled tasks. For saved text, ideas or reminders without execution, use memo."
     )]
     Task {
         #[command(subcommand)]
@@ -2502,11 +2503,11 @@ fn parse_interval_seconds(value: &str) -> AppResult<u64> {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum TaskCommand {
-    /// Count tasks by type and execution state, including quick note count.
+    /// Count tasks by type and execution state, including memo count.
     Summary,
-    /// List inbox tasks with optional view, search, and pagination.
+    /// List executable tasks with optional view, search, and pagination.
     List {
-        #[arg(long, value_parser = ["manual", "manual_with_runs", "manual_without_runs", "scheduled", "automatic", "paused", "ended", "todo", "today", "inbox", "done", "all"], default_value = "inbox")]
+        #[arg(long, value_parser = ["manual", "manual_with_runs", "manual_without_runs", "scheduled", "automatic", "paused", "ended", "today", "all"], default_value = "all")]
         view: String,
         #[arg(long)]
         search: Option<String>,
@@ -2520,7 +2521,7 @@ pub enum TaskCommand {
         #[arg(value_parser = parse_task_seq)]
         id: String,
     },
-    /// Create a to-do, manual task (executor) or scheduled task (executor and rule).
+    /// Create a manual task (executor) or scheduled task (executor and rule).
     Create {
         #[arg(long)]
         title: String,
@@ -2531,24 +2532,18 @@ pub enum TaskCommand {
         fields: TaskFields,
     },
     /// Update supplied fields. Omitted bindings are preserved unless the executor changes.
-    /// Use --status open to reopen a to-do.
     Update {
         #[arg(value_parser = parse_task_seq)]
         id: String,
         #[arg(long)]
         title: Option<String>,
-        #[arg(long, value_parser = ["open", "done"], hide_possible_values = true)]
-        status: Option<String>,
         #[command(flatten)]
         fields: TaskFields,
-        /// Remove either executor. Also clear the schedule when converting to a to-do.
-        #[arg(long, visible_alias = "clear-executor", conflicts_with_all = ["executor_agent", "executor_group"])]
-        clear_executor_agent: bool,
         #[arg(long, conflicts_with = "run_conversation")]
         clear_run_conversation: bool,
         #[arg(long, conflicts_with = "notify_channel")]
         clear_notify_channel: bool,
-        /// Convert to a manual task, or to a to-do with --clear-executor.
+        /// Convert to a manual task.
         #[arg(long, conflicts_with_all = ["run_at", "cron", "interval"])]
         clear_schedule: bool,
         /// Pause or resume a schedule without replacing its rule.
@@ -2612,6 +2607,9 @@ pub struct TaskFields {
     /// Repeat automatically at this interval, e.g. 15m or 2h.
     #[arg(long)]
     interval: Option<String>,
+    /// Set the next interval run, e.g. 2030-01-04T09:00:15+08:00.
+    #[arg(long, requires = "interval")]
+    next_at: Option<String>,
     /// Send task results through a connected WeChat or Feishu channel.
     #[arg(long)]
     notify_channel: Option<Uuid>,
@@ -2650,7 +2648,7 @@ fn parse_task_time(value: &str) -> AppResult<String> {
         });
     parsed.map(|v| v.to_rfc3339()).ok_or_else(|| {
         AppError::BadRequest(format!(
-            "invalid --run-at value: {value:?} (expected RFC3339, local YYYY-MM-DD HH:MM[:SS] or YYYY-MM-DDTHH:MM[:SS], or YYYY-MM-DD; local time must be unambiguous)"
+            "invalid task time: {value:?} (expected RFC3339, local YYYY-MM-DD HH:MM[:SS] or YYYY-MM-DDTHH:MM[:SS], or YYYY-MM-DD; local time must be unambiguous)"
         ))
     })
 }
@@ -2666,23 +2664,8 @@ fn parse_task_seq(value: &str) -> Result<String, String> {
     }
 }
 
-fn validate_task_status(status: Option<&str>) -> AppResult<()> {
-    match status {
-        None | Some("open") => Ok(()),
-        _ => Err(AppError::BadRequest(
-            "task completion must be confirmed by the user in the task page or with /done; the CLI cannot mark a task as done"
-                .into(),
-        )),
-    }
-}
-
-fn build_task_body(
-    title: Option<&str>,
-    fields: &TaskFields,
-    status: Option<&str>,
-    clear_executor: bool,
-) -> AppResult<Value> {
-    let body = build_task_body_with_timer(title, fields, status, clear_executor, None)?;
+fn build_task_body(title: Option<&str>, fields: &TaskFields) -> AppResult<Value> {
+    let body = build_task_body_with_timer(title, fields, None)?;
     validate_task_patch(&body)?;
     Ok(body)
 }
@@ -2733,22 +2716,13 @@ fn merge_task_bindings(body: &mut Value, current: &Value) {
 fn build_task_body_with_timer(
     title: Option<&str>,
     fields: &TaskFields,
-    status: Option<&str>,
-    clear_executor: bool,
     enabled: Option<bool>,
 ) -> AppResult<Value> {
-    validate_task_status(status)?;
-    if (fields.executor_agent.is_some() || fields.executor_group.is_some()) && clear_executor {
-        return Err(AppError::BadRequest(
-            "cannot set and clear --executor-agent at the same time".into(),
-        ));
-    }
     let mut body = serde_json::Map::new();
     for (key, value) in [
         ("title", title),
         ("notes", fields.notes.as_deref()),
         ("default_instruction", fields.instruction.as_deref()),
-        ("status", status),
     ] {
         if let Some(value) = value {
             body.insert(key.into(), json!(value));
@@ -2758,9 +2732,6 @@ fn build_task_body_with_timer(
         body.insert("executor_agent_id".into(), json!(id));
     } else if let Some(id) = fields.executor_group {
         body.insert("executor_group_id".into(), json!(id));
-    } else if clear_executor {
-        body.insert("executor_agent_id".into(), Value::Null);
-        body.insert("executor_group_id".into(), Value::Null);
     }
     let rule = if let Some(value) = &fields.run_at {
         Some(json!({"kind":"once", "at":parse_task_time(value)?}))
@@ -2778,6 +2749,9 @@ fn build_task_body_with_timer(
     };
     if let Some(rule) = rule {
         let mut schedule = json!({"rule":rule});
+        if let Some(at) = &fields.next_at {
+            schedule["next_at"] = json!(parse_task_time(at)?);
+        }
         if let Some(id) = fields.run_conversation {
             schedule["conversation_id"] = json!(id);
         }
@@ -2804,15 +2778,10 @@ fn task_create_body(
     fields: &TaskFields,
     source_conversation_id: Option<Uuid>,
 ) -> AppResult<Value> {
-    let mut body = build_task_body(Some(title), fields, None, false)?;
-    if fields.executor_agent.is_none()
-        && fields.executor_group.is_none()
-        && (body.get("schedule").is_some()
-            || fields.notify_channel.is_some()
-            || fields.run_conversation.is_some())
-    {
+    let mut body = build_task_body(Some(title), fields)?;
+    if fields.executor_agent.is_none() && fields.executor_group.is_none() {
         return Err(AppError::BadRequest(
-            "choose --executor-agent or --executor-group for an executable task".into(),
+            "choose --executor-agent or --executor-group, or use memo create to save text".into(),
         ));
     }
     if let Some(conversation_id) = source_conversation_id {
@@ -2897,21 +2866,13 @@ async fn run_task(cli: &Cli, command: TaskCommand) -> AppResult<()> {
         TaskCommand::Update {
             id,
             title,
-            status,
             fields,
-            clear_executor_agent,
             clear_schedule,
             clear_run_conversation,
             clear_notify_channel,
             schedule_enabled,
         } => {
-            let mut body = build_task_body_with_timer(
-                title.as_deref(),
-                &fields,
-                status.as_deref(),
-                clear_executor_agent,
-                schedule_enabled,
-            )?;
+            let mut body = build_task_body_with_timer(title.as_deref(), &fields, schedule_enabled)?;
             if clear_schedule {
                 body["schedule"] = Value::Null;
             }
@@ -3502,16 +3463,7 @@ mod tests {
                 "--executor-agent",
                 "00000000-0000-0000-0000-000000000001",
             ],
-            vec![
-                "task",
-                "update",
-                "3",
-                "--title",
-                "New",
-                "--status",
-                "open",
-                "--clear-executor-agent",
-            ],
+            vec!["task", "update", "3", "--title", "New"],
             vec![
                 "task",
                 "run",
@@ -3564,20 +3516,11 @@ mod tests {
         assert!(
             Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "doing"]).is_err()
         );
-        let cli =
-            Cli::try_parse_from(["weiagent", "task", "update", "3", "--status", "done"]).unwrap();
-        let Some(Command::Task {
-            command: TaskCommand::Update { status, fields, .. },
-        }) = cli.command
-        else {
-            panic!("expected task update")
-        };
-        assert!(
-            build_task_body(None, &fields, status.as_deref(), false)
-                .unwrap_err()
-                .to_string()
-                .contains("CLI cannot mark")
-        );
+        for flag in ["--status", "--clear-executor"] {
+            assert!(
+                Cli::try_parse_from(["weiagent", "task", "update", "3", flag, "done"]).is_err()
+            );
+        }
     }
 
     #[tokio::test]
@@ -3593,15 +3536,23 @@ mod tests {
 
     #[test]
     fn task_create_defaults_and_source_conversation() {
-        let body = build_task_body(Some("Title"), &TaskFields::default(), None, false).unwrap();
+        let body = build_task_body(Some("Title"), &TaskFields::default()).unwrap();
         let request: crate::domain::CreateTaskRequest = serde_json::from_value(body).unwrap();
         assert_eq!(request.title, "Title");
         assert_eq!(request.notes, "");
         assert!(request.source_conversation_id.is_none());
 
         let conversation_id = Uuid::new_v4();
-        let body =
-            task_create_body("Title", &TaskFields::default(), Some(conversation_id)).unwrap();
+        let body = task_create_body(
+            "Title",
+            &TaskFields {
+                executor_agent: Some(Uuid::new_v4()),
+                ..Default::default()
+            },
+            Some(conversation_id),
+        )
+        .unwrap();
+        assert!(task_create_body("Title", &TaskFields::default(), None).is_err());
         assert_eq!(body["source_conversation_id"], json!(conversation_id));
     }
 
@@ -3637,7 +3588,7 @@ mod tests {
         else {
             panic!("expected task update")
         };
-        let body = build_task_body(None, &fields, None, false).unwrap();
+        let body = build_task_body(None, &fields).unwrap();
         assert_eq!(body["schedule"]["rule"]["expression"], "0 16 * * 5");
         assert!(body["schedule"].get("enabled").is_none());
         assert!(
@@ -3653,6 +3604,30 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn interval_cli_passes_the_next_run_with_seconds() {
+        let cli = Cli::try_parse_from([
+            "weiagent",
+            "task",
+            "update",
+            "3",
+            "--interval",
+            "10m",
+            "--next-at",
+            "2030-01-04T09:00:15+08:00",
+        ])
+        .unwrap();
+        let Some(Command::Task {
+            command: TaskCommand::Update { fields, .. },
+        }) = cli.command
+        else {
+            panic!("expected task update")
+        };
+        let body = build_task_body(None, &fields).unwrap();
+        assert_eq!(body["schedule"]["next_at"], "2030-01-04T01:00:15+00:00");
+        assert_eq!(body["schedule"]["rule"]["seconds"], 600);
     }
 
     #[test]
@@ -3686,11 +3661,7 @@ mod tests {
         );
         assert!(parse_task_time("invalid").is_err());
         let fields = TaskFields::default();
-        assert!(build_task_body(None, &fields, None, false).is_err());
-        assert_eq!(
-            build_task_body(None, &fields, Some("open"), true).unwrap(),
-            json!({"status":"open", "executor_agent_id":null, "executor_group_id":null})
-        );
+        assert!(build_task_body(None, &fields).is_err());
     }
 
     #[test]

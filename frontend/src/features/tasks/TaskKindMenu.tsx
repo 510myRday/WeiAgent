@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { CalendarClock, ChevronDown, CircleCheck, Ellipsis, MousePointerClick } from 'lucide-react';
+import { CalendarClock, ChevronDown, Ellipsis, MousePointerClick } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button, IconButton, useDismissiblePopover } from '../../components/ui';
 import { Menu } from '../../components/ui/Menu';
 import type { TaskKind } from '../../types';
 
-export const kindIcons = { todo: CircleCheck, manual: MousePointerClick, scheduled: CalendarClock };
+export const kindIcons = { manual: MousePointerClick, scheduled: CalendarClock };
 
 export function TaskKindMenu({ kind, onSelect, disabled, convert = false }: {
   kind: TaskKind;

@@ -3,15 +3,15 @@ import { AlarmClock, CalendarDays, Timer } from 'lucide-react';
 import { listChannels, listConversations } from '../../api';
 import { Button, FormField, PaneHeader } from '../../components/ui';
 import { useI18n } from '../../i18n';
-import type { TaskRule, TaskSchedule } from '../../types';
+import type { TaskRule } from '../../types';
 import { channelName, feishuNotificationTarget } from '../settings/channelTypes';
 import { ScheduleTimeFields } from '../scheduling/ScheduleTimeFields';
-import { defaultRule, formatTaskTime, fromLocalInput, toLocalInput } from './taskPresentation';
+import { defaultRule, formatTaskTime, fromLocalInput, toLocalInput, type EditableSchedule } from './taskPresentation';
 
 type ScheduleProps = {
-  plan: TaskSchedule;
+  plan: EditableSchedule;
   disabled: boolean;
-  onChange: (plan: TaskSchedule) => void;
+  onChange: (plan: EditableSchedule) => void;
 };
 
 const scheduleOptions = [
@@ -27,8 +27,11 @@ export function TaskScheduleFields({ plan, disabled, onChange, invalidTime }: Sc
   const nextRun = plan.next_at && plan.enabled !== false
     ? t('tasks.plan.next', { time: formatTaskTime(plan.next_at, locale) }) : null;
   function selectKind(kind: TaskRule['kind']) {
+    const next = defaultRule(kind);
     onChange({
-      rule: defaultRule(kind),
+      rule: next,
+      intervalAt: next.kind === 'interval'
+        ? new Date(Math.ceil((Date.now() + next.seconds * 1000) / 60000) * 60000).toISOString() : undefined,
       conversation_id: plan.conversation_id, notify_channel_id: plan.notify_channel_id,
     });
   }
@@ -61,24 +64,30 @@ export function TaskScheduleFields({ plan, disabled, onChange, invalidTime }: Sc
               kind: 'cron', expression: patch.schedule ?? rule.expression, timezone: patch.timezone ?? rule.timezone,
             })} />
         )}
-        {rule.kind === 'interval' && <IntervalInput seconds={rule.seconds} nextRun={nextRun} onChange={(seconds) => updateRule({ ...rule, seconds })} />}
+        {rule.kind === 'interval' && <>
+          <FormField className="task-interval-start" label={t('tasks.plan.nextTime')} required>
+            <input type="datetime-local" required step={1} aria-invalid={invalidTime || undefined}
+              value={toLocalInput(plan.intervalAt ?? plan.next_at ?? null, true)}
+              onChange={event => onChange({ ...plan, intervalAt: fromLocalInput(event.target.value) ?? '' })} />
+          </FormField>
+          <IntervalInput seconds={rule.seconds} onChange={seconds => onChange({
+            ...plan, rule: { ...rule, seconds },
+            intervalAt: plan.intervalAt ?? plan.next_at ?? undefined,
+          })} />
+        </>}
       </div>
     </fieldset>
   );
 }
 
-function IntervalInput({ seconds, nextRun, onChange }: { seconds: number; nextRun: string | null; onChange: (n: number) => void }) {
+function IntervalInput({ seconds, onChange }: { seconds: number; onChange: (n: number) => void }) {
   const { t } = useI18n();
   const units = { d: 86400, h: 3600, m: 60, s: 1 };
   const [factor, setFactor] = useState(() => Object.values(units).find((n) => seconds % n === 0) ?? 1);
   return (
-    <FormField required label={t('scheduling.interval')} htmlFor="task-interval" hint={(
-      <span className="task-interval-hints">
-        {nextRun && <span className="task-next-run">{nextRun}</span>}
-        <span>{t('scheduling.intervalHint')}</span>
-      </span>
-    )}>
-      <div className="form-grid two-column">
+    <FormField className="task-interval-field" required label={t('scheduling.interval')} htmlFor="task-interval"
+      hint={t('tasks.plan.intervalHint')}>
+      <div className="task-interval-controls">
         <input type="number" id="task-interval" min={Math.ceil(60 / factor)} max={2592000 / factor} value={seconds / factor || ''}
           onChange={(event) => onChange(Number(event.target.value) * factor)} />
         <select required aria-label={t('ux.intervalUnit')} value={factor} onChange={(event) => {

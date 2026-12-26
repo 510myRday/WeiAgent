@@ -67,6 +67,10 @@ const BUILTIN_WEIAGENT_CLI_FILES: &[(&str, &str)] = &[
         include_str!("builtin/weiagentcli/references/cli-reference.md"),
     ),
     (
+        "references/memos.md",
+        include_str!("builtin/weiagentcli/references/memos.md"),
+    ),
+    (
         "references/tasks.md",
         include_str!("builtin/weiagentcli/references/tasks.md"),
     ),

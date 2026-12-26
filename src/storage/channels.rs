@@ -3,7 +3,7 @@ mod feishu;
 use crate::{
     domain::channels::{
         Channel, ChannelDelivery, ChannelInput, ChannelInputQueue, ChannelMedia,
-        ChannelQueuedInput, ChannelQuote, ChannelTarget, MediaKind,
+        ChannelQueuedInput, ChannelQuote, ChannelTarget, MediaKind, attachments, delivery,
     },
     error::{AppError, AppResult},
 };
@@ -483,21 +483,55 @@ impl Store {
         &self,
         id: Uuid,
         run: Uuid,
-        text: String,
+        title: &str,
+        detail: &str,
         success: bool,
     ) -> AppResult<()> {
+        // Only a successful public reply can request an upload. Never interpret
+        // attachment markers from the task title or a diagnostic.
+        let mut result = if success {
+            attachments::extract(detail)
+        } else {
+            attachments::Extraction {
+                text: detail.to_owned(),
+                media: Vec::new(),
+                dropped: 0,
+            }
+        };
+        let title = title.to_owned();
+        let workspace = self.terminal_workspace_dir.clone();
+        let attachments = self.attachments_dir.clone();
         self.database
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let c = notification_channel(&tx, id)?;
+                if success && c.feishu.is_none() {
+                    result.text = crate::domain::channels::text::markdown(&result.text);
+                }
+                if !result.text.trim().is_empty() || result.media.is_empty() {
+                    result.text = delivery::task_run_notice(&title, success, &result.text);
+                }
                 for destination in c.notification_destinations() {
                     let key = notification_key(&c, &format!("task-run:{run}"), destination);
-                    let body = if !success && destination != c.destination() {
-                        "⚠️ AI 执行未完成，请在 WeiAgent 中查看详情。"
-                    } else {
-                        &text
-                    };
-                    queue_text(&tx, &c, &key, body, destination, "")?;
+                    if !success && destination != c.destination() {
+                        queue_text(
+                            &tx,
+                            &c,
+                            &key,
+                            "⚠️ AI 执行未完成，请在 WeiAgent 中查看详情。",
+                            destination,
+                            "",
+                        )?;
+                        continue;
+                    }
+                    ReplyOutbox {
+                        conn: &tx,
+                        channel: &c,
+                        context_token: destination,
+                        workspace: &workspace,
+                        attachments: &attachments,
+                    }
+                    .queue_extracted(&key, &result, None)?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -834,27 +868,36 @@ impl ReplyOutbox<'_> {
         title: &str,
         name: &str,
         content: &str,
+        quote: Option<&str>,
+    ) -> AppResult<bool> {
+        let mut extraction = attachments::extract(content);
+        if !extraction.text.trim().is_empty() {
+            extraction.text = delivery::reply(self.channel, title, name, &extraction.text);
+        }
+        self.queue_extracted(key, &extraction, quote)
+    }
+
+    fn queue_extracted(
+        &self,
+        key: &str,
+        extraction: &attachments::Extraction,
         mut quote: Option<&str>,
     ) -> AppResult<bool> {
         let had_quote = quote.is_some();
-        let extraction = crate::domain::channels::attachments::extract(content);
         let mut queued = 0;
         if !extraction.text.trim().is_empty() {
-            let body = crate::domain::channels::delivery::reply(
-                self.channel, title, name, &extraction.text,
-            );
             queue_text(
                 self.conn,
                 self.channel,
                 key,
-                &body,
+                &extraction.text,
                 self.context_token,
                 quote.take().unwrap_or(""),
             )?;
             queued += 1;
         }
         let mut skipped = Vec::new();
-        for mut media in extraction.media {
+        for mut media in extraction.media.iter().cloned() {
             match outbox_media_path(self.workspace, self.attachments, &media.path, media.kind) {
                 Ok(path) => media.path = path.to_string_lossy().into_owned(),
                 Err(reason) => {
@@ -877,11 +920,11 @@ impl ReplyOutbox<'_> {
             skipped.push(format!(
                 "另有 {} 个附件超过单条最多 {} 个的上限，未发送",
                 extraction.dropped,
-                crate::domain::channels::attachments::MAX_MEDIA
+                attachments::MAX_MEDIA
             ));
         }
         if !skipped.is_empty() {
-            let notice = crate::domain::channels::attachments::skipped_notice(&skipped);
+            let notice = attachments::skipped_notice(&skipped);
             queue_text(
                 self.conn,
                 self.channel,

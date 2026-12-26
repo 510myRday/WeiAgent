@@ -253,6 +253,23 @@ pub(crate) fn validate_heartbeat_interval(seconds: u64) -> AppResult<()> {
     Ok(())
 }
 
+/// Keep the planned cadence even if a worker starts late or skips several periods.
+pub(super) fn next_interval(
+    anchor: DateTime<Utc>,
+    seconds: u64,
+    now: DateTime<Utc>,
+) -> AppResult<DateTime<Utc>> {
+    validate_heartbeat_interval(seconds)?;
+    if anchor > now {
+        return Ok(anchor);
+    }
+    let period = seconds as i64;
+    let periods = (now - anchor).num_seconds() / period + 1;
+    anchor
+        .checked_add_signed(chrono::Duration::seconds(periods * period))
+        .ok_or_else(|| AppError::BadRequest("invalid interval date".into()))
+}
+
 fn optional_uuid(row: &rusqlite::Row<'_>, column: &str) -> rusqlite::Result<Option<Uuid>> {
     row.get::<_, Option<String>>(column)?
         .map(|id| Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery))
@@ -827,16 +844,14 @@ pub(crate) fn claim_heartbeats_conn(
     let mut due = Vec::new();
     for row in rows {
         let heartbeat = row?;
+        let next = next_interval(heartbeat.next_fire_at, heartbeat.interval_seconds, now)?;
         conn.execute(
             "UPDATE conversation_heartbeats SET next_fire_at = ?2, pending = 0 WHERE conversation_id = ?1",
-            params![heartbeat.conversation_id.to_string(), (now + chrono::Duration::seconds(heartbeat.interval_seconds as i64)).to_rfc3339()],
+            params![heartbeat.conversation_id.to_string(), next.to_rfc3339()],
         )?;
         conn.execute(
             "UPDATE assistant_task_schedules SET fired_at=next_at,next_at=?2 WHERE heartbeat_id=?1",
-            params![
-                heartbeat.conversation_id.to_string(),
-                (now + chrono::Duration::seconds(heartbeat.interval_seconds as i64)).to_rfc3339()
-            ],
+            params![heartbeat.conversation_id.to_string(), next.to_rfc3339()],
         )?;
         due.push(heartbeat);
     }

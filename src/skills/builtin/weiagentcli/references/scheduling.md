@@ -2,7 +2,7 @@
 
 Run `weiagent` commands through `execute_terminal` with `--format json`.
 
-Use [task schedules](tasks.md) for a new scheduled inbox task or to add automation to an existing task. The commands below manage compatible Cron and Heartbeat bindings. These are already visible in the task list. Do not duplicate them.
+Use [task schedules](tasks.md) for a new scheduled task or to add automation to an existing task. The commands below manage compatible Cron and Heartbeat bindings. These are already visible in the task list. Do not duplicate them.
 
 ## Choose the operation and executor
 
