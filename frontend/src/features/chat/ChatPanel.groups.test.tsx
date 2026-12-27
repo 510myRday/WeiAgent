@@ -25,6 +25,8 @@ vi.mock('../../api', async (original) => ({
   createConversation: vi.fn(async () => ({ ...fixtures.conversations[0], id: 'new-topic', title: 'New conversation', message_count: 0 })),
   readConversationMessages: vi.fn(async () => ({ messages: [], has_more: false })),
   readActiveConversationRun: vi.fn(async () => null),
+  readConversationRevisions: vi.fn(async () => ({})),
+  readGroupSync: vi.fn(async () => ({ ...fixtures.conversations[0], revision: '1', run: null })),
   readGroupTasks: vi.fn(async () => []),
   readTaskPlans: vi.fn(async () => []),
   readAgentMcpConfig: vi.fn(async () => { throw new Error('No MCP fixture'); }),
@@ -181,7 +183,7 @@ test('the more menu keeps every management destination and preferences reachable
   expect(screen.queryByRole('dialog', { name: 'More' })).not.toBeInTheDocument();
 });
 
-test('polls group task status without reloading the same transcript', async () => {
+test('polls group status without reloading unchanged tasks or transcript', async () => {
   localStorage.clear(); localStorage.setItem('weiagent-locale', 'en');
   const finishedTask: GroupDispatch = {
     id: 'finished-task', group_id: 'team', conversation_id: 'topic-a', child_conversation_id: 'child',
@@ -198,9 +200,11 @@ test('polls group task status without reloading the same transcript', async () =
 
   const transcriptCalls = vi.mocked(api.readConversationMessages).mock.calls.length;
   const taskPolls = vi.mocked(api.readGroupTasks).mock.calls.length;
+  const syncPolls = vi.mocked(api.readGroupSync).mock.calls.length;
   await new Promise((resolve) => setTimeout(resolve, 1200));
 
-  expect(vi.mocked(api.readGroupTasks).mock.calls.length).toBeGreaterThan(taskPolls);
+  expect(vi.mocked(api.readGroupSync).mock.calls.length).toBeGreaterThan(syncPolls);
+  expect(vi.mocked(api.readGroupTasks).mock.calls.length).toBe(taskPolls);
   expect(vi.mocked(api.readConversationMessages).mock.calls.length).toBe(transcriptCalls);
 });
 
@@ -241,7 +245,7 @@ test('reconciles messages received from WeChat even when group tasks do not chan
   fireEvent.click(await screen.findByRole('button', { name: /First topic/ }));
   await waitFor(() => expect(api.readConversationMessages).toHaveBeenCalledWith('topic-a', undefined, expect.any(Number)));
   await waitFor(() => expect(api.readActiveConversationRun).toHaveBeenCalledWith('topic-a'));
-  vi.mocked(api.listConversations).mockResolvedValue(fixtures.conversations.map((c) => c.id === 'topic-a' ? { ...c, message_count: 2, updated_at: '2026-12-03T01:00:00Z' } : c));
+  vi.mocked(api.readGroupSync).mockResolvedValueOnce({ message_count: 2, updated_at: '2026-12-03T01:00:00Z', revision: '2', run: null });
   vi.mocked(api.readConversationMessages).mockResolvedValue({ messages: [{ id: 'external-reply', agent_id: 'main', conversation_id: 'topic-a', role: 'assistant', content: 'Reply from WeChat', status: 'done', created_at: '2026-12-03T01:00:00Z' }], has_more: false, next_cursor: null, usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0 } });
   await waitFor(() => expect(container.querySelector('.message-list-virtualizer')).toBeInTheDocument(), { timeout: 3000 });
 });

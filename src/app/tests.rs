@@ -4434,3 +4434,109 @@ async fn memo_cli_preserves_full_text_when_moving_and_respects_versions() {
         .unwrap();
     server.abort();
 }
+
+#[tokio::test]
+async fn history_can_defer_both_legacy_and_deduplicated_tool_images() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (app, store, conversation) = streaming_test_app(vec![]).await;
+    let agent = store.get_conversation(conversation).await.unwrap().agent_id;
+    let mut large = png_bytes();
+    large.resize(512_000, 0);
+    let message: ChatMessage = serde_json::from_value(json!({
+        "id":Uuid::new_v4(),"agent_id":agent,"conversation_id":conversation,
+        "created_at":chrono::Utc::now(),"role":"tool","content":"{}",
+        "attachments":[
+            {"id":"small","name":"old.png","media_type":"image/png","source_type":"base64","data":test_png_base64()},
+            {"id":"big","name":"new.png","media_type":"image/png","source_type":"base64","data":STANDARD.encode(&large)}
+        ]
+    })).unwrap();
+    store
+        .append_conversation_messages(conversation, std::slice::from_ref(&message))
+        .await
+        .unwrap();
+    let get = |uri: String| {
+        app.clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+    };
+    let page = format!("/api/conversations/{conversation}/messages/page");
+    let response = get(format!("{page}?lazy_tool_images=true")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let lazy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    for (index, expected) in [png_bytes(), large].into_iter().enumerate() {
+        let image = &lazy["messages"][0]["attachments"][index];
+        assert!(image.get("data").is_none());
+        let url = image["url"].as_str().unwrap();
+        let response = get(format!("{url}?max_edge=1600")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .as_ref(),
+            expected
+        );
+        assert_eq!(
+            get(url.replace(&conversation.to_string(), &Uuid::new_v4().to_string()))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let raw = to_bytes(get(page).await.unwrap().into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let full: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(
+        full["messages"][0]["attachments"],
+        json!(message.attachments)
+    );
+    assert_eq!(
+        store
+            .read_conversation_context(conversation)
+            .await
+            .unwrap()
+            .0[0]
+            .attachments,
+        message.attachments
+    );
+}
+
+#[tokio::test]
+async fn group_sync_reports_membership_and_transcript_changes_without_listing_history() {
+    let (state, group, _) = group_test_state().await;
+    let store = state.store.clone();
+    let app = build_router(state);
+    let topic = store
+        .create_group_conversation(group.id, CreateConversationRequest { title: None })
+        .await
+        .unwrap();
+    let path = format!("/api/conversations/{}/group-sync", topic.id);
+    let (status, first) = json_api_request(&app, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["message_count"], 0);
+    assert_eq!(first["updated_at"], json!(topic.updated_at));
+    assert!(first["run"].is_null());
+    let (_, revisions) = json_api_request(&app, "GET", "/api/conversations/revisions", None).await;
+    let scope = format!("group:{}", group.id);
+    assert_eq!(revisions[&scope], first["revision"]);
+    let (_, topics) = json_api_request(
+        &app,
+        "GET",
+        &format!("/api/groups/{}/conversations", group.id),
+        None,
+    )
+    .await;
+    assert_eq!(topics[0]["active_task_count"], 0);
+    store
+        .update_conversation_title(topic.id, "changed".into())
+        .await
+        .unwrap();
+    let (_, second) = json_api_request(&app, "GET", &path, None).await;
+    assert_ne!(first["revision"], second["revision"]);
+    store.delete_conversation(topic.id).await.unwrap();
+    let (_, after) = json_api_request(&app, "GET", "/api/conversations/revisions", None).await;
+    assert_ne!(second["revision"], after[&scope]);
+}

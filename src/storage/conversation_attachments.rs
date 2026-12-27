@@ -70,6 +70,9 @@ pub(super) fn local_attachment_paths(
     Ok(paths)
 }
 
+pub(super) const RECENT_IMAGES_SQL: &str = "SELECT attachments_json, role FROM conversation_messages
+    WHERE conversation_id = ?1 AND attachments_json <> '[]' ORDER BY seq DESC";
+
 impl Store {
     pub(crate) async fn recent_images(
         &self,
@@ -83,10 +86,7 @@ impl Store {
         self.database
             .read(move |conn| {
                 ensure_conversation_exists(conn, id)?;
-                let mut statement = conn.prepare_cached(
-                    "SELECT attachments_json, role FROM conversation_messages
-                 WHERE conversation_id = ?1 AND attachments_json <> '[]' ORDER BY seq DESC",
-                )?;
+                let mut statement = conn.prepare_cached(RECENT_IMAGES_SQL)?;
                 let mut rows = statement.query([id.to_string()])?;
                 let mut images = Vec::new();
                 while let Some(row) = rows.next()? {
@@ -119,7 +119,7 @@ impl Store {
             .read(move |conn| {
                 ensure_conversation_exists(conn, id)?;
                 let mut statement = conn.prepare_cached(
-                    "SELECT attachments_json FROM conversation_messages
+                    "SELECT attachments_json,id FROM conversation_messages
                  WHERE conversation_id = ?1 AND attachments_json <> '[]' ORDER BY seq",
                 )?;
                 let mut rows = statement.query([id.to_string()])?;
@@ -130,7 +130,8 @@ impl Store {
                     if metadata.iter().any(|image| {
                         references.contains(&image.id) || references.contains(&image.name)
                     }) {
-                        let batch: Vec<ImageAttachment> = serde_json::from_str(json)?;
+                        let batch =
+                            super::image_blobs::read_images(conn, text_column(row, 1)?, json)?;
                         images.extend(batch.into_iter().filter(|image| {
                             references.contains(&image.id) || references.contains(&image.name)
                         }));

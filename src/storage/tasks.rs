@@ -743,7 +743,7 @@ impl Store {
     ) -> AppResult<Vec<AssistantTask>> {
         let (start, end) = local_day_bounds(Utc::now());
         self.database
-            .call(move |conn| {
+            .read(move |conn| {
                 let mut clauses: Vec<String> = Vec::new();
                 let mut values: Vec<Value> = Vec::new();
                 let view = if automatic { AssistantTaskView::Automatic } else { view };
@@ -789,7 +789,7 @@ impl Store {
                 let sql = format!(
                     "SELECT {TASK_COLUMNS},
                      (SELECT json_object('status',r.status,'started_at',r.started_at) FROM assistant_task_runs r
-                      WHERE r.task_id=assistant_tasks.id ORDER BY r.started_at DESC LIMIT 1) AS last_run
+                      WHERE r.task_id=assistant_tasks.id ORDER BY r.started_at DESC, r.id DESC LIMIT 1) AS last_run
                      FROM assistant_tasks{where_sql} ORDER BY created_at DESC, seq DESC LIMIT ? OFFSET ?"
                 );
                 let mut statement = conn.prepare(&sql)?;
@@ -992,7 +992,7 @@ impl Store {
     pub async fn task_summary(&self) -> AppResult<AssistantTaskSummary> {
         let (start, end) = local_day_bounds(Utc::now());
         self.database
-            .call(move |conn| {
+            .read(move |conn| {
                 let sql = format!(
                     "SELECT COUNT(*) AS total,
                         (SELECT COUNT(*) FROM quick_notes) AS quick_notes,
@@ -1034,6 +1034,37 @@ impl Store {
             .await
     }
 
+    // A task only needs the last public answer, never the model context,
+    // previous images, reasoning items or a compaction checkpoint.
+    pub(crate) async fn task_output(
+        &self,
+        conversation_id: Uuid,
+        started_at: DateTime<Utc>,
+    ) -> AppResult<Option<String>> {
+        self.database
+            .read(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT content FROM conversation_messages
+                 WHERE conversation_id=?1 AND role='assistant' AND status='done'
+                   AND system_event_json IS NULL AND created_at>=?2
+                   AND (tool_calls_json IS NULL OR tool_calls_json IN ('[]','null'))
+                 ORDER BY seq DESC",
+                )?;
+                let mut rows = stmt.query(params![
+                    conversation_id.to_string(),
+                    started_at.to_rfc3339()
+                ])?;
+                while let Some(row) = rows.next()? {
+                    let content = super::sql_util::text_column(row, 0)?;
+                    if !content.trim().is_empty() {
+                        return Ok(Some(content.to_owned()));
+                    }
+                }
+                Ok(None)
+            })
+            .await
+    }
+
     pub async fn list_task_runs(&self, task_id: Uuid) -> AppResult<Vec<AssistantTaskRun>> {
         self.task_runs_page(task_id, ExecutionPage::default()).await
     }
@@ -1044,12 +1075,15 @@ impl Store {
         page: ExecutionPage,
     ) -> AppResult<Vec<AssistantTaskRun>> {
         self.database
-            .call(move |conn| {
-                let mut statement = conn.prepare(&format!(
-                    "SELECT {RUN_COLUMNS} FROM assistant_task_runs
-                     WHERE task_id = ?1 AND (?2 IS NULL OR (started_at, id) < (
+            .read(move |conn| {
+                let cursor = if page.before.is_some() {
+                    "AND (started_at, id) < (
                          SELECT started_at, id FROM assistant_task_runs WHERE task_id = ?1 AND id = ?2
-                     ))
+                     )"
+                } else { "" };
+                let mut statement = conn.prepare_cached(&format!(
+                    "SELECT {RUN_COLUMNS} FROM assistant_task_runs
+                     WHERE task_id = ?1 {cursor}
                      ORDER BY started_at DESC, id DESC LIMIT ?3"
                 ))?;
                 let rows = statement.query_map(

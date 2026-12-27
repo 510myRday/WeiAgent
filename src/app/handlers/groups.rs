@@ -26,7 +26,7 @@ pub struct GroupConversation {
 }
 
 pub async fn list(State(state): State<AppState>) -> AppResult<Json<Vec<GroupSummary>>> {
-    let tasks = state.store.active_group_dispatches().await?;
+    let counts = state.store.active_dispatch_counts(true).await?;
     Ok(Json(
         state
             .store
@@ -34,10 +34,7 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<Vec<GroupSumm
             .await?
             .into_iter()
             .map(|group| {
-                let active_task_count = tasks
-                    .iter()
-                    .filter(|task| task.group_id == group.id)
-                    .count();
+                let active_task_count = counts.get(&group.id).copied().unwrap_or(0);
                 GroupSummary {
                     group,
                     active_task_count,
@@ -69,7 +66,7 @@ pub async fn conversations(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Vec<GroupConversation>>> {
-    let tasks = state.store.active_group_dispatches().await?;
+    let counts = state.store.active_dispatch_counts(false).await?;
     Ok(Json(
         state
             .store
@@ -77,10 +74,7 @@ pub async fn conversations(
             .await?
             .into_iter()
             .map(|conversation| {
-                let active_task_count = tasks
-                    .iter()
-                    .filter(|task| task.conversation_id == conversation.id)
-                    .count();
+                let active_task_count = counts.get(&conversation.id).copied().unwrap_or(0);
                 GroupConversation {
                     conversation,
                     active_task_count,
@@ -102,15 +96,31 @@ pub async fn runs(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Vec<AgentRun>>> {
-    let ids = state
-        .store
-        .list_group_conversations(id)
-        .await?
-        .iter()
-        .map(|c| c.id)
-        .collect::<Vec<_>>();
+    let ids = state.store.list_group_conversation_ids(id).await?;
     Ok(Json(state.run_manager.active_for_conversations(&ids)))
 }
+
+#[derive(serde::Serialize)]
+pub struct GroupSync {
+    updated_at: chrono::DateTime<chrono::Utc>,
+    message_count: usize,
+    revision: String,
+    run: Option<AgentRun>,
+}
+
+pub async fn sync(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<GroupSync>> {
+    let (updated_at, message_count, revision) = state.store.group_sync_state(id).await?;
+    Ok(Json(GroupSync {
+        updated_at,
+        message_count,
+        revision,
+        run: state.run_manager.active_for_conversation(id),
+    }))
+}
+
 pub async fn tasks(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,

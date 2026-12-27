@@ -12,7 +12,7 @@ const QUERY_INDEXES_SCHEMA_VERSION: i64 = 12;
 const TASK_PLANNING_DEFAULT_SCHEMA_VERSION: i64 = 11;
 const LLM_STREAM_LOG_CLEANUP_SCHEMA_VERSION: i64 = 26;
 #[cfg(test)]
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 57;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 60;
 
 const STORAGE_INDEXES_SCHEMA_VERSION: i64 = 31;
 const STORAGE_INDEXES_MARKER: &str = "storage_query_indexes_v31";
@@ -56,6 +56,9 @@ pub(super) fn initialize(conn: &mut Connection) -> AppResult<()> {
     super::tasks::migrate_manual_notifications(conn)?;
     super::quick_notes::migrate(conn)?;
     ensure_storage_indexes(conn)?;
+    super::image_blobs::migrate(conn)?;
+    super::conversation_activity::migrate(conn)?;
+    migrate_history(conn)?;
     Ok(())
 }
 
@@ -207,6 +210,32 @@ fn ensure_query_indexes(conn: &mut Connection) -> AppResult<()> {
             super::sql_util::now_rfc3339()
         ],
     )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn migrate_history(conn: &mut Connection) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    if tx.execute(
+        "INSERT OR IGNORE INTO app_schema_migrations(version,name,applied_at)
+        VALUES(60,'incremental_history_v60',?1)",
+        [super::sql_util::now_rfc3339()],
+    )? != 0
+    {
+        tx.execute_batch(super::conversation_db::REPAIR_SCHEMA)?;
+        tx.execute_batch("
+            DROP INDEX IF EXISTS idx_assistant_task_runs_task;
+            CREATE INDEX idx_assistant_task_runs_task ON assistant_task_runs(task_id, started_at DESC, id DESC);
+            CREATE INDEX idx_task_runs_running ON assistant_task_runs(task_id) WHERE status='running';
+            CREATE INDEX idx_task_runs_conversation ON assistant_task_runs(conversation_id);
+            DROP INDEX IF EXISTS idx_scheduled_task_executions_task;
+            CREATE INDEX idx_scheduled_task_executions_task ON scheduled_task_executions(task_id,scheduled_at DESC,id DESC);
+            DROP INDEX IF EXISTS idx_conversation_heartbeat_executions_conversation;
+            CREATE INDEX idx_conversation_heartbeat_executions_conversation
+                ON conversation_heartbeat_executions(conversation_id,scheduled_at DESC,id DESC);
+            CREATE INDEX idx_assistant_message_time ON conversation_messages(conversation_id,created_at DESC,seq DESC)
+                WHERE role='assistant';")?;
+    }
     tx.commit()?;
     Ok(())
 }

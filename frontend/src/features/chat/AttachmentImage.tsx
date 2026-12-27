@@ -5,6 +5,7 @@ import { useObjectUrl } from '../../hooks/useObjectUrl';
 import {
   ATTACHMENT_DISPLAY_EDGE,
   attachmentImageUrl,
+  isProtectedImage,
   type AttachmentImageVariant,
 } from './imageAttachments';
 
@@ -25,8 +26,9 @@ export function AttachmentImage({
     () => attachmentImageUrl(attachment, { max_edge: maxEdge }),
     [attachment, maxEdge],
   );
-  const result = useObjectUrl(source, attachment.source_type === 'local');
-  const displaySource = attachment.source_type === 'local' ? result.url : source;
+  const protectedImage = isProtectedImage(attachment);
+  const result = useObjectUrl(source, protectedImage);
+  const displaySource = protectedImage ? result.url : source;
   const [failedSource, setFailedSource] = useState('');
   const failed = result.failed || failedSource === source;
 

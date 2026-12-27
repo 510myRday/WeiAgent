@@ -48,6 +48,7 @@ function fixtures(language) {
     '/api/tasks/summary': { automatic: 0, total: 0, today: 0, added_today: 0 },
     '/api/quick-notes/groups': { groups: [], ungrouped: 0 },
     '/api/quick-notes': [],
+    '/api/conversations/revisions': { a: '1' },
     '/api/agents/a/conversations': [{
       id: 'example', agent_id: 'a', title: '示例会话', message_count: messages.length,
       is_pinned: false, created_at: time, updated_at: time,

@@ -11,7 +11,7 @@ use crate::{
     domain::{
         scheduling::ExecutionPage, AgentRunStatus, AssistantTask, AssistantTaskRun,
         AssistantTaskSource, AssistantTaskStatus, AssistantTaskSummary, AssistantTaskView,
-        ChatRole, CreateConversationRequest, CreateTaskRequest, NewAssistantTask, RunTaskRequest,
+        CreateConversationRequest, CreateTaskRequest, NewAssistantTask, RunTaskRequest,
         SendMessageRequest, ThinkingLevel, UpdateTaskRequest,
     },
     error::{AppError, AppResult},
@@ -403,7 +403,14 @@ pub(crate) async fn execute_task(
     tokio::spawn(async move {
         let (status, error) =
             wait_for_task_run(&background_state, agent_run.id, conversation_id, group_id).await;
-        let output = task_output(&background_state, conversation_id, run_started).await;
+        let output = background_state
+            .store
+            .task_output(conversation_id, run_started)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, %conversation_id, "failed to read task output");
+                None
+            });
         let preview = output.as_ref().map(|s| s.chars().take(4000).collect());
         let _ = background_state
             .store
@@ -513,31 +520,6 @@ fn task_run_instruction(task: &AssistantTask, request_instruction: Option<&str>)
         prompt.push_str(&format!("\n附加要求：\n{guidance}\n"));
     }
     prompt
-}
-
-async fn task_output(
-    state: &AppState,
-    conversation_id: Uuid,
-    started_at: chrono::DateTime<Utc>,
-) -> Option<String> {
-    let (messages, _) = state
-        .store
-        .read_conversation_context(conversation_id)
-        .await
-        .ok()?;
-    let content = messages
-        .into_iter()
-        .rev()
-        .find(|message| {
-            message.role == ChatRole::Assistant
-                && message.status == crate::domain::ChatMessageStatus::Done
-                && message.system_event.is_none()
-                && message.tool_calls.as_ref().is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
-                && message.created_at >= started_at
-                && !message.content.trim().is_empty()
-        })?
-        .content;
-    Some(content)
 }
 
 async fn notify_run_result(

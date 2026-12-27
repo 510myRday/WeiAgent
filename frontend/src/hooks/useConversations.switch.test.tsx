@@ -345,3 +345,57 @@ test('late creation does not move selection back from another conversation', asy
   expect(result.current.activeConversationId).toBe('conv-b');
   expect(result.current.conversations[0]?.id).toBe('new');
 });
+
+test('idle polls skip unchanged lists and retry partial failures without losing unread baselines', async () => {
+  const { result } = renderConversations();
+  vi.mocked(api.listConversations).mockImplementation(async (id) => id === 'agent-a' ? [conversationA] : [conversationB]);
+  const poll = (revision: string) => act(async () => {
+    await result.current.refreshUnreadState(['agent-a', 'agent-b'], true, undefined, {
+      'agent-a': revision, 'agent-b': 'stable',
+    });
+  });
+  await poll('first');
+  await poll('first');
+  expect(api.listConversations).toHaveBeenCalledTimes(2);
+  expect(api.listActiveAgentRuns).toHaveBeenCalledTimes(2);
+  vi.mocked(api.listActiveAgentRuns).mockRejectedValueOnce(new Error('offline'));
+  await poll('second');
+  await poll('second');
+  await poll('second');
+  expect(api.listConversations).toHaveBeenCalledTimes(4);
+  expect(api.listActiveAgentRuns).toHaveBeenCalledTimes(4);
+  expect(JSON.parse(localStorage.getItem('weiagent:chat-conversation-snapshots:v1')!)).toEqual({
+    'conv-a': 1, 'conv-b': 1,
+  });
+});
+
+test('a silent group refresh preserves expanded pages and their oldest cursor', async () => {
+  const { result } = renderConversations();
+  const user = (id: string) => historyMessage(id, 'user', id);
+  vi.mocked(api.readConversationMessages)
+    .mockResolvedValueOnce({ messages: [user('recent')], has_more: true, next_cursor: 'recent' })
+    .mockResolvedValueOnce({ messages: [user('old')], has_more: true, next_cursor: 'old' })
+    .mockResolvedValueOnce({ messages: [user('recent'), user('new')], has_more: true, next_cursor: 'recent' })
+    .mockResolvedValueOnce({ messages: [user('first')], has_more: false });
+  await act(async () => { await result.current.loadMessages('conv-a'); });
+  await act(async () => { await result.current.loadOlderMessages('conv-a'); });
+  await act(async () => { await result.current.loadMessages('conv-a', true); });
+  await act(async () => { await result.current.loadOlderMessages('conv-a'); });
+  expect(api.readConversationMessages).toHaveBeenLastCalledWith('conv-a', 'old');
+  expect(result.current.messages.map((item) => item.id)).toEqual(['first', 'old', 'recent', 'new']);
+  expect(result.current.hasOlderMessages).toBe(false);
+});
+
+test('switching away between idle polls preserves the unread baseline', async () => {
+  const { result } = renderConversations();
+  const poll = (revision: string) => act(async () => {
+    await result.current.refreshUnreadState(['agent-a'], true, undefined, { 'agent-a': revision });
+  });
+  await poll('first');
+  act(() => result.current.selectConversation('conv-a'));
+  act(() => result.current.selectConversation('conv-b'));
+  await poll('first');
+  vi.mocked(api.listConversations).mockResolvedValueOnce([{ ...conversationA, message_count: 2 }, conversationB]);
+  await poll('second');
+  expect(result.current.unreadConversationIdsByAgent).toEqual({ 'agent-a': ['conv-a'] });
+});

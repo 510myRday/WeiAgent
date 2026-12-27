@@ -184,6 +184,7 @@ const toolResultEventDataSchema = looseObject({
     cwd: optional(string()),
     structured_content: optional(custom<unknown>(() => true, 'Structured MCP content is valid JSON')),
     is_error: optional(boolean()),
+    attachments: optional(array(imageAttachmentSchema)),
     status: toolCallStatusSchema,
   }),
 });

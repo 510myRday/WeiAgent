@@ -49,6 +49,8 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
   const current = useRef({ activeAgentId, activeConversationId, onError, t });
   current.current = { activeAgentId, activeConversationId, onError, t };
   const pollVersion = useRef(0);
+  const indexed = useRef(new Map<string, { revision: string; ids: string[] }>());
+  const lastComplete = useRef('');
   const loadVersion = useRef(0);
   const foreground = useRef<{ id: string; request: ReturnType<typeof loadScope> }>();
 
@@ -56,6 +58,8 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
     ++pollVersion.current;
     ++loadVersion.current;
     foreground.current = undefined;
+    indexed.current.clear();
+    lastComplete.current = '';
   }, []);
   useEffect(() => invalidate, [invalidate]);
 
@@ -90,8 +94,8 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
     const ids = new Set(snapshots.unread[id]);
     ids.delete(conversationId);
     updateUnread(id, ids);
-    delete snapshots.counts[conversationId];
-    writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, snapshots.counts);
+    // Preserve the last observed count. An idle revision can skip the next
+    // poll, and an arrival after switching away must still be detectable.
   }, [snapshots, updateUnread]);
 
   useEffect(() => {
@@ -101,12 +105,16 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
   const forgetConversation = useCallback((id: string, conversationId: string) => {
     ++pollVersion.current;
     markConversationRead(id, conversationId);
+    indexed.current.delete(id);
+    delete snapshots.counts[conversationId];
+    writeJsonStorage(CONVERSATION_SNAPSHOTS_STORAGE_KEY, snapshots.counts);
     delete snapshots.runs[conversationId];
     writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, snapshots.runs);
   }, [markConversationRead, snapshots]);
 
   const rememberRun = useCallback((run: AgentRun) => {
     ++pollVersion.current;
+    indexed.current.delete(current.current.activeAgentId);
     snapshots.runs[run.conversation_id] = run.id;
     writeJsonStorage(CONVERSATION_RUN_SNAPSHOTS_STORAGE_KEY, snapshots.runs);
   }, [snapshots]);
@@ -151,6 +159,7 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
 
   const loadConversationsForAgent = useCallback(async (id: string) => {
     if (id !== current.current.activeAgentId) return;
+    indexed.current.delete(id);
     const version = ++loadVersion.current;
     ++pollVersion.current;
     setIsLoadingConversations(true);
@@ -183,10 +192,16 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
     }
   }, [applyScope, persistSnapshots]);
 
-  const refreshUnreadState = useCallback(async (ids: string[], complete = false, signal?: AbortSignal) => {
+  const refreshUnreadState = useCallback(async (
+    ids: string[], complete = false, signal?: AbortSignal, revisions: Record<string, string> = {},
+  ) => {
     const version = ++pollVersion.current;
     const pending = foreground.current;
-    const results = await mapConcurrent([...new Set(ids.filter(Boolean))], 4, async (id) => {
+    const scopes = [...new Set(ids.filter(Boolean))];
+    const scopeKey = scopes.join('\n');
+    const changed = scopes.filter((id) => !revisions[id] || indexed.current.get(id)?.revision !== revisions[id]);
+    if (!changed.length && (!complete || lastComplete.current === scopeKey)) return undefined;
+    const results = await mapConcurrent(changed, 4, async (id) => {
       if (signal?.aborted || version !== pollVersion.current) return undefined;
       // Share the initial request only. A foreground reload after a write
       // must always see fresh data and supersede any older poll.
@@ -199,17 +214,32 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
       if (!entry) continue;
       const { id, result, shared } = entry;
       if (!shared) applyScope(id, result);
-      if (result[0].status === 'fulfilled') snapshot.set(id, result[0].value);
+      indexed.current.delete(id);
+      if (result[0].status === 'fulfilled') {
+        const list = result[0].value;
+        snapshot.set(id, list);
+        // A shared load may have started before the revision was read.
+        // Both list and run state must be current before skipping future polls.
+        if (!shared && revisions[id] && result[1].status === 'fulfilled') {
+          indexed.current.set(id, { revision: revisions[id], ids: list.map((item) => item.id) });
+        }
+      }
     }
     // Never prune persisted baselines during startup or partial failures.
-    if (complete && results.length && results.every((entry) => entry?.result.every((part) => part.status === 'fulfilled'))) {
+    if (complete && scopes.length && results.every((entry) => entry?.result.every((part) => part.status === 'fulfilled'))) {
+      lastComplete.current = scopeKey;
+      const included = new Set(scopes);
+      for (const id of indexed.current.keys()) if (!included.has(id)) indexed.current.delete(id);
       const listed = new Set<string>();
       for (const list of snapshot.values()) for (const item of list) listed.add(item.id);
+      for (const [id, entry] of indexed.current) {
+        if (!snapshot.has(id)) for (const key of entry.ids) listed.add(key);
+      }
       for (const map of [snapshots.counts, snapshots.runs]) {
         for (const key of Object.keys(map)) if (!listed.has(key)) delete map[key];
       }
       for (const id of Object.keys(snapshots.unread)) {
-        if (!snapshot.has(id)) updateUnread(id, new Set());
+        if (!included.has(id)) updateUnread(id, new Set());
       }
     }
     persistSnapshots();

@@ -87,7 +87,8 @@ pub enum AgentRunEvent {
     },
     ToolResult {
         call_id: String,
-        result: ToolResult,
+        // Already sanitized, including lightweight image references for SSE replay.
+        result: Value,
     },
     ApprovalRequired {
         call_id: String,
@@ -822,7 +823,7 @@ async fn execute_tool_calls(
                 code: Some("PlanModeToolDisabled".to_string()),
                 details: None,
             };
-            persist_tool_result(
+            let result = persist_tool_result(
                 state,
                 prepared,
                 messages,
@@ -933,7 +934,7 @@ async fn execute_tool_calls(
         } else {
             result
         };
-        persist_tool_result(
+        let event_result = persist_tool_result(
             state,
             prepared,
             messages,
@@ -946,7 +947,7 @@ async fn execute_tool_calls(
             events,
             AgentRunEvent::ToolResult {
                 call_id: call.id.clone(),
-                result: result.clone(),
+                result: event_result,
             },
         )
         .await?;
@@ -1124,7 +1125,7 @@ pub(super) async fn persist_parallel_results(
         } else {
             result
         };
-        let message =
+        let (message, result) =
             store_tool_result(state, prepared, &call.id, &call.function.name, &result).await?;
         saved.push((index, message));
         emit(
@@ -1179,7 +1180,11 @@ fn append_progress_to_stdout(stdout: &mut String, notice: &str) {
 }
 
 fn format_task_plan_progress(plan: &TaskPlan) -> String {
-    let Some(index) = plan.plan.iter().position(|item| item.status != TaskPlanItemStatus::Completed) else {
+    let Some(index) = plan
+        .plan
+        .iter()
+        .position(|item| item.status != TaskPlanItemStatus::Completed)
+    else {
         return String::new();
     };
     let current = &plan.plan[index].step;
@@ -1746,10 +1751,10 @@ async fn persist_tool_result(
     call_id: &str,
     tool_name: &str,
     result: &ToolResult,
-) -> AppResult<()> {
-    let message = store_tool_result(state, prepared, call_id, tool_name, result).await?;
+) -> AppResult<Value> {
+    let (message, event) = store_tool_result(state, prepared, call_id, tool_name, result).await?;
     messages.push(message);
-    Ok(())
+    Ok(event)
 }
 
 async fn store_tool_result(
@@ -1758,7 +1763,7 @@ async fn store_tool_result(
     call_id: &str,
     tool_name: &str,
     result: &ToolResult,
-) -> AppResult<ChatMessage> {
+) -> AppResult<(ChatMessage, Value)> {
     // Persist and re-send a compact tool payload: drop volatile fields like
     // duration_ms and trim oversized stdout/stderr so prompt-cache tails stay smaller.
     let content = tool_result_content_for_message(tool_name, result);
@@ -1802,6 +1807,7 @@ async fn store_tool_result(
             )
             .await?;
     }
+    let event = tool_event_result(&tool_message, result);
     let mut message_for_llm = tool_message;
     // Persisted tool attachments remain file-backed, but the next chat
     // completion needs self-contained raster image data. Normalize only the
@@ -1812,7 +1818,37 @@ async fn store_tool_result(
         model_supports_multimodal(prepared),
     )
     .await?;
-    Ok(message_for_llm)
+    Ok((message_for_llm, event))
+}
+
+// Build the public projection before normalizing local paths for the model.
+// Replaying a tool result must never retain the original image bodies.
+fn tool_event_result(message: &ChatMessage, result: &ToolResult) -> Value {
+    let mut event = super::tool_result::sanitize_tool_result_for_llm(result);
+    if !message.attachments.is_empty() {
+        let previews = message
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(ordinal, image)| {
+                if matches!(image.source, crate::domain::ImageSource::Base64 { .. }) {
+                    let url = crate::storage::tool_image_url(
+                        message.conversation_id,
+                        message.id,
+                        ordinal,
+                    );
+                    serde_json::json!({
+                        "id": image.id, "name": image.name, "media_type": image.media_type,
+                        "is_mask": image.is_mask, "source_type": "url", "url": url
+                    })
+                } else {
+                    serde_json::json!(image)
+                }
+            })
+            .collect();
+        event["attachments"] = Value::Array(previews);
+    }
+    event
 }
 
 fn model_supports_multimodal(prepared: &PreparedChat) -> bool {
@@ -2111,6 +2147,37 @@ mod tests {
         let serialized = value.to_string();
         assert!(!serialized.contains("BASE64_PAYLOAD"));
         assert_eq!(value["structured_content"]["images"][0]["redacted"], true);
+    }
+
+    #[test]
+    fn streaming_image_results_only_replay_references() {
+        let image = json!({"id":"one","name":"a.png","media_type":"image/png","source_type":"base64","data":"ABCD".repeat(200_000)});
+        let message: ChatMessage = serde_json::from_value(json!({
+            "id":Uuid::new_v4(),"agent_id":Uuid::new_v4(),"conversation_id":Uuid::new_v4(),
+            "role":"tool","content":"ok","attachments":[image],"created_at":Utc::now()
+        }))
+        .unwrap();
+        let result = ToolResult::Completed {
+            stdout: "ok".into(),
+            stderr: String::new(),
+            exit_code: 0,
+            duration_ms: 0,
+            runtime: Some("builtin_read_images".into()),
+            cwd: None,
+            output_cursor: 0,
+            structured_content: Some(json!({"images":[image]})),
+            is_error: false,
+        };
+        let event = tool_event_result(&message, &result);
+        assert!(event.to_string().len() < 1024);
+        assert_eq!(
+            event["attachments"][0]["url"],
+            format!(
+                "/api/conversations/{}/messages/{}/images/0",
+                message.conversation_id, message.id
+            )
+        );
+        assert!(event["attachments"][0].get("data").is_none());
     }
 
     #[test]

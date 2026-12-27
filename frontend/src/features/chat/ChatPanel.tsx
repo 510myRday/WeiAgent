@@ -28,7 +28,7 @@ import type {
   ChatShortcutAction,
   ChatChannel,
 } from '../../types';
-import { listGroups, listChannels, deleteGroup, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage, saveQuickNote, readTask as readTaskRequest, runTask as runTaskRequest } from '../../api';
+import { readConversationRevisions, listGroups, listChannels, deleteGroup, cancelGroupTask, stopGroupConversation, retryGroupCoordinator, removeChannelQueuedMessage, steerChannelQueuedMessage, saveQuickNote, readTask as readTaskRequest, runTask as runTaskRequest } from '../../api';
 import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } from './GroupChat';
 import { approveToolCall, compressConversationContext } from '../../api';
 import { useGroupSync } from './useGroupSync';
@@ -594,7 +594,9 @@ export function ChatPanel({
     if (!ids.length) return;
     const controller = new AbortController();
     const stop = pollWhileVisible(async () => {
-      const snapshot = await refreshUnreadState(ids, agentsLoaded && !groupsLoading && !groupsError, controller.signal);
+      const revisions = await readConversationRevisions(controller.signal);
+      if (controller.signal.aborted) return;
+      const snapshot = await refreshUnreadState(ids, agentsLoaded && !groupsLoading && !groupsError, controller.signal, revisions);
       if (!controller.signal.aborted && snapshot) onActivitySnapshot?.(snapshot);
     }, 3000);
     return () => { controller.abort(); stop(); };

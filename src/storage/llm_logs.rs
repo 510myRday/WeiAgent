@@ -3,7 +3,7 @@ use std::path::Path;
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
@@ -233,7 +233,7 @@ fn now_parts() -> (String, i64) {
 pub struct LlmLogger {
     database: Arc<Database>,
     pub enabled: Arc<AtomicBool>,
-    writes_since_cleanup: AtomicUsize,
+    budget: Arc<Mutex<LogBudget>>,
     pending_writes: AtomicUsize,
     failed_writes: AtomicUsize,
     pending_notify: tokio::sync::Notify,
@@ -249,7 +249,7 @@ impl LlmLogger {
         Ok(Self {
             database,
             enabled: Arc::new(AtomicBool::new(enabled)),
-            writes_since_cleanup: AtomicUsize::new(0),
+            budget: Default::default(),
             pending_writes: AtomicUsize::new(0),
             failed_writes: AtomicUsize::new(0),
             pending_notify: tokio::sync::Notify::new(),
@@ -310,17 +310,16 @@ impl LlmLogger {
     }
 
     pub async fn write_log(&self, request: LlmLogRequest) -> AppResult<String> {
-        let id = self
-            .database
-            .call(move |conn| write_log_conn(conn, &request))
-            .await?;
-
-        let scheduled_cleanup =
-            (self.writes_since_cleanup.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(32);
-        if scheduled_cleanup && let Err(error) = self.database.call(cleanup_logs_conn).await {
-            tracing::warn!(%error, "failed to clean LLM logs");
-        }
-        Ok(id)
+        let budget = self.budget.clone();
+        self.database
+            .call(move |conn| {
+                // Always update the estimate in writer order, even if the caller goes away.
+                let mut budget = budget
+                    .lock()
+                    .map_err(|_| AppError::Database("log budget lock poisoned".into()))?;
+                write_log_conn(conn, &request, &mut budget)
+            })
+            .await
     }
 
     #[cfg(test)]
@@ -338,12 +337,6 @@ impl LlmLogger {
         filter: LlmLogListFilter,
     ) -> AppResult<LlmLogListPage> {
         self.database
-            .call(move |conn| {
-                cleanup_logs_conn(conn)?;
-                Ok(())
-            })
-            .await?;
-        self.database
             .read(move |conn| list_logs_page_conn(conn, offset, limit, filter))
             .await
     }
@@ -356,7 +349,8 @@ fn list_logs_page_conn(
     filter: LlmLogListFilter,
 ) -> AppResult<LlmLogListPage> {
     let limit = limit.clamp(1, MAX_LIST_LIMIT);
-    let (where_sql, bind) = build_filter_clause(&filter);
+    let cutoff = retention_cutoff_ms();
+    let (where_sql, bind) = build_filter_clause(&filter, cutoff);
 
     let summary = {
         let sql = format!(
@@ -407,7 +401,7 @@ fn list_logs_page_conn(
 
     let mut kind_filter = filter.clone();
     kind_filter.is_compaction = None;
-    let (kind_where, kind_bind) = build_filter_clause(&kind_filter);
+    let (kind_where, kind_bind) = build_filter_clause(&kind_filter, cutoff);
     let kind_summary = {
         let sql = format!(
             "SELECT COUNT(*),
@@ -458,7 +452,7 @@ fn list_logs_page_conn(
         status: None,
         is_compaction: filter.is_compaction,
     };
-    let (stats_where, stats_bind) = build_filter_clause(&stats_filter);
+    let (stats_where, stats_bind) = build_filter_clause(&stats_filter, cutoff);
     let agent_stats_sql = format!(
         "SELECT
                     agent_id,
@@ -548,7 +542,7 @@ impl LlmLogger {
 
     #[cfg(test)]
     pub(crate) async fn cleanup_logs_for_test(&self) -> AppResult<()> {
-        self.database.call(cleanup_logs_conn).await
+        self.database.call(cleanup_logs_conn).await.map(|_| ())
     }
 }
 
@@ -562,10 +556,10 @@ fn get_log_conn(conn: &Connection, log_id: &str) -> AppResult<LlmLogDetail> {
                         p.raw_request, p.raw_response
                  FROM llm_requests r
                  LEFT JOIN llm_payloads p ON p.request_id = r.id
-                 WHERE r.id = ?1",
+                 WHERE r.id = ?1 AND r.created_at_ms >= ?2",
     )?;
     let detail = stmt
-        .query_row(params![log_id], |row| {
+        .query_row(params![log_id, retention_cutoff_ms()], |row| {
             let mut entry = row_to_entry(row)?;
             let raw_request: Option<String> = row.get(18)?;
             let raw_response: Option<String> = row.get(19)?;
@@ -586,7 +580,22 @@ fn get_log_conn(conn: &Connection, log_id: &str) -> AppResult<LlmLogDetail> {
     Ok(detail)
 }
 
-fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<String> {
+// dbstat walks overflow pages, so measuring a large log on every insert
+// can monopolize the writer. Reconcile on the first write, every 32 writes,
+// after another connection commits, or when an insert approaches the limit.
+#[derive(Default)]
+struct LogBudget {
+    used: u64,
+    rows: usize,
+    data_version: Option<i64>,
+    writes: usize,
+}
+
+fn write_log_conn(
+    conn: &mut Connection,
+    request: &LlmLogRequest,
+    budget: &mut LogBudget,
+) -> AppResult<String> {
     let mut metrics = request.metrics.clone();
     let stored_response = request.payload.raw_response.as_deref().and_then(|raw| {
         // Native responses and assembled stream logs are already one JSON object.
@@ -625,11 +634,16 @@ fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<S
         .saturating_add(stored_response.as_deref().map(str::len).unwrap_or(0))
         .saturating_add(stored_error.as_deref().map(str::len).unwrap_or(0))
         .saturating_add(8 * 1024) as u64;
-    let mut used_bytes = log_budget_used_bytes(conn)?;
-    if used_bytes.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
-        cleanup_logs_conn(conn)?;
-        used_bytes = log_budget_used_bytes(conn)?;
+    let version = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+    if budget.data_version != Some(version)
+        || budget.writes >= 32
+        || budget.used.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES
+    {
+        (budget.used, budget.rows) = cleanup_logs_conn(conn)?;
+        budget.data_version = Some(version);
+        budget.writes = 0;
     }
+    let used_bytes = budget.used;
     if used_bytes.saturating_add(estimated_bytes) > MAX_DATABASE_BYTES {
         has_payload = false;
     }
@@ -646,6 +660,11 @@ fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<S
     let id = Uuid::new_v4().to_string();
     let (created_at, created_at_ms) = now_parts();
     let tx = conn.transaction()?;
+    // Eviction must roll back with a failed insert. The single writer keeps
+    // this count in sync between reconciliations, without a COUNT per log.
+    if budget.rows >= MAX_RETAINED_LOGS {
+        evict_oldest(&tx, 1)?;
+    }
     tx.execute(
         "INSERT INTO llm_requests (
             id, created_at, created_at_ms, agent_id, agent_name, conversation_id,
@@ -688,50 +707,55 @@ fn write_log_conn(conn: &mut Connection, request: &LlmLogRequest) -> AppResult<S
         )?;
     }
     tx.commit()?;
+    budget.used = used_bytes.saturating_add(estimated_bytes);
+    budget.rows = (budget.rows + 1).min(MAX_RETAINED_LOGS);
+    budget.writes += 1;
     Ok(id)
 }
 
-fn cleanup_logs_conn(conn: &mut Connection) -> AppResult<()> {
-    let cutoff_ms = Utc::now()
+fn retention_cutoff_ms() -> i64 {
+    Utc::now()
         .timestamp_millis()
-        .saturating_sub((MAX_RETAINED_DAYS as i64) * 24 * 60 * 60 * 1000);
-    let _ = conn.execute(
-        "DELETE FROM llm_requests WHERE created_at_ms < ?1",
-        params![cutoff_ms],
-    )? > 0;
+        .saturating_sub((MAX_RETAINED_DAYS as i64) * 24 * 60 * 60 * 1000)
+}
 
-    let count: i64 = conn.query_row("SELECT COUNT(*) FROM llm_requests", [], |row| row.get(0))?;
-    if count > MAX_RETAINED_LOGS as i64 {
-        let excess = count - MAX_RETAINED_LOGS as i64;
-        let _ = conn.execute(
+fn evict_oldest(conn: &Connection, limit: usize) -> AppResult<usize> {
+    Ok(conn
+        .prepare_cached(
             "DELETE FROM llm_requests WHERE id IN (
-                SELECT id FROM llm_requests
-                ORDER BY created_at_ms ASC, id ASC
-                LIMIT ?1
-            )",
-            params![excess],
-        )? > 0;
+             SELECT id FROM llm_requests ORDER BY created_at_ms ASC, id ASC LIMIT ?1
+         )",
+        )?
+        .execute([limit])?)
+}
+
+fn cleanup_logs_conn(conn: &mut Connection) -> AppResult<(u64, usize)> {
+    conn.execute(
+        "DELETE FROM llm_requests WHERE created_at_ms < ?1",
+        [retention_cutoff_ms()],
+    )?;
+
+    let mut count: usize =
+        conn.query_row("SELECT COUNT(*) FROM llm_requests", [], |row| row.get(0))?;
+    if count > MAX_RETAINED_LOGS {
+        count -= evict_oldest(conn, count - MAX_RETAINED_LOGS)?;
     }
 
     let target_bytes = MAX_DATABASE_BYTES * 9 / 10;
-    while log_budget_used_bytes(conn)? > target_bytes {
-        let removed = conn.execute(
-            "DELETE FROM llm_requests WHERE id IN (
-                SELECT id FROM llm_requests
-                ORDER BY created_at_ms ASC, id ASC
-                LIMIT 1000
-            )",
-            [],
-        )?;
+    let mut used = log_budget_used_bytes(conn)?;
+    while used > target_bytes && count > 0 {
+        // Estimate from the observed average size instead of dropping 1000
+        // rows even when a handful of large payloads crossed the threshold.
+        let excess = (used - target_bytes) * count as u64 / used;
+        let removed = evict_oldest(conn, (excess as usize).clamp(32, 1000))?;
         if removed == 0 {
             break;
         }
+        count = count.saturating_sub(removed);
+        used = log_budget_used_bytes(conn)?;
     }
-
-    conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")?;
-    // VACUUM rewrites the whole database and blocks the single writer. The
-    // next maintenance window can compact it without delaying a user write.
-    Ok(())
+    // SQLite auto-checkpoints the WAL. Do not force a checkpoint on reads.
+    Ok((used, count))
 }
 
 fn log_budget_used_bytes(conn: &Connection) -> AppResult<u64> {
@@ -803,9 +827,9 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<LlmLogEntry> {
     })
 }
 
-fn build_filter_clause(filter: &LlmLogListFilter) -> (String, Vec<String>) {
-    let mut clauses = Vec::new();
-    let mut params = Vec::new();
+fn build_filter_clause(filter: &LlmLogListFilter, cutoff: i64) -> (String, Vec<String>) {
+    let mut clauses = vec!["created_at_ms >= ?".to_string()];
+    let mut params = vec![cutoff.to_string()];
 
     if let Some(agent_id) = filter
         .agent_id
@@ -918,11 +942,7 @@ fn build_filter_clause(filter: &LlmLogListFilter) -> (String, Vec<String>) {
         params.push(if is_compaction { "1" } else { "0" }.to_string());
     }
 
-    if clauses.is_empty() {
-        (String::new(), params)
-    } else {
-        (format!("WHERE {}", clauses.join(" AND ")), params)
-    }
+    (format!("WHERE {}", clauses.join(" AND ")), params)
 }
 
 pub(crate) fn truncate_log_field(value: &str) -> String {
@@ -1808,6 +1828,19 @@ mod tests {
                 .unwrap();
         }
 
+        // Reading must hide expired rows without enqueueing cleanup on the writer.
+        assert_eq!(logger.list_logs(0, 10).await.unwrap().len(), 2);
+        assert!(matches!(
+            logger.get_log("00000000-0000-0000-0000-000000000000").await,
+            Err(AppError::NotFound)
+        ));
+        let stored: i64 = logger
+            .with_conn_for_test(|conn| {
+                Ok(conn.query_row("SELECT COUNT(*) FROM llm_requests", [], |r| r.get(0))?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(stored, 3);
         logger.cleanup_logs_for_test().await.unwrap();
 
         let (total, days): (i64, i64) = logger
@@ -1847,6 +1880,43 @@ mod tests {
     }
 
     #[test]
+    fn log_count_limit_is_atomic_between_budget_refreshes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::storage::db::SCHEMA_SQL).unwrap();
+        let (stamp, ms) = now_parts();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO llm_requests(id,created_at,created_at_ms,agent_name,provider_name,model_id)
+             SELECT printf('old-%05d',i),?2,?3+i,'a','p','m' FROM n",
+            params![MAX_RETAINED_LOGS, stamp, ms - MAX_RETAINED_LOGS as i64],
+        )
+        .unwrap();
+        let mut budget = LogBudget::default();
+        let failed = LlmLogRequest {
+            metrics: LlmLogMetrics {
+                input_tokens: Some(u64::MAX),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(write_log_conn(&mut conn, &failed, &mut budget).is_err());
+        for n in 0..=2 {
+            if n > 0 {
+                write_log_conn(&mut conn, &LlmLogRequest::default(), &mut budget).unwrap();
+            }
+            let (total, oldest): (usize, String) = conn
+                .query_row(
+                    "SELECT count(*), min(id) FILTER (WHERE id LIKE 'old-%') FROM llm_requests",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(total, MAX_RETAINED_LOGS);
+            assert_eq!(oldest, format!("old-{:05}", n + 1));
+        }
+    }
+
+    #[test]
     fn log_capacity_counts_only_log_tables_and_indexes() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(crate::storage::db::SCHEMA_SQL).unwrap();
@@ -1858,7 +1928,7 @@ mod tests {
             },
             ..Default::default()
         };
-        write_log_conn(&mut conn, &request).unwrap();
+        write_log_conn(&mut conn, &request, &mut LogBudget::default()).unwrap();
         let before = log_storage_bytes(&conn).unwrap();
         conn.execute_batch("CREATE TABLE unrelated_data(payload BLOB); INSERT INTO unrelated_data VALUES(zeroblob(2097152));").unwrap();
         assert_eq!(log_storage_bytes(&conn).unwrap(), before);
@@ -1882,7 +1952,7 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(write_log_conn(&mut conn, &request).is_err());
+        assert!(write_log_conn(&mut conn, &request, &mut LogBudget::default()).is_err());
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM llm_requests", [], |row| row.get(0))
             .unwrap();

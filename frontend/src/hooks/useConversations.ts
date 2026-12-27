@@ -7,6 +7,7 @@ import type {
   AgentRun,
   AgentRunPhase,
   ConversationUsage,
+  ConversationMessagePage,
   ChatShortcutAction,
   ContextCompactionEvent,
   ImageAttachment,
@@ -199,6 +200,23 @@ export function useConversations({
     sweepStaleToolStartTimes();
   }, []);
 
+  // Pages begin at a user turn. When a silent refresh overlaps a transcript
+  // expanded by the reader, replace only its tail and keep the older cursor.
+  const replaceTail = useCallback((page: ConversationMessagePage, items: UiMessageItem[]) => {
+    const first = page.messages[0];
+    const current = messagesRef.current;
+    const start = page.has_more && first?.role === 'user'
+      ? current.findIndex((item) => item.id === first.id && item.conversation_id === first.conversation_id)
+      : -1;
+    if (start > 0) {
+      setMessages([...current.slice(0, start), ...items]);
+      return;
+    }
+    setMessages(items);
+    olderMessagesCursorRef.current = page.next_cursor ?? '';
+    setHasOlderMessages(page.has_more);
+  }, []);
+
   const loadMessages = useCallback(async (conversationId: string, silent = false) => {
     if (foregroundRequestRef.current?.conversationId === conversationId
       && suppressNextLoadConversationIdRef.current !== conversationId) return false;
@@ -220,7 +238,7 @@ export function useConversations({
       olderMessagesCursorRef.current = '';
     }
     try {
-      const page = await readConversationMessages(conversationId, undefined, silent ? Math.max(80, messagesRef.current.length * 4) : 80);
+      const page = await readConversationMessages(conversationId, undefined, 80);
       if (requestId !== loadChatIdRef.current) return false;
       const sendStartedDuringLoad = sendGeneration !== sendRequestIdRef.current;
       if (sendStartedDuringLoad && silent) return false;
@@ -236,12 +254,13 @@ export function useConversations({
         // Do not let the caller resume a second stream over the active send.
         return false;
       }
-      if (!silent || JSON.stringify(messagesRef.current) !== JSON.stringify(nextMessages)) {
+      if (silent) replaceTail(page, nextMessages);
+      else {
         setMessages(nextMessages);
+        olderMessagesCursorRef.current = page.next_cursor ?? '';
+        setHasOlderMessages(page.has_more);
       }
       setConversationUsage(page.usage ?? EMPTY_USAGE);
-      olderMessagesCursorRef.current = page.next_cursor ?? '';
-      setHasOlderMessages(page.has_more);
       return true;
     } catch (cause) {
       if (requestId === loadChatIdRef.current) {
@@ -251,7 +270,7 @@ export function useConversations({
     } finally {
       if (requestId === loadChatIdRef.current) setIsLoadingChat(false);
     }
-  }, []);
+  }, [replaceTail]);
 
   const clearChat = useCallback(() => {
     ++loadChatIdRef.current;
@@ -696,10 +715,13 @@ export function useConversations({
           status: d.result.status,
           result: d.result,
         }));
-        if (d.result.runtime === 'builtin_read_images' || d.result.runtime === 'builtin_generate_image') {
+        // Older servers omit attachment references from tool events.
+        if (!d.result.attachments && (d.result.runtime === 'builtin_read_images' || d.result.runtime === 'builtin_generate_image')) {
+          const generation = sendRequestIdRef.current;
           const conversationId = activeStreamRef.current.conversationId;
           void readConversationMessages(conversationId)
             .then((page) => {
+              if (generation !== sendRequestIdRef.current) return;
               const readImagesTool = toUiMessageItems(page.messages)
                 .filter(isAssistantMessage)
                 .flatMap(listTools)
@@ -782,10 +804,15 @@ export function useConversations({
       await loadConversationsForAgent(agentId);
       if (agentId.startsWith('group:') && requestId === sendRequestIdRef.current) {
         const page = await readConversationMessages(run.conversation_id);
-        if (requestId === sendRequestIdRef.current) setMessages(toUiMessageItems(page.messages));
+        if (requestId === sendRequestIdRef.current) {
+          ++olderMessagesRequestIdRef.current;
+          setIsLoadingOlderMessages(false);
+          replaceTail(page, toUiMessageItems(page.messages));
+        }
       }
       try {
-        setConversationUsage(await readConversationUsage(run.conversation_id));
+        const usage = await readConversationUsage(run.conversation_id);
+        if (requestId === sendRequestIdRef.current) setConversationUsage(usage);
       } catch {
         // Usage refresh is best-effort: a failed request here must not break
         // the finished run, so keep the previous usage snapshot.
@@ -824,7 +851,7 @@ export function useConversations({
         setRunPhase('idle');
       }
     }
-  }, [setRunningConversationIds, flushPendingDelta, handleStreamEvent, loadConversationsForAgent, rememberRun, runInterruptedMessage]);
+  }, [replaceTail, setRunningConversationIds, flushPendingDelta, handleStreamEvent, loadConversationsForAgent, rememberRun, runInterruptedMessage]);
 
   const takeNextPendingMessage = useCallback((conversationId: string) => {
     const queue = pendingMessagesRef.current;

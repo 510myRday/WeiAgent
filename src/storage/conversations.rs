@@ -19,19 +19,21 @@ impl Store {
     }
 
     pub async fn list_conversations(&self, agent_id: Uuid) -> AppResult<Vec<Conversation>> {
-        self.ensure_agent_exists(agent_id).await?;
         self.database
-            .read(move |conn| conversation_db::list_conversations_conn(conn, agent_id))
+            .read(move |conn| conversation_db::list_conversations_conn(conn, agent_id, false))
             .await
     }
 
     pub async fn list_conversation_ids(&self, agent_id: Uuid) -> AppResult<Vec<Uuid>> {
-        Ok(self
-            .list_conversations(agent_id)
-            .await?
-            .into_iter()
-            .map(|conversation| conversation.id)
-            .collect())
+        self.database
+            .read(move |conn| conversation_db::list_ids_conn(conn, agent_id, false))
+            .await
+    }
+
+    pub async fn list_group_conversation_ids(&self, group_id: Uuid) -> AppResult<Vec<Uuid>> {
+        self.database
+            .read(move |conn| conversation_db::list_ids_conn(conn, group_id, true))
+            .await
     }
 
     pub async fn get_conversation(&self, id: Uuid) -> AppResult<Conversation> {
@@ -149,10 +151,17 @@ impl Store {
         conversation_id: Uuid,
         before: Option<Uuid>,
         limit: usize,
+        lazy_tools: bool,
     ) -> AppResult<ConversationMessagePage> {
         self.database
             .read(move |conn| {
-                conversation_db::read_message_page_conn(conn, conversation_id, before, limit)
+                conversation_db::read_message_page_conn(
+                    conn,
+                    conversation_id,
+                    before,
+                    limit,
+                    lazy_tools,
+                )
             })
             .await
     }

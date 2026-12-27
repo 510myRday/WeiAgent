@@ -41,6 +41,49 @@ pub struct RemoteAssetQuery {
     proxy_url: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ToolImageQuery {
+    max_edge: Option<u32>,
+}
+
+pub async fn read_tool_image(
+    State(state): State<AppState>,
+    axum::extract::Path((conversation, message, ordinal)): axum::extract::Path<(
+        uuid::Uuid,
+        uuid::Uuid,
+        u32,
+    )>,
+    Query(query): Query<ToolImageQuery>,
+) -> AppResult<Response> {
+    let permit = THUMBNAIL_SLOTS
+        .acquire()
+        .await
+        .map_err(|error| AppError::Process(error.to_string()))?;
+    let bytes = state
+        .store
+        .tool_image(conversation, message, ordinal)
+        .await?;
+    if bytes.len() as u64 > MAX_INLINE_ASSET_BYTES {
+        return Err(AppError::BadRequest(
+            "tool image exceeds the inline display limit".into(),
+        ));
+    }
+    let (bytes, content_type) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let name = match image::guess_format(&bytes) {
+            Ok(ImageFormat::Png) => "image.png",
+            Ok(ImageFormat::Jpeg) => "image.jpg",
+            Ok(ImageFormat::WebP) => "image.webp",
+            Ok(ImageFormat::Gif) => "image.gif",
+            _ => return Err(AppError::BadRequest("unsupported tool image".into())),
+        };
+        prepare_local_image(Path::new(name), bytes, normalize_max_edge(query.max_edge))
+    })
+    .await
+    .map_err(|error| AppError::Process(error.to_string()))??;
+    inline_response(bytes, content_type, None)
+}
+
 pub async fn read_local_asset(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -109,15 +152,28 @@ pub async fn read_local_asset(
     })
     .await
     .map_err(|error| AppError::Process(error.to_string()))??;
+    inline_response(bytes, content_type, Some(etag))
+}
+
+fn inline_response(
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    etag: Option<String>,
+) -> AppResult<Response> {
     let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, bytes.len())
         .header(header::CONTENT_DISPOSITION, "inline")
-        .header(header::CACHE_CONTROL, "private, no-cache")
-        .header(header::ETAG, etag)
         .header("x-content-type-options", "nosniff")
         .header("referrer-policy", "no-referrer");
+    response = if let Some(etag) = etag {
+        response
+            .header(header::CACHE_CONTROL, "private, no-cache")
+            .header(header::ETAG, etag)
+    } else {
+        response.header(header::CACHE_CONTROL, "private, no-store")
+    };
     if content_type == "image/svg+xml" {
         // SVGs may be opened directly from the asset endpoint. Sandboxing the
         // response prevents embedded scripts while still rendering inside <img>.

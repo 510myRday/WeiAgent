@@ -244,14 +244,16 @@ impl Store {
     ) -> AppResult<Vec<QuickNote>> {
         self.database
             .read(move |conn| {
-                // Match literal text in the full note, returning only a card preview.
-                let mut stmt = conn.prepare(
+                // Keep the equality visible to SQLite so a small group can
+                // seek directly into idx_memos_group even with many other notes.
+                let group = if ungrouped || group_id.is_some() { "group_id IS ?4" } else { "?4 IS NULL" };
+                let mut stmt = conn.prepare_cached(&format!(
                     "SELECT id, title, substr(content, 1, 400), created_at, updated_at, version, group_id
-                 FROM quick_notes WHERE (?4 IS NULL OR group_id=?4) AND (NOT ?5 OR group_id IS NULL) AND (?1 = '' OR instr(lower(title), lower(?1)) > 0
-                     OR instr(lower(content), lower(?1)) > 0)
-                 ORDER BY updated_at DESC, id DESC LIMIT ?2 OFFSET ?3",
-                )?;
-                let rows = stmt.query_map(params![search.trim(), limit, offset,group_id.map(|v|v.to_string()),ungrouped], note)?;
+                     FROM quick_notes WHERE {group} AND (?1 = '' OR instr(lower(title), lower(?1)) > 0
+                         OR instr(lower(content), lower(?1)) > 0)
+                     ORDER BY updated_at DESC, id DESC LIMIT ?2 OFFSET ?3"
+                ))?;
+                let rows = stmt.query_map(params![search.trim(), limit, offset, group_id.map(|v| v.to_string())], note)?;
                 rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
             })
             .await

@@ -99,3 +99,17 @@ describe('image attachment helpers', () => {
     await expect(materializeImageAttachment(uploaded)).resolves.toBe(uploaded);
   });
 });
+
+it('loads tool image previews through the protected route and never authenticates remote URLs', async () => {
+  const id = '11111111-1111-1111-1111-111111111111';
+  const url = `/api/conversations/${id}/messages/${id}/images/1`;
+  const tool: ImageAttachment = { id, name: 'shot.png', media_type: 'image/png', source_type: 'url', url };
+  const fetchMock = vi.fn(async () => new Response(new Uint8Array([1, 2, 3])));
+  vi.stubGlobal('fetch', fetchMock);
+  expect(attachmentImageUrl(tool, { max_edge: 600 })).toBe(`${url}?max_edge=600`);
+  await expect(materializeImageAttachment(tool)).resolves.toMatchObject({ source_type: 'base64', data: 'AQID' });
+  expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({ credentials: 'same-origin' }));
+  const external = { ...tool, url: `https://example.test${url}` };
+  await expect(materializeImageAttachment(external)).resolves.toBe(external);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});

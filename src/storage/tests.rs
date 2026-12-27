@@ -1684,7 +1684,7 @@ async fn paginates_messages_on_user_turn_boundaries() {
         .unwrap();
 
     let latest = store
-        .read_conversation_message_page(conversation.id, None, 5)
+        .read_conversation_message_page(conversation.id, None, 5, false)
         .await
         .unwrap();
     assert_eq!(latest.messages.len(), 6);
@@ -1692,7 +1692,7 @@ async fn paginates_messages_on_user_turn_boundaries() {
     assert!(latest.has_more);
 
     let older = store
-        .read_conversation_message_page(conversation.id, latest.next_cursor, 5)
+        .read_conversation_message_page(conversation.id, latest.next_cursor, 5, false)
         .await
         .unwrap();
     assert_eq!(older.messages.len(), 6);
@@ -2256,7 +2256,7 @@ async fn compaction_marker_updates_conversation_usage_until_next_model_turn() {
     );
     assert_eq!(
         store
-            .read_conversation_message_page(conversation.id, None, 50)
+            .read_conversation_message_page(conversation.id, None, 50, false)
             .await
             .unwrap()
             .usage
@@ -2298,6 +2298,11 @@ fn storage_indexes_and_channel_media_columns_survive_reopen() {
     let expected_indexes = [
         "idx_conversation_messages_user_seq",
         "idx_conversation_messages_snapshot_seq",
+        "idx_conversation_attachments",
+        "idx_message_image_digest",
+        "idx_assistant_message_time",
+        "idx_task_runs_running",
+        "idx_task_runs_conversation",
         "idx_llm_requests_created_at_ms",
         "idx_conversations_agent_list",
         "idx_group_dispatch_child",
@@ -2502,4 +2507,184 @@ async fn coding_agent_thread_bindings_can_be_read_updated_and_deleted() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn shared_image_bodies_and_revision_tokens_follow_committed_message_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path()).await.unwrap();
+    let agent = store.list_agents().await.unwrap()[0].id;
+    let key = agent.to_string();
+    let initial = store.conversation_revisions(vec![]).await.unwrap();
+    let id = store
+        .create_conversation(agent, CreateConversationRequest { title: None })
+        .await
+        .unwrap()
+        .id;
+    let created = store.conversation_revisions(vec![]).await.unwrap();
+    assert_ne!(initial[&key], created[&key]);
+    assert_ne!(
+        created[&key],
+        store
+            .conversation_revisions(vec![(id, Uuid::new_v4())])
+            .await
+            .unwrap()[&key]
+    );
+    let first: ChatMessage = serde_json::from_value(serde_json::json!({
+        "id":Uuid::new_v4(),"agent_id":agent,"conversation_id":id,"role":"user","content":"image",
+        "created_at":Utc::now(),"attachments":[{"id":"photo","name":"image.png","media_type":"image/png",
+        "source_type":"base64","data":"AQID".repeat(100_000)}]
+    })).unwrap();
+    let mut second = first.clone();
+    second.id = Uuid::new_v4();
+    second.role = ChatRole::Tool;
+    let counts = || {
+        store.database.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT (SELECT count(*) FROM image_blobs), (SELECT count(*) FROM message_image_refs)",
+                [],
+                |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)),
+            )?)
+        })
+    };
+    assert!(
+        store
+            .append_conversation_messages(id, &[first.clone(), first.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(counts().await.unwrap(), (0, 0));
+    assert_eq!(store.conversation_revisions(vec![]).await.unwrap(), created);
+    store
+        .append_conversation_messages(id, &[first.clone(), second.clone()])
+        .await
+        .unwrap();
+    assert_eq!(counts().await.unwrap(), (1, 2));
+    assert_ne!(store.conversation_revisions(vec![]).await.unwrap(), created);
+    second.attachments.clear();
+    store.upsert_conversation_message(id, second).await.unwrap();
+    assert_eq!(counts().await.unwrap(), (1, 1));
+    assert_eq!(
+        store
+            .matching_images(id, ["photo".into()].into_iter().collect())
+            .await
+            .unwrap(),
+        first.attachments
+    );
+    let reopened = Store::new(dir.path()).await.unwrap();
+    assert_eq!(
+        reopened.read_conversation_messages(id).await.unwrap()[0],
+        first
+    );
+    let before = reopened.conversation_revisions(vec![]).await.unwrap();
+    reopened.delete_conversation(id).await.unwrap();
+    assert_ne!(store.conversation_revisions(vec![]).await.unwrap(), before);
+    assert_eq!(counts().await.unwrap(), (0, 0));
+}
+
+#[tokio::test]
+async fn older_heartbeat_previews_do_not_drift_with_newer_replies() {
+    use crate::domain::scheduling::ExecutionPage;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path()).await.unwrap();
+    let agent = store.list_agents().await.unwrap()[0].id;
+    let id = store
+        .create_conversation(agent, CreateConversationRequest { title: None })
+        .await
+        .unwrap()
+        .id;
+    store
+        .database
+        .call(move |conn| {
+            let start = Utc::now();
+            for i in 0..3 {
+                let at = start + chrono::Duration::minutes(i);
+                let end = at + chrono::Duration::seconds(30);
+                let message: ChatMessage = serde_json::from_value(serde_json::json!({
+                    "id":Uuid::new_v4(),"agent_id":agent,"conversation_id":id,"role":"assistant",
+                    "content":format!("reply {i}"),"created_at":at
+                }))?;
+                conversation_db::append_messages_conn(conn, id, &[message])?;
+                conn.execute(
+                    "INSERT INTO conversation_heartbeat_executions
+                (id,conversation_id,scheduled_at,started_at,finished_at,status)
+                VALUES(?1,?2,?3,?3,?4,'completed')",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        id.to_string(),
+                        at.to_rfc3339(),
+                        end.to_rfc3339()
+                    ],
+                )?;
+            }
+            let latest = scheduling::list_heartbeat_executions_conn(
+                conn,
+                id,
+                ExecutionPage {
+                    before: None,
+                    limit: Some(1),
+                },
+            )?;
+            let earlier = scheduling::list_heartbeat_executions_conn(
+                conn,
+                id,
+                ExecutionPage {
+                    before: Some(latest[0].id),
+                    limit: Some(2),
+                },
+            )?;
+            assert_eq!(latest[0].output_preview.as_deref(), Some("reply 2"));
+            assert_eq!(earlier[0].output_preview.as_deref(), Some("reply 1"));
+            assert_eq!(earlier[1].output_preview.as_deref(), Some("reply 0"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn large_history_reads_only_the_requested_tail_and_reuses_repair_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path()).await.unwrap();
+    let agent = store.list_agents().await.unwrap()[0].id;
+    let id = store
+        .create_conversation(agent, CreateConversationRequest { title: None })
+        .await
+        .unwrap()
+        .id;
+    store.database.call(move |conn| {
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+             INSERT INTO conversation_messages
+                (id,conversation_id,agent_id,role,content,status,created_at,tool_calls_json,tool_call_id)
+             SELECT printf('00000000-0000-0000-0000-%012d',i), ?1, ?2,
+                CASE i%4 WHEN 1 THEN 'user' WHEN 3 THEN 'tool' ELSE 'assistant' END, 'ok', 'done', ?3,
+                CASE WHEN i%4=2 THEN json_array(json_object('id',cast(i as text))) END,
+                CASE WHEN i%4=3 THEN cast(i-1 as text) END FROM n",
+            params![id.to_string(), agent.to_string(), Utc::now().to_rfc3339()],
+        )?;
+        conn.execute("UPDATE conversations SET message_count=20000 WHERE id=?1", [id.to_string()])?;
+        conversation_db::repair_incomplete_tool_calls_conn(conn, id)?;
+        // Even an empty image history should not visit 20,000 message rows.
+        let mut stmt = conn.prepare(conversation_attachments::RECENT_IMAGES_SQL)?;
+        assert!(stmt.query([id.to_string()])?.next()?.is_none());
+        assert!(stmt.get_status(rusqlite::StatementStatus::VmStep) < 100);
+        drop(stmt);
+        let checked: i64 = conn.query_row(
+            "SELECT checked_seq FROM conversation_repair_progress WHERE conversation_id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )?;
+        assert_eq!(checked, 20000);
+        conversation_db::repair_incomplete_tool_calls_conn(conn, id)?;
+        let page = conversation_db::read_message_page_conn(conn, id, None, 80, true)?;
+        assert_eq!(page.messages.len(), 80);
+        let older = conversation_db::read_message_page_conn(conn, id, page.next_cursor, 80, true)?;
+        assert_eq!(older.messages.len(), 80);
+        assert_eq!(
+            older.messages.last().unwrap().id.to_string(),
+            "00000000-0000-0000-0000-000000019920"
+        );
+        Ok(())
+    }).await.unwrap();
 }

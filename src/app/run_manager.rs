@@ -288,6 +288,13 @@ impl RunManager {
             .ok_or(AppError::NotFound)
     }
 
+    pub fn active_run_ids(&self) -> Vec<(Uuid, Uuid)> {
+        self.active_by_conversation
+            .iter()
+            .map(|entry| (*entry.key(), *entry.value()))
+            .collect()
+    }
+
     pub fn active_for_conversation(&self, conversation_id: Uuid) -> Option<AgentRun> {
         let run_id = *self.active_by_conversation.get(&conversation_id)?;
         self.get(run_id).ok()
@@ -464,7 +471,7 @@ fn run_event_size(event: &AgentRunEvent) -> usize {
         } => call_id.len() + name.len() + estimate_json_bytes(arguments),
         AgentRunEvent::ToolCallStarted { call_id, name, .. } => call_id.len() + name.len(),
         AgentRunEvent::ToolCallArgsDelta { call_id, arguments } => call_id.len() + arguments.len(),
-        AgentRunEvent::ToolResult { call_id, result } => call_id.len() + tool_result_size(result),
+        AgentRunEvent::ToolResult { call_id, result } => call_id.len() + estimate_json_bytes(result),
         AgentRunEvent::ApprovalRequired {
             call_id,
             command,
@@ -509,59 +516,6 @@ fn estimate_json_bytes(value: &serde_json::Value) -> usize {
                 .sum::<usize>()
         }
     }
-}
-
-fn tool_result_size(result: &crate::domain::ToolResult) -> usize {
-    use crate::domain::ToolResult;
-    const FIXED_OVERHEAD: usize = 64;
-    FIXED_OVERHEAD
-        + match result {
-            ToolResult::Completed {
-                stdout,
-                stderr,
-                runtime,
-                cwd,
-                structured_content,
-                ..
-            } => {
-                stdout.len()
-                    + stderr.len()
-                    + runtime.as_deref().map_or(0, str::len)
-                    + cwd.as_ref().map_or(0, String::len)
-                    + structured_content.as_ref().map_or(0, estimate_json_bytes)
-            }
-            ToolResult::Running {
-                process_id,
-                message,
-                stdout,
-                stderr,
-                runtime,
-                cwd,
-                ..
-            } => {
-                process_id.len()
-                    + message.len()
-                    + stdout.len()
-                    + stderr.len()
-                    + cwd.as_ref().map_or(0, String::len)
-                    + runtime.as_deref().map_or(0, str::len)
-            }
-            ToolResult::Blocked {
-                reason,
-                code,
-                details,
-            } => {
-                reason.len()
-                    + code.as_ref().map_or(0, String::len)
-                    + details.as_ref().map_or(0, estimate_json_bytes)
-            }
-            ToolResult::Rejected { reason } | ToolResult::Interrupted { reason } => reason.len(),
-            ToolResult::PendingApproval {
-                command,
-                approval_id,
-            } => command.len() + approval_id.len(),
-            ToolResult::Error { message } => message.len(),
-        }
 }
 
 fn phase_name(phase: AgentRunPhase) -> &'static str {

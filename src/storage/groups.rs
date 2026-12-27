@@ -195,14 +195,14 @@ impl Store {
             .read(move |conn| {
                 let start = dispatch_start(conn, id, start)?;
                 let mut stmt = conn.prepare_cached(
-                    "SELECT attachments_json FROM conversation_messages WHERE conversation_id = ?1
+                    "SELECT attachments_json,id FROM conversation_messages WHERE conversation_id = ?1
                  AND seq >= ?2 AND role = 'assistant' AND attachments_json <> '[]' ORDER BY seq",
                 )?;
                 let mut rows = stmt.query(params![id.to_string(), start])?;
                 let mut images = Vec::new();
                 while let Some(row) = rows.next()? {
                     let json = text_column(row, 0)?;
-                    images.extend(serde_json::from_str::<Vec<ImageAttachment>>(json)?);
+                    images.extend(super::image_blobs::read_images(conn, text_column(row, 1)?, json)?);
                 }
                 Ok(images)
             })
@@ -426,12 +426,31 @@ impl Store {
     }
 
     pub async fn list_group_conversations(&self, group_id: Uuid) -> AppResult<Vec<Conversation>> {
-        self.get_group(group_id).await?;
-        self.database.read(move |conn| {
-            let mut stmt = conn.prepare("SELECT c.conversation_id FROM group_conversations c JOIN conversations v ON v.id=c.conversation_id WHERE c.group_id=?1 ORDER BY v.is_pinned DESC,v.updated_at DESC")?;
-            let ids = stmt.query_map([group_id.to_string()], |r| r.get::<_,String>(0))?;
-            ids.map(|id| conversation_db::get_conversation_conn(conn, Uuid::parse_str(&id?).map_err(|e| AppError::Database(e.to_string()))?)).collect()
-        }).await
+        self.database
+            .read(move |conn| conversation_db::list_conversations_conn(conn, group_id, true))
+            .await
+    }
+
+    pub async fn active_dispatch_counts(
+        &self,
+        by_group: bool,
+    ) -> AppResult<std::collections::HashMap<Uuid, usize>> {
+        self.database
+            .read(move |conn| {
+                let key = if by_group { "g.group_id" } else { "d.conversation_id" };
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT {key}, COUNT(*) FROM group_dispatches d
+                     JOIN group_conversations g ON g.conversation_id=d.conversation_id
+                     WHERE json_extract(d.payload,'$.status') IN ('queued','running','replied','processing')
+                     GROUP BY {key}"
+                ))?;
+                let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?;
+                rows.map(|row| {
+                    let (key, count) = row?;
+                    Ok((super::sql_util::parse_uuid(&key, "scope")?, count))
+                }).collect()
+            })
+            .await
     }
 
     pub async fn insert_group_dispatch(&self, dispatch: GroupDispatch) -> AppResult<()> {
@@ -451,11 +470,21 @@ impl Store {
         &self,
         conversation_id: Option<Uuid>,
     ) -> AppResult<Vec<GroupDispatch>> {
-        self.database.read(move |conn| {
-            let mut stmt = conn.prepare("SELECT payload FROM group_dispatches WHERE (?1 IS NULL OR conversation_id=?1) ORDER BY rowid")?;
-            let rows = stmt.query_map([conversation_id.map(|id|id.to_string())], |r| r.get::<_, String>(0))?;
-            rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
-        }).await
+        self.database
+            .read(move |conn| {
+                let sql = if conversation_id.is_some() {
+                    "SELECT payload FROM group_dispatches WHERE conversation_id=?1 ORDER BY rowid"
+                } else {
+                    "SELECT payload FROM group_dispatches ORDER BY rowid"
+                };
+                let mut stmt = conn.prepare_cached(sql)?;
+                let rows = stmt.query_map(
+                    rusqlite::params_from_iter(conversation_id.map(|id| id.to_string())),
+                    |r| r.get::<_, String>(0),
+                )?;
+                rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+            })
+            .await
     }
 
     pub async fn latest_group_dispatch_child(

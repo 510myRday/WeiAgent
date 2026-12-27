@@ -30,6 +30,15 @@ function conversationScopePath(scopeId: string): string {
     : `/api/agents/${encodeURIComponent(scopeId)}`;
 }
 
+export async function readConversationRevisions(signal?: AbortSignal): Promise<Record<string, string>> {
+  try {
+    return await request<Record<string, string>>('/api/conversations/revisions', { signal, cache: 'no-store' });
+  } catch {
+    // An older server or a failed revision lookup must never suppress updates.
+    return {};
+  }
+}
+
 export function listConversations(agentId: string): Promise<Conversation[]> {
   return request<Conversation[]>(`${conversationScopePath(agentId)}/conversations`);
 }
@@ -80,7 +89,7 @@ export function readConversationMessages(
   before?: string,
   limit = 80,
 ): Promise<ConversationMessagePage> {
-  const query = new URLSearchParams({ limit: String(limit) });
+  const query = new URLSearchParams({ limit: String(limit), lazy_tool_images: 'true' });
   if (before) query.set('before', before);
   return request(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/page?${query}`,
@@ -171,6 +180,13 @@ export function saveGroup(payload: Pick<ChatGroup, 'name' | 'coordinator_agent_i
 
 export function deleteGroup(id: string): Promise<void> {
   return request(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function readGroupSync(conversationId: string) {
+  return request<Pick<Conversation, 'updated_at' | 'message_count'> & {
+    revision: string;
+    run: AgentRun | null;
+  }>(`/api/conversations/${encodeURIComponent(conversationId)}/group-sync`, { cache: 'no-store' });
 }
 
 export function readGroupTasks(conversationId: string): Promise<GroupDispatch[]> {

@@ -74,6 +74,10 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             "/api/channels/{id}/inbound/{key}",
             delete(channels::remove_inbound),
         )
+        .route(
+            "/api/conversations/revisions",
+            get(conversations::revisions),
+        )
         .route("/api/groups", get(groups::list).post(groups::create))
         .route(
             "/api/groups/{group_id}",
@@ -84,6 +88,10 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
             get(groups::conversations).post(groups::create_conversation),
         )
         .route("/api/groups/{group_id}/runs", get(groups::runs))
+        .route(
+            "/api/conversations/{conversation_id}/group-sync",
+            get(groups::sync),
+        )
         .route(
             "/api/conversations/{conversation_id}/group-tasks",
             get(groups::tasks),
@@ -230,6 +238,10 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
         .route(
             "/api/conversations/{conversation_id}/messages/page",
             get(conversations::read_conversation_message_page),
+        )
+        .route(
+            "/api/conversations/{conversation_id}/messages/{message_id}/images/{ordinal}",
+            get(assets::read_tool_image),
         )
         .route(
             "/api/conversations/{conversation_id}/usage",

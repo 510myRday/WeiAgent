@@ -166,22 +166,42 @@ pub(super) fn sanitize_stored_tool_content(content: &str) -> String {
 
 fn sanitize_structured_content(content: &Value) -> Value {
     let sanitized = if let Some(object) = content.as_object() {
-        let mut object = object.clone();
-        if let Some(images) = object.get_mut("images").and_then(Value::as_array_mut) {
-            for image in images {
-                if let Some(image_object) = image.as_object_mut() {
-                    // ImageAttachment flattens ImageSource, so Base64 data is
-                    // stored beside source_type rather than under source.
-                    image_object.remove("data");
-                    if let Some(source) = image_object
-                        .get_mut("source")
-                        .and_then(Value::as_object_mut)
-                    {
-                        source.remove("data");
+        // Do not clone megabytes of base64 just to remove them immediately.
+        let mut object: serde_json::Map<String, Value> = object
+            .iter()
+            .filter(|(key, value)| key.as_str() != "images" || !value.is_array())
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if let Some(images) = content.get("images").and_then(Value::as_array) {
+            let previews = images
+                .iter()
+                .map(|image| {
+                    let Some(fields) = image.as_object() else {
+                        return image.clone();
+                    };
+                    let mut preview = serde_json::Map::new();
+                    for (key, value) in fields {
+                        if key == "data" {
+                            continue;
+                        }
+                        if key == "source"
+                            && let Some(source) = value.as_object()
+                        {
+                            let source = source
+                                .iter()
+                                .filter(|(k, _)| k.as_str() != "data")
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            preview.insert(key.clone(), Value::Object(source));
+                        } else {
+                            preview.insert(key.clone(), value.clone());
+                        }
                     }
-                    image_object.insert("redacted".to_string(), Value::Bool(true));
-                }
-            }
+                    preview.insert("redacted".into(), Value::Bool(true));
+                    Value::Object(preview)
+                })
+                .collect();
+            object.insert("images".into(), Value::Array(previews));
         }
         Value::Object(object)
     } else {

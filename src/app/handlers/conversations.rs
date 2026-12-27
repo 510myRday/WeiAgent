@@ -19,7 +19,6 @@ use crate::{
             normalize_attachments_for_llm, prepare_chat, prepare_chat_context, validate_attachments,
         },
         run_manager::{SequencedRunEvent, SteerMessage},
-        tool_result::sanitize_tool_result_for_llm,
     },
     domain::{
         AgentRun, AgentRunStatus, ChatMessage, ChatMessageStatus, ChatRole, ChatSystemEvent,
@@ -46,6 +45,17 @@ fn request_options(
         on_retry: None,
         is_compaction: false,
     }
+}
+
+pub async fn revisions(
+    State(state): State<AppState>,
+) -> AppResult<Json<std::collections::HashMap<String, String>>> {
+    Ok(Json(
+        state
+            .store
+            .conversation_revisions(state.run_manager.active_run_ids())
+            .await?,
+    ))
 }
 
 pub async fn list_conversations(
@@ -247,6 +257,7 @@ pub async fn read_conversation_message_page(
                 conversation_id,
                 query.before,
                 query.limit.unwrap_or(80).clamp(20, 200),
+                query.lazy_tool_images,
             )
             .await?,
     ))
@@ -354,6 +365,8 @@ pub async fn read_task_plans(
 
 #[derive(Debug, Deserialize)]
 pub struct ConversationMessagesQuery {
+    #[serde(default)]
+    lazy_tool_images: bool,
     before: Option<Uuid>,
     limit: Option<usize>,
 }
@@ -881,7 +894,7 @@ fn agent_event_to_sse(event: &AgentRunEvent) -> Event {
             "tool_result",
             &serde_json::json!({
                 "call_id": call_id,
-                "result": sanitize_tool_result_for_llm(result),
+                "result": result,
             }),
         ),
         AgentRunEvent::PlanModeInteraction { call_id, arguments } => json_event(

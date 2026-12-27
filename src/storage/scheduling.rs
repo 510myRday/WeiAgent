@@ -414,7 +414,9 @@ const EXECUTION_COLUMNS: &str = "e.id, e.task_id, c.agent_id, gc.group_id, e.con
         ELSE cm.content END
      FROM conversation_messages cm
      WHERE cm.conversation_id = e.conversation_id AND cm.role = 'assistant'
-     ORDER BY cm.seq DESC LIMIT 1) AS output_preview";
+       AND cm.created_at >= COALESCE(e.started_at,e.scheduled_at)
+       AND cm.created_at <= COALESCE(e.finished_at,'9999')
+     ORDER BY cm.created_at DESC, cm.seq DESC LIMIT 1) AS output_preview";
 const HEARTBEAT_COLUMNS: &str = "conversation_id, agent_id, interval_seconds, prompt, enabled, next_fire_at, pending, last_run_at, last_status, last_error";
 const HEARTBEAT_EXECUTION_COLUMNS: &str = "e.id, e.conversation_id, e.scheduled_at, e.started_at, e.finished_at, e.status, e.error, e.trigger_type, e.agent_name, e.provider_name, e.model_id,
     (SELECT CASE WHEN length(cm.content) > 360
@@ -422,8 +424,9 @@ const HEARTBEAT_EXECUTION_COLUMNS: &str = "e.id, e.conversation_id, e.scheduled_
         ELSE cm.content END
      FROM conversation_messages cm
      WHERE cm.conversation_id = e.conversation_id AND cm.role = 'assistant'
-       AND cm.created_at >= e.started_at
-     ORDER BY cm.seq DESC LIMIT 1) AS output_preview";
+       AND cm.created_at >= COALESCE(e.started_at,e.scheduled_at)
+       AND cm.created_at <= COALESCE(e.finished_at,'9999')
+     ORDER BY cm.created_at DESC, cm.seq DESC LIMIT 1) AS output_preview";
 
 pub(crate) fn list_tasks_conn(conn: &Connection) -> AppResult<Vec<ScheduledTask>> {
     let mut statement = conn.prepare(&format!("SELECT {TASK_COLUMNS} FROM scheduled_tasks ORDER BY enabled DESC, next_run_at ASC, created_at DESC"))?;
@@ -540,13 +543,18 @@ pub(crate) fn list_executions_conn(
     page: ExecutionPage,
 ) -> AppResult<Vec<ScheduledTaskExecution>> {
     // Route historical runs by their conversation even after the executor changes.
-    let mut statement = conn.prepare(&format!(
+    let cursor = if page.before.is_some() {
+        "AND (e.scheduled_at, e.id) < (
+             SELECT scheduled_at, id FROM scheduled_task_executions WHERE task_id = ?1 AND id = ?2
+         )"
+    } else {
+        ""
+    };
+    let mut statement = conn.prepare_cached(&format!(
         "SELECT {EXECUTION_COLUMNS} FROM scheduled_task_executions e
          JOIN conversations c ON c.id = e.conversation_id
          LEFT JOIN group_conversations gc ON gc.conversation_id = e.conversation_id
-         WHERE e.task_id = ?1 AND (?2 IS NULL OR (e.scheduled_at, e.id) < (
-             SELECT scheduled_at, id FROM scheduled_task_executions WHERE task_id = ?1 AND id = ?2
-         ))
+         WHERE e.task_id = ?1 {cursor}
          ORDER BY e.scheduled_at DESC, e.id DESC LIMIT ?3"
     ))?;
     let rows = statement.query_map(
@@ -565,11 +573,14 @@ pub(crate) fn list_heartbeat_executions_conn(
     conversation_id: Uuid,
     page: ExecutionPage,
 ) -> AppResult<Vec<ConversationHeartbeatExecution>> {
-    let mut statement = conn.prepare(&format!(
-        "SELECT {HEARTBEAT_EXECUTION_COLUMNS} FROM conversation_heartbeat_executions e
-         WHERE e.conversation_id = ?1 AND (?2 IS NULL OR (e.scheduled_at, e.id) < (
+    let cursor = if page.before.is_some() {
+        "AND (e.scheduled_at, e.id) < (
              SELECT scheduled_at, id FROM conversation_heartbeat_executions WHERE conversation_id = ?1 AND id = ?2
-         ))
+         )"
+    } else { "" };
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {HEARTBEAT_EXECUTION_COLUMNS} FROM conversation_heartbeat_executions e
+         WHERE e.conversation_id = ?1 {cursor}
          ORDER BY e.scheduled_at DESC, e.id DESC LIMIT ?3"
     ))?;
     let rows = statement.query_map(

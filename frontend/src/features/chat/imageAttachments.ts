@@ -44,6 +44,14 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
+// Only send authorization to the exact same-origin tool image route.
+const TOOL_IMAGE = /^\/api\/conversations\/[a-f0-9-]{36}\/messages\/[a-f0-9-]{36}\/images\/\d+$/i;
+
+export function isProtectedImage(attachment: ImageAttachment) {
+  return attachment.source_type === 'local'
+    || (attachment.source_type === 'url' && TOOL_IMAGE.test(attachment.url));
+}
+
 export function attachmentImageUrl(
   attachment: ImageAttachment,
   options?: { max_edge?: number },
@@ -55,6 +63,9 @@ export function attachmentImageUrl(
     const source = `/api/assets/image?path=${encodeURIComponent(attachment.path)}`;
     const maxEdge = options?.max_edge;
     return maxEdge ? `${source}&max_edge=${Math.max(1, Math.round(maxEdge))}` : source;
+  }
+  if (TOOL_IMAGE.test(attachment.url)) {
+    return options?.max_edge ? `${attachment.url}?max_edge=${Math.max(1, Math.round(options.max_edge))}` : attachment.url;
   }
   try {
     const parsed = new URL(attachment.url, window.location.origin);
@@ -68,7 +79,7 @@ export function attachmentImageUrl(
 export async function materializeImageAttachment(
   attachment: ImageAttachment,
 ): Promise<ImageAttachment> {
-  if (attachment.source_type !== 'local') return attachment;
+  if (!isProtectedImage(attachment)) return attachment;
 
   const imageUrl = attachmentImageUrl(attachment);
   if (!imageUrl) throw new Error('Generated image URL is unavailable');
@@ -101,10 +112,10 @@ export async function materializeImageAttachment(
 export async function downloadImageAttachment(attachment: ImageAttachment): Promise<void> {
   const source = attachmentImageUrl(attachment);
   if (!source) return;
-  const response = await fetch(source, {
+  const response = await fetch(source, isProtectedImage(attachment) ? {
     credentials: 'same-origin',
     headers: apiAuthorizationHeaders(),
-  });
+  } : { credentials: 'omit' });
   if (!response.ok) throw new Error('Image download failed (' + response.status + ')');
   const objectUrl = URL.createObjectURL(await response.blob());
   const anchor = document.createElement('a');

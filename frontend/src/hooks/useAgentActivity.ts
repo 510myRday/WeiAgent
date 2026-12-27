@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listConversations } from '../api';
+import { listConversations, readConversationRevisions } from '../api';
 import type { Conversation } from '../types';
 import { mapConcurrent } from '../utils/async';
 import { pollWhileVisible } from './usePolling';
@@ -67,17 +67,23 @@ export function useAgentActivity(agentIds: string[], pollIndependently: boolean)
 
   useEffect(() => {
     if (!pollIndependently || !agentIds.length) return;
-    let disposed = false;
+    const controller = new AbortController();
+    const loaded = new Map<string, string>();
     const stop = pollWhileVisible(async () => {
+      const revisions = await readConversationRevisions(controller.signal);
+      const changed = agentIds.filter((id) => !revisions[id] || loaded.get(id) !== revisions[id]);
+      if (controller.signal.aborted || !changed.length) return;
       const snapshot: ActivitySnapshot = new Map();
-      await mapConcurrent(agentIds, 4, async (id) => {
-        if (disposed) return;
-        try { snapshot.set(id, await listConversations(id)); }
-        catch { /* Retain this scope until the next successful poll. */ }
+      await mapConcurrent(changed, 4, async (id) => {
+        if (controller.signal.aborted) return;
+        try {
+          snapshot.set(id, await listConversations(id));
+          loaded.set(id, revisions[id]);
+        } catch { /* Retain this scope until the next successful poll. */ }
       });
-      if (!disposed) applySnapshot(snapshot);
+      if (!controller.signal.aborted) applySnapshot(snapshot);
     }, 3000);
-    return () => { disposed = true; stop(); };
+    return () => { controller.abort(); stop(); };
   }, [agentIds, applySnapshot, pollIndependently]);
 
   return { latestConversationUpdatedAtByAgent: activity, isReady: readyKey === key, applySnapshot, touchAgentActivity };

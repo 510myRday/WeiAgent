@@ -85,7 +85,7 @@ fn task_plan_from_row(
 impl super::Store {
     pub async fn read_task_plan(&self, conversation_id: Uuid) -> AppResult<Option<TaskPlan>> {
         self.database
-            .call(move |conn| {
+            .read(move |conn| {
                 Ok(conn
                     .query_row(
                         "SELECT planning_id, public_id, conversation_message_id, explanation, plan_json,
@@ -104,7 +104,7 @@ impl super::Store {
 
     pub async fn read_task_plans(&self, conversation_id: Uuid) -> AppResult<Vec<TaskPlan>> {
         self.database
-            .call(move |conn| {
+            .read(move |conn| {
                 let mut statement = conn.prepare(
                     "SELECT planning_id, public_id, conversation_message_id, explanation, plan_json,
                             created_at, updated_at, active
