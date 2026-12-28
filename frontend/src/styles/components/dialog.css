@@ -1,0 +1,146 @@
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-backdrop);
+  display: grid;
+  place-items: center;
+  animation: dialog-backdrop-in var(--duration-fast) var(--ease-standard);
+  padding: var(--space-6);
+  background: var(--surface-backdrop);
+  backdrop-filter: blur(5px);
+}
+
+.dialog-backdrop.dialog-backdrop--plain {
+  background: var(--surface-backdrop-plain);
+  backdrop-filter: none;
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, var(--dialog-width, 640px));
+  max-height: calc(100dvh - 2 * var(--space-6));
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-pane);
+  color: var(--color-text);
+  animation: dialog-in var(--duration-fast) var(--ease-standard);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+}
+
+/* ---- Global dialog and notifications ---- */
+.dialog-sm { --dialog-width: 440px; }
+
+.dialog-lg {
+  height: min(760px, 100dvh);
+  --dialog-width: 1040px;
+}
+
+.dialog-xl {
+  height: min(850px, 100dvh);
+  --dialog-width: 1400px;
+}
+
+.dialog-heading {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  gap: var(--space-3);
+}
+
+.dialog-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: var(--radius-xs);
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.dialog-heading-copy { min-width: 0; }
+
+.dialog-heading h2 {
+  margin: 0;
+  font-size: var(--font-size-pane-title);
+  font-weight: var(--font-weight-strong);
+  line-height: var(--line-height-snug);
+  overflow-wrap: anywhere;
+}
+
+.dialog-heading p {
+  max-width: var(--prose-width);
+  margin: var(--space-1) 0 0;
+  color: var(--color-muted);
+  font-size: var(--font-size-ui);
+  line-height: var(--line-height-snug);
+}
+
+.dialog-header-actions,
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.dialog-header-actions { flex: 0 0 auto; }
+
+.confirm-dialog-message {
+  color: var(--color-text-soft);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog-danger .dialog-icon {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.confirm-dialog-warning .dialog-icon {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+/* Full-viewport media previews skip live background blur: it forces a costly
+   whole-screen compositing pass, especially over large images. */
+.dialog-header, .dialog-footer { flex-shrink: 0; }
+
+.dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  background: var(--surface-pane);
+  min-height: var(--header-height);
+  padding: var(--space-4) var(--card-padding);
+}
+
+.dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--card-padding);
+}
+
+.dialog-footer {
+  justify-content: flex-end;
+  padding: var(--space-3) var(--card-padding);
+  background: var(--surface-subtle);
+  flex-wrap: wrap;
+}
+
+@media (max-width: 920px) {
+  .dialog-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .dialog {
+    width: 100%;
+    max-width: none;
+    max-height: min(92dvh, 920px);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+}

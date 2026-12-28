@@ -1,0 +1,153 @@
+.feishu-access { container: access / inline-size; }
+
+.feishu-access fieldset {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.feishu-access legend {
+  padding-inline: var(--space-1);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-emphasis);
+}
+
+.feishu-access p {
+  font-size: var(--font-size-label);
+  color: var(--color-muted);
+}
+
+.feishu-access > p { margin-block: var(--space-2); }
+
+.feishu-access .feishu-access-warning { color: var(--color-warning); }
+
+.feishu-access fieldset label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--minimum-target-size);
+  font-size: var(--font-size-ui);
+}
+
+.feishu-member-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.feishu-member-row input,
+.feishu-member-row select {
+  min-width: 0;
+  width: 100%;
+}
+
+@container access (width < 450px) {
+  .feishu-member-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .feishu-member-row select { grid-area: 2 / 1 / 3 / 3; }
+}
+
+.channel-binding-target > svg {
+  flex: none;
+  align-self: center;
+  color: var(--color-muted);
+}
+
+.channel-routing-summary {
+  grid-column: 1 / -1;
+  min-width: 0;
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  overflow-wrap: anywhere;
+}
+
+div.channel-routing-summary,
+.channel-routing-summary summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-half) var(--space-2);
+  color: var(--color-muted);
+  min-height: max(28px, var(--minimum-target-size));
+  list-style: none;
+}
+
+.channel-routing-summary summary { cursor: pointer; }
+
+.channel-routing-summary summary::-webkit-details-marker { display: none; }
+
+.channel-routing-summary:not([open]) svg { transform: rotate(-90deg); }
+
+.channel-routing-summary[open] {
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-3) var(--space-2);
+}
+
+.channel-routing-summary ul {
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.channel-routing-summary li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding-block: var(--space-1);
+}
+
+.channel-routing-summary li strong {
+  color: var(--color-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.feishu-binding {
+  display: grid;
+  gap: var(--space-1);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-ui);
+}
+
+.feishu-setup .feishu-labels label {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+}
+
+.feishu-labels code,
+.feishu-access label span {
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-label);
+}
+
+.feishu-labels input {
+  width: 100%;
+  min-width: 0;
+}
+
+.feishu-setup textarea {
+  min-height: var(--minimum-target-size);
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+
+@media (width < 600px) {
+  .feishu-binding .channel-binding {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-half);
+  }
+  .feishu-binding .channel-binding-arrow { display: none; }
+}

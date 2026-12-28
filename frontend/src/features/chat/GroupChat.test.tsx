@@ -17,21 +17,36 @@ function wrap(children: React.ReactNode) {
   return render(<I18nProvider><FeedbackProvider>{children}</FeedbackProvider></I18nProvider>);
 }
 
+function clickButton(name: string) {
+  fireEvent.click(screen.getByRole('button', { name }));
+}
+
 test('requires a lead agent and at least one separate subagent, including the built-in agent', async () => {
   const onSaved = vi.fn();
   const payload = { name: 'Product team', coordinator_agent_id: 'member', member_ids: ['main'] };
   vi.mocked(saveGroup).mockResolvedValue({ id: 'group', ...payload, created_at: '', updated_at: '' });
   wrap(<GroupEditor open agents={agents} onSaved={onSaved} onClose={vi.fn()} />);
-  const lead = screen.getByRole('combobox', { name: 'Lead agent' });
   const create = screen.getByRole('button', { name: 'Create group' });
-  expect(lead).toHaveValue('');
+  expect(screen.queryByText('Researcher')).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Product team' } });
+  clickButton('Choose subagents');
   fireEvent.click(screen.getByRole('checkbox', { name: /Researcher/ }));
+  clickButton('Confirm');
   expect(create).toBeDisabled();
-  fireEvent.change(lead, { target: { value: 'member' } });
+  clickButton('Choose lead agent');
+  const lead = within(screen.getByRole('radiogroup', { name: 'Choose lead agent' }));
+  expect(lead.getAllByRole('radio')).toHaveLength(agents.length);
+  expect(lead.queryByRole('radio', { checked: true })).toBeNull();
+  fireEvent.click(lead.getByText('Researcher'));
+  clickButton('Confirm');
+  expect(screen.getByText('Research tasks')).toBeVisible();
+  expect(screen.getByText('Researcher').closest('li')?.querySelector('.avatar-artwork')).toBeInTheDocument();
+  expect(screen.getByText('Subagents · 0 selected')).toBeVisible();
+  expect(create).toBeDisabled();
+  clickButton('Choose subagents');
   expect(screen.queryByRole('checkbox', { name: /Researcher/ })).toBeNull();
-  expect(create).toBeDisabled();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Coordinator' }));
+  clickButton('Confirm');
   fireEvent.click(create);
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
   expect(saveGroup).toHaveBeenCalledWith(payload, undefined);
@@ -43,22 +58,47 @@ test('changes the lead in settings and retains other subagents across draft rest
   const onSaved = vi.fn();
   const editor = <GroupEditor open group={group} agents={allAgents} onSaved={onSaved} onClose={vi.fn()} />;
   const view = wrap(editor);
-  const lead = screen.getByRole('combobox', { name: 'Lead agent' });
-  expect(lead).toHaveValue('member');
-  fireEvent.change(lead, { target: { value: 'main' } });
+  clickButton('Change lead agent');
+  expect(screen.getByRole('radio', { name: /Researcher/ })).toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: 'Coordinator' }));
+  clickButton('Confirm');
+  clickButton('Edit subagents');
   expect(screen.getByRole('checkbox', { name: /Researcher/ })).not.toBeChecked();
   fireEvent.click(screen.getByRole('checkbox', { name: /Researcher/ }));
-  fireEvent.change(lead, { target: { value: 'writer' } });
+  clickButton('Confirm');
+  clickButton('Change lead agent');
+  fireEvent.click(screen.getByRole('radio', { name: /Writer/ }));
+  clickButton('Confirm');
   view.unmount();
   wrap(editor);
-  expect(screen.getByRole('combobox')).toHaveValue('writer');
-  expect(screen.getByRole('checkbox', { name: /Researcher/ })).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: 'Coordinator' })).not.toBeChecked();
+  expect(within(screen.getByRole('region', { name: 'Lead agent' })).getByText('Writer')).toBeVisible();
+  expect(within(screen.getByRole('region', { name: 'Subagents · 1 selected' })).getByText('Researcher')).toBeVisible();
+  expect(screen.queryByText('Coordinator')).not.toBeInTheDocument();
   const payload = { name: 'Team', coordinator_agent_id: 'writer', member_ids: ['member'] };
   vi.mocked(saveGroup).mockResolvedValue({ ...group, ...payload });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
   expect(saveGroup).toHaveBeenCalledWith(payload, 'team');
+});
+
+test('only shows current members in settings and discards cancelled picker edits', () => {
+  const allAgents = [...agents, { ...agents[1], id: 'writer', name: 'Writer' }];
+  const group: ChatGroup = { id: 'team', name: 'Team', coordinator_agent_id: 'main', member_ids: ['member'], created_at: '', updated_at: '' };
+  wrap(<GroupEditor open group={group} agents={allAgents} onSaved={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  expect(screen.queryByText('Writer')).not.toBeInTheDocument();
+  clickButton('Change lead agent');
+  fireEvent.click(screen.getByRole('radio', { name: /Writer/ }));
+  clickButton('Cancel');
+  clickButton('Edit subagents');
+  fireEvent.click(screen.getByRole('checkbox', { name: /Writer/ }));
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  expect(screen.getByRole('dialog', { name: 'Group settings' })).toBeVisible();
+  expect(screen.queryByText('Writer')).not.toBeInTheDocument();
+  expect(screen.getByText('Coordinator')).toBeVisible();
+  expect(screen.getByText('Researcher')).toBeVisible();
 });
 
 test('allows selecting and saving a 33rd subagent', async () => {
@@ -69,7 +109,13 @@ test('allows selecting and saving a 33rd subagent', async () => {
   vi.mocked(saveGroup).mockResolvedValue({ ...group, member_ids: ids });
   wrap(<GroupEditor open group={group} agents={[agents[0], ...subagents]} onSaved={onSaved} onClose={vi.fn()} />);
 
+  expect(screen.queryByText('Agent 33')).not.toBeInTheDocument();
+  clickButton('Edit subagents');
+  expect(screen.getAllByRole('checkbox')).toHaveLength(33);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search agents' }), { target: { value: 'Agent 33' } });
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
   fireEvent.click(screen.getByRole('checkbox', { name: /Agent 33/ }));
+  clickButton('Confirm');
   expect(screen.getByText('Subagents · 33 selected')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(onSaved).toHaveBeenCalled());

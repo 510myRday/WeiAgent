@@ -1,12 +1,13 @@
-import { type ReactNode, useEffect, useId, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Eye, FileInput, FileOutput, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareText, Square, Users, Wrench, X } from 'lucide-react';
 import type { Agent, ChatGroup, GroupDispatch, ImageAttachment, ToolCallState } from '../../types';
 import { AvatarBadge } from '../../components/AvatarPicker';
-import { agentDisplayDescription, agentDisplayName } from '../../components/AgentListItem';
+import { agentDisplayName } from '../../components/AgentListItem';
 import { Button, Dialog, FormField, useFeedback } from '../../components/ui';
 import { saveGroup, readConversationMessages } from '../../api';
 import { listTools, toUiMessageItems } from '../../hooks/conversationMessages';
 import { ToolCallCard } from '../../components/ToolCallCard';
+import { GroupAgentField } from './GroupAgentField';
 import { AttachmentImage } from './AttachmentImage';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useNow } from '../../hooks/useNow';
@@ -22,7 +23,6 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, o
 }) {
   const { t } = useI18n();
   const { toast } = useFeedback();
-  const memberHeadingId = useId();
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useSessionState<Record<string, GroupDraft>>('group-drafts', {});
   const groupKey = group?.id ?? 'new';
@@ -66,35 +66,28 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, o
         <FormField label={t('group.name')} required>
           <input value={name} onChange={(e) => updateDraft({ name: e.target.value })} maxLength={80} autoComplete="off" disabled={busy} />
         </FormField>
-        <FormField label={t('group.coordinator')} required>
-          <select value={coordinatorId} disabled={busy} onChange={(e) => {
-            const id = e.target.value;
-            updateDraft({ coordinatorId: id, members: members.filter((member) => member !== id) });
-          }}>
-            <option value="" disabled>{t('group.chooseCoordinator')}</option>
-            {agents.map((agent) => <option key={agent.id} value={agent.id}>{agentDisplayName(agent, t)}</option>)}
-          </select>
-        </FormField>
-        <div className="group-member-heading" id={memberHeadingId}>{t('group.subagents', { count: members.length })}</div>
+        {agents.length > 0 && (
+          <GroupAgentField
+            single
+            agents={agents}
+            selected={coordinatorId ? [coordinatorId] : []}
+            disabled={busy}
+            onApply={([id]) => updateDraft({ coordinatorId: id, members: members.filter((member) => member !== id) })}
+          />
+        )}
         {agents.length < 2 ? (
           <div className="inline-status">
             <p>{t('group.noMembers')}</p>
             {onCreateAgent ? <Button onClick={onCreateAgent}>{t('agentConfig.create')}</Button> : null}
           </div>
         ) : (
-          <div className="group-member-options" role="group" aria-labelledby={memberHeadingId}>
-            {candidates.map((agent) => {
-              const checked = selectedIds.has(agent.id);
-              return (
-                <label className="group-member-option" key={agent.id}>
-                  <AvatarBadge icon={agent.avatar_icon} color={agent.avatar_color} />
-                  <span><strong>{agentDisplayName(agent, t)}</strong><small>{agentDisplayDescription(agent, t)}</small></span>
-                  <input type="checkbox" checked={checked} disabled={busy}
-                    onChange={() => updateDraft({ members: checked ? members.filter((id) => id !== agent.id) : [...members, agent.id] })} />
-                </label>
-              );
-            })}
-          </div>
+          <GroupAgentField
+            single={false}
+            agents={candidates}
+            selected={members}
+            disabled={busy}
+            onApply={(ids) => updateDraft({ members: ids })}
+          />
         )}
         {onDelete ? <Button variant="danger" onClick={onDelete} disabled={busy}>{t('group.delete')}</Button> : null}
       </div>

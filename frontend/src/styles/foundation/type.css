@@ -1,0 +1,44 @@
+:root {
+  --font-sans: "Inter Variable", "Inter Fallback", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+  --font-size-display: clamp(21px, 2vw, 28px);
+  --font-size-page-title: 24px;
+  --font-size-content-title: 20px;
+  --font-size-feature-title: 18px;
+  --font-size-pane-title: var(--font-size-feature-title);
+  --font-size-brand: 17px;
+  --font-size-subheading: 16px;
+  --font-size-reading: 15px;
+  --font-size-body: 14px;
+  --font-size-ui: 13px;
+  --font-size-label: 12px;
+  --font-size-caption: 11px;
+  --font-size-metric: clamp(var(--font-size-subheading), 1.35vw, var(--font-size-content-title));
+  --font-size-input-touch: 16px;
+
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-emphasis: 600;
+  --font-weight-strong: 700;
+
+  --line-height-none: 1;
+  --line-height-tight: 1.25;
+  --line-height-snug: 1.4;
+  --line-height-normal: 1.55;
+  --line-height-reading: 1.6;
+  --line-height-relaxed: 1.7;
+  --prose-width: 40em;
+}
+
+/* Prose can differ from the UI language. Keep media and editors on the wider canvas. */
+@supports (width: 1ic) {
+  :root { --prose-width: min(40ic, 65ch); }
+}
+
+@media (max-width: 560px) {
+  :root {
+    --font-size-page-title: 21px;
+    --font-size-pane-title: 17px;
+  }
+}

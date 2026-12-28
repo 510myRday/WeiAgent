@@ -1,5 +1,4 @@
-.ui-tabs,
-.workspace-tabs {
+.ui-tabs {
   display: flex;
   gap: var(--space-1);
   min-width: 0;
@@ -11,8 +10,7 @@
   overscroll-behavior-inline: contain;
 }
 
-.ui-tab,
-.workspace-tab {
+.ui-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -20,7 +18,7 @@
   min-width: max-content;
   min-height: max(var(--button-height), var(--minimum-target-size));
   flex: 1;
-  padding: 7px var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -31,23 +29,19 @@
   white-space: nowrap;
 }
 
-.ui-tab:hover,
-.workspace-tab:hover {
+.ui-tab:hover {
   background: var(--surface-hover);
   color: var(--color-text);
 }
 
-.ui-tab[aria-selected='true'],
-.workspace-tab.active {
+.ui-tab[aria-selected='true'] {
   border-color: var(--border-strong);
   background: var(--surface-pane);
   color: var(--color-primary-deep);
   box-shadow: var(--shadow-xs);
 }
 
-.ui-tab > svg {
-  flex-shrink: 0;
-}
+.ui-tab > svg { flex-shrink: 0; }
 
 .ui-tab-count {
   min-width: 20px;
@@ -62,46 +56,4 @@
 
 @media (max-width: 360px) {
   .dialog .ui-tab { padding-inline: var(--space-1); }
-}
-
-.agent-config-tabs {
-  container: agent-tabs / inline-size;
-  margin-bottom: var(--section-gap);
-}
-
-@container agent-tabs (max-width: 740px) {
-  .ui-tab {
-    padding-inline: 1px;
-    gap: var(--space-1);
-  }
-
-  .ui-tab-label:has(+ .ui-tab-short) { display: none; }
-  .ui-tab-short { display: inline; }
-}
-
-@container agent-tabs (max-width: 480px) {
-  .ui-tab {
-    flex-direction: column;
-    font-size: var(--font-size-label);
-    line-height: var(--line-height-tight);
-  }
-}
-
-.scheduling-list-tabs {
-  container: schedule-tabs / inline-size;
-  flex-shrink: 0;
-  margin: var(--space-3);
-}
-
-.scheduling-list-tabs .ui-tab {
-  gap: var(--space-1);
-  padding-inline: var(--space-1);
-}
-
-@container schedule-tabs (max-width: 300px) {
-  .ui-tab > svg { display: none; }
-}
-
-@container schedule-tabs (max-width: 225px) {
-  .ui-tab { flex-direction: column; padding-block: var(--space-1); }
 }

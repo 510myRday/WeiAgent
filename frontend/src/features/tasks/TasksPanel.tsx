@@ -1,4 +1,4 @@
-import '../../styles/features/tasks.css';
+import '../../styles/tasks.css';
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, Plus, ListChecks, LoaderCircle, RefreshCw, SearchX, NotebookPen, ListFilter, ArrowRight, X } from 'lucide-react';
 import type { Agent, AssistantTask, TaskWorkspaceView, MemoGroups, ChatChannel, ChatGroup, TaskKind } from '../../types';

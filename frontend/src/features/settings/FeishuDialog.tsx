@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ChevronDown, Copy, ExternalLink, LoaderCircle } from 'lucide-react';
 import { connectFeishu, pairFeishu } from '../../api';
-import { Button, Dialog, FormField, IconButton, useFeedback } from '../../components/ui';
+import { StatusBadge, Button, Dialog, FormField, IconButton, useFeedback } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import type { ChatChannel, FeishuOptions } from '../../types';
 import { userErrorMessage } from '../../utils/userError';
@@ -229,7 +229,7 @@ export function FeishuDialog({ channel, onClose, onSaved }: Props) {
           </div>
         </details>
       </form> : <>
-        <div className="feishu-identity"><span className={`channel-status channel-status-${channel.status}`} role="status">{t(`channels.states.${channel.status}`)}</span> {channel.feishu_app_id}</div>
+        <div className="feishu-identity"><StatusBadge status={channel.status} role="status">{t(`channels.states.${channel.status}`)}</StatusBadge> {channel.feishu_app_id}</div>
         {channel.last_error && <p className="channel-inline-error" role="alert">{channel.last_error}</p>}
         {channel.connected && <p className="channel-guide-note">{t('channels.access.summary', {
           count: options.members.length, target: feishuNotificationTarget(options, t),

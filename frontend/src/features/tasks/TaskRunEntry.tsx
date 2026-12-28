@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bot, Clock3, ExternalLink, FileText, Users } from 'lucide-react';
 import { readConversationMessages } from '../../api';
-import { Button, Dialog } from '../../components/ui';
+import { StatusBadge, Button, Dialog } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import type { AssistantTaskRun } from '../../types';
 import { HtmlPreviewProvider } from '../chat/HtmlPreviewProvider';
@@ -24,7 +24,7 @@ export function TaskRunEntry({ run, executor, onOpenConversation }: TaskRunEntry
 
   return (
     <li className="task-run-entry">
-      <span className={`task-status task-status-${run.status}`}>{status}</span>
+      <StatusBadge className="task-status" status={run.status}>{status}</StatusBadge>
       <span className="task-run-agent" title={executor}>
         <ExecutorIcon size={16} aria-hidden="true" />
         <span>{executor}</span>

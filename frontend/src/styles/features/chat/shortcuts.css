@@ -1,0 +1,169 @@
+.message-shortcut-strip,
+.composer-shortcut-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-half);
+}
+
+.message-shortcut-strip {
+  display: inline-flex;
+  margin: 0 var(--space-1-half) 0 0;
+  vertical-align: middle;
+}
+
+.message-bubble--with-shortcuts > .message-markdown { display: inline; }
+
+.message-bubble--with-shortcuts > .message-markdown > p:first-child {
+  display: inline;
+  margin: 0;
+}
+
+.message-shortcut-chip,
+.composer-shortcut-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-primary-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-deep);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-snug);
+  overflow-wrap: anywhere;
+}
+
+.composer-shortcut-strip {
+  position: absolute;
+  top: 7px;
+  left: 6px;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  max-width: 62%;
+  align-items: center;
+  flex-wrap: nowrap;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.composer-input-line {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+
+.composer-goal-chip {
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-weight: var(--font-weight-emphasis);
+}
+
+.composer-shortcut-chip button {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.composer-shortcut-chip button:hover,
+.composer-shortcut-chip button:focus-visible {
+  background: rgba(var(--brand-rgb), 0.16);
+}
+
+.shortcut-control { position: relative; }
+
+.shortcut-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: var(--z-menu);
+  display: grid;
+  width: min(320px, calc(100vw - 32px));
+  max-height: min(360px, 60vh);
+  padding: var(--space-1-half);
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-pane);
+  box-shadow: var(--shadow-popover);
+}
+
+.shortcut-menu-title {
+  padding: var(--space-1-half) var(--space-2) var(--space-2);
+  color: var(--color-muted);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+}
+
+.shortcut-menu button {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1-half) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  text-align: left;
+  cursor: pointer;
+}
+
+.shortcut-menu button > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shortcut-menu button:hover,
+.shortcut-menu button:focus-visible {
+  background: var(--surface-hover);
+  color: var(--color-primary-deep);
+}
+
+.shortcut-menu button.is-selected,
+.shortcut-menu button.is-selected:disabled {
+  border: 1px solid color-mix(in srgb, var(--color-primary) 42%, var(--border-subtle));
+  background: color-mix(in srgb, var(--color-primary) 13%, var(--surface-pane));
+  color: var(--color-primary-deep);
+  cursor: default;
+}
+
+.shortcut-menu button.is-selected .shortcut-menu-kind { color: var(--color-primary); }
+
+.shortcut-menu button.is-selected > svg {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--color-primary);
+}
+
+.shortcut-menu-kind {
+  flex: none;
+  min-width: 5ch;
+  letter-spacing: 0.08em;
+  color: var(--color-placeholder);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.shortcut-menu-empty {
+  padding: var(--space-2) var(--space-2);
+  color: var(--color-placeholder);
+  font-size: var(--font-size-label);
+}

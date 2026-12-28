@@ -27,11 +27,6 @@
   box-sizing: border-box;
 }
 
-/* Keep the HTML hidden state authoritative over component display rules. */
-html [hidden] {
-  display: none;
-}
-
 html {
   min-width: 320px;
   min-height: 100%;
@@ -61,15 +56,12 @@ body {
   overflow: hidden;
 }
 
-/* stylelint-disable-next-line selector-max-specificity -- application mount point is an ID in index.html */
-#root {
+:where(#root) {
   min-height: 100vh;
   min-height: 100dvh;
 }
 
-::selection {
-  background: rgba(var(--brand-rgb), 0.2);
-}
+::selection { background: rgba(var(--brand-rgb), 0.2); }
 
 button,
 input,
@@ -83,9 +75,7 @@ button {
   touch-action: manipulation;
 }
 
-strong {
-  font-weight: var(--font-weight-strong);
-}
+strong { font-weight: var(--font-weight-strong); }
 
 small {
   font-size: var(--font-size-label);
@@ -105,15 +95,14 @@ textarea,
 select {
   width: 100%;
   min-width: 0;
-  min-height: var(--control-height);
+  min-height: max(var(--control-height), var(--minimum-target-size));
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-input);
   color: var(--color-text);
   font-size: var(--font-size-body);
   line-height: var(--line-height-snug);
-  padding: 8px 12px;
-  box-shadow: inset 0 1px 0 rgba(18, 30, 24, 0.015);
+  padding: var(--space-2) var(--space-3);
   transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
 }
 
@@ -146,13 +135,6 @@ input[type='number']::-webkit-outer-spin-button {
   -webkit-appearance: none;
 }
 
-input:focus,
-textarea:focus,
-select:focus {
-  border-color: var(--border-strong);
-  box-shadow: inset 0 1px 0 rgba(18, 30, 24, 0.015);
-}
-
 input::placeholder,
 textarea::placeholder {
   color: var(--color-placeholder);
@@ -166,10 +148,10 @@ textarea {
 select {
   appearance: none;
   cursor: pointer;
-  padding-right: 42px;
+  padding-right: calc(3 * var(--space-3-half));
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23878aa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 14px center;
+  background-position: right var(--space-3-half) center;
   background-size: 14px 14px;
 }
 
@@ -178,9 +160,7 @@ select {
   color: var(--color-muted);
 }
 
-.centered {
-  text-align: center;
-}
+.centered { text-align: center; }
 
 /* Optically center only the final line when it ends in full-width punctuation. */
 .end-punctuation::after {
@@ -188,17 +168,11 @@ select {
   margin-inline-start: -0.5em;
 }
 
-:where(h1, h2, h3, h4, h5, h6) {
-  text-wrap: balance;
-}
+:where(h1, h2, h3, h4, h5, h6) { text-wrap: balance; }
 
-:where(p, li, h1, h2, h3, h4, h5, h6) {
-  text-autospace: normal;
-}
+:where(p, li, h1, h2, h3, h4, h5, h6) { text-autospace: normal; }
 
-:where(p) {
-  text-wrap: pretty;
-}
+:where(p) { text-wrap: pretty; }
 
 :where(code, pre, kbd, samp, input, textarea, select, .katex) {
   text-autospace: no-autospace;
@@ -226,27 +200,6 @@ pre {
   background-clip: padding-box;
 }
 
-*::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover);
-}
+*::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
 
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-:where(button, a[href], summary, [tabindex]):not(input, textarea, select):focus-visible {
-  outline: 2px solid var(--color-primary-deep);
-  outline-offset: 3px;
-}
-
-:where(input, textarea, select):focus-visible {
-  outline: 2px solid transparent;
-  outline-offset: 0;
-}
-
-:where(.search-input, .mcp-search-input, .web-search-proxy-picker-dialog__search) input:focus,
-:where(.search-input, .mcp-search-input, .web-search-proxy-picker-dialog__search) input:focus-visible {
-  outline: 2px solid transparent;
-  outline-offset: 0;
-  box-shadow: none;
-}
+*::-webkit-scrollbar-track { background: transparent; }

@@ -1,6 +1,7 @@
 import { isValidElement, type ReactNode } from 'react';
 import { Check, Clipboard, MonitorPlay } from 'lucide-react';
 
+import { Button } from '../../components/ui/Button';
 import { useClipboard } from '../../hooks';
 import { useI18n } from '../../i18n';
 import { useHtmlPreview } from './HtmlPreviewProvider';
@@ -18,15 +19,27 @@ export function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
       <span className="code-language-label">{language}</span>
       <div className="code-block-actions">
         {isHtml ? (
-          <button className="code-preview-button" type="button" onClick={() => openHtmlPreview(text)} disabled={!text} aria-label={t('chat.renderHtml')} title={t('chat.renderHtml')}>
-            <MonitorPlay size={14} />
-            <span>{t('chat.render')}</span>
-          </button>
+          <Button
+            size="sm"
+            icon={<MonitorPlay size={14} />}
+            onClick={() => openHtmlPreview(text)}
+            disabled={!text}
+            aria-label={t('chat.renderHtml')}
+            title={t('chat.renderHtml')}
+          >
+            {t('chat.render')}
+          </Button>
         ) : null}
-        <button className="code-copy-button" type="button" onClick={() => void copy(text)} disabled={!text} aria-label={t('chat.copyCode')} title={t('chat.copyCode')}>
-          {copied ? <Check size={14} /> : <Clipboard size={14} />}
-          <span>{copied ? t('chat.copied') : t('chat.copy')}</span>
-        </button>
+        <Button
+          size="sm"
+          icon={copied ? <Check size={14} /> : <Clipboard size={14} />}
+          onClick={() => void copy(text)}
+          disabled={!text}
+          aria-label={t('chat.copyCode')}
+          title={t('chat.copyCode')}
+        >
+          {copied ? t('chat.copied') : t('chat.copy')}
+        </Button>
       </div>
       <pre>{children}</pre>
     </div>

@@ -39,7 +39,7 @@ export function ReasoningDisclosure({
         <span className="message-reasoning__identity">
           <BrainCircuit size={15} aria-hidden="true" />
           <span>{t(isStreaming ? 'chat.thinkingInProgress' : 'chat.thoughtProcess')}</span>
-          {isStreaming ? <span className="message-reasoning__pulse" aria-hidden="true" /> : null}
+          {isStreaming ? <span className="message-activity-pulse" aria-hidden="true" /> : null}
         </span>
         <ChevronDown className="message-reasoning__chevron" size={15} aria-hidden="true" />
       </button>

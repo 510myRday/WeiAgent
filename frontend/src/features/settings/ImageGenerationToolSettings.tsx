@@ -1,5 +1,6 @@
+import { ToolOptions } from '../tools/ToolOptions';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 
 import type { ModelProvider } from '../../types';
 import type { AgentToolsConfig, AgentToolsOverrides, AgentToolsSettings } from '../../toolTypes';
@@ -10,7 +11,7 @@ import {
   updateToolDefaults,
 } from '../../api';
 import { useI18n } from '../../i18n';
-import { Toggle, AutoSaveIndicator, Button, IconButton, InheritToggle } from '../../components/ui';
+import { Toggle, AutoSaveIndicator, Button, InheritToggle } from '../../components/ui';
 
 interface ImageGenerationToolSettingsProps {
   scope: 'defaults' | 'agent';
@@ -229,29 +230,14 @@ export function ImageGenerationToolSettings({
   }
 
   return (
-    <div className={`terminal-tool-settings-v2 ${scope === 'agent' ? 'is-agent-scope' : 'is-default-scope'}`}>
-      {scope === 'agent' ? (
-        <div className="tool-config-heading">
-          <div className="tool-config-heading__main">
-            {onBack ? (
-              <IconButton
-                type="button"
-                variant="ghost"
-                className="tool-config-back"
-                disabled={saving} onClick={onBack}
-                label={t('tools.backToList')}
-              >
-                <ArrowLeft size={18} />
-              </IconButton>
-            ) : null}
-            <div>
-              <h2>{t('tools.imageGeneration.agentConfigTitle')}</h2>
-              <p>{t('tools.imageGeneration.agentConfigDesc')}</p>
-            </div>
-          </div>
-        </div>
-      ) : null}
-      <div className="tool-settings-form terminal-settings-form">
+    <ToolOptions
+      agent={scope === 'agent'}
+      title={t('tools.imageGeneration.agentConfigTitle')}
+      description={t('tools.imageGeneration.agentConfigDesc')}
+      onBack={onBack}
+      backDisabled={saving}
+    >
+      <div className="tool-settings-form">
         <section className="settings-card basic-settings-card">
           <div className="card-header">
             <h3>{t('tools.imageGeneration.basicSettings')}</h3>
@@ -335,6 +321,6 @@ export function ImageGenerationToolSettings({
           </div>
         </section>
       </div>
-    </div>
+    </ToolOptions>
   );
 }

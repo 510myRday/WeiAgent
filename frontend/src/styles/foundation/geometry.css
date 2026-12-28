@@ -1,0 +1,75 @@
+:root {
+  --space-px: 1px;
+  --space-half: 2px;
+  --space-1: 4px;
+  --space-1-half: 6px;
+  --space-2: 8px;
+  --space-2-half: 10px;
+  --space-3: 12px;
+  --space-3-half: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-14: 56px;
+
+  --radius-2xs: 4px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-round: 999px;
+
+  --control-height: 40px;
+  --button-height: 36px;
+  --icon-button-size: var(--button-height);
+  --control-height-sm: 28px;
+  --control-height-touch: 44px;
+  --minimum-target-size: 0px;
+
+  --label-gap: var(--space-1);
+  --action-gap: var(--space-2);
+  --row-gap: var(--space-3);
+  --form-gap: var(--space-4);
+  --section-gap: var(--space-6);
+  --card-padding: var(--space-5);
+  --pane-inset: var(--space-3);
+  --list-row-height: 64px;
+
+  --rail-width: 168px;
+  --list-width: 256px;
+  --header-height: 68px;
+  --content-max-width: 1100px;
+  --reading-max-width: 880px;
+  --page-inline-padding: clamp(var(--space-5), 2.5vw, var(--space-10));
+  --page-start: var(--section-gap);
+  --page-end: var(--section-gap);
+}
+
+@media (pointer: coarse) {
+  :root { --minimum-target-size: var(--control-height-touch); }
+}
+
+@media (max-width: 1219px) and (min-width: 921px) {
+  :root {
+    --rail-width: 72px;
+    --list-width: clamp(226px, 24vw, 268px);
+    --page-inline-padding: clamp(var(--space-5), 2.5vw, var(--space-8));
+  }
+}
+
+@media (max-width: 920px) {
+  :root {
+    --mobile-nav-height: calc(62px + env(safe-area-inset-bottom, 0px));
+    --card-padding: var(--space-4);
+    --section-gap: var(--space-5);
+    --page-inline-padding: var(--space-3-half);
+    --page-start: var(--space-4);
+    --page-end: var(--space-7);
+    --header-height: 64px;
+  }
+}

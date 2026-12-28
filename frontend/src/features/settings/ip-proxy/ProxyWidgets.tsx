@@ -1,3 +1,4 @@
+import { StatusBadge } from '../../../components/ui/StatusBadge';
 import type { ReactNode } from 'react';
 import {
   ArrowDown,
@@ -98,13 +99,10 @@ export function ProxyStatusBadge({
         ? <WifiOff size={13} />
         : <CircleDashed size={13} />;
   return (
-    <span
-      className={`ip-proxy-status is-${isTesting ? 'testing' : proxy.status}`}
-      title={proxy.last_error ?? undefined}
-    >
+    <StatusBadge status={isTesting ? 'testing' : proxy.status} title={proxy.last_error ?? undefined}>
       {icon}
       <span>{isTesting ? testingLabel : label}</span>
-    </span>
+    </StatusBadge>
   );
 }
 

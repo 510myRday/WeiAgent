@@ -1,0 +1,38 @@
+/* Keep the HTML hidden state authoritative over component display rules. */
+html [hidden] { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+  }
+}
+
+:where(button, a[href], summary, [tabindex], input, select, textarea):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Composite fields draw one focus ring around the whole control. */
+:is(.search-input, .timeout-input, .composer-box, .model-number-input):focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+:is(.search-input, .timeout-input, .composer-box, .model-number-input) :is(input, textarea):focus-visible {
+  outline-color: transparent;
+}
+
+:where(input, textarea, select)[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  .toggle-slider { border: 1px solid ButtonText; }
+  .toggle-slider::before { background: ButtonText; }
+}

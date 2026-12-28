@@ -406,16 +406,16 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
         onDrop={handleDrop}
       >
         {attachments.length > 0 ? (
-          <div className="composer-image-strip">
+          <div className="attachment-strip">
             {!canAttachImages ? <p role="alert">{t('ux.attachmentModelMismatch')}</p> : null}
             {attachments.map((attachment) => (
               <div
-                className={`composer-image-preview${attachment.is_mask ? ' is-mask' : ''}`}
+                className={`attachment-preview${attachment.is_mask ? ' is-mask' : ''}`}
                 key={attachment.id}
               >
                 <button
                   type="button"
-                  className="composer-image-open-button"
+                  className="attachment-open-button"
                   onClick={() => setPreviewAttachment(attachment)}
                   title={t('chat.openImage')}
                   aria-label={t('chat.openImage') + ': ' + attachment.name}
@@ -424,7 +424,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                 </button>
                 <button
                   type="button"
-                  className="composer-image-remove-button"
+                  className="attachment-remove-button"
                   onClick={() => setAttachments((current) => (
                     removeAttachment(current, attachment.id)
                   ))}

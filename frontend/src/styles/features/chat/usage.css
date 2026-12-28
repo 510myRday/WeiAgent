@@ -1,0 +1,82 @@
+.conversation-usage {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.context-usage-ring {
+  position: relative;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+}
+
+.context-usage-ring__icon {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+}
+
+.context-usage-ring svg { display: block; }
+
+.context-usage-ring__track { stroke: var(--color-primary-border); }
+
+.context-usage-ring__progress {
+  stroke: var(--color-primary);
+  transition: stroke-dashoffset var(--duration-normal) var(--ease-standard);
+}
+
+.context-usage-ring.is-full .context-usage-ring__progress {
+  stroke: var(--color-primary-strong);
+}
+
+.context-usage-ring__tooltip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: var(--z-floating);
+  display: none;
+  min-width: 148px;
+  max-width: 220px;
+  padding: var(--space-2-half) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-tooltip);
+  color: var(--color-on-overlay);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--font-size-label);
+  line-height: var(--line-height-snug);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.context-usage-ring__tooltip::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  top: 100%;
+  border: 6px solid transparent;
+  border-top-color: var(--surface-tooltip);
+}
+
+.context-usage-ring:hover .context-usage-ring__tooltip,
+.context-usage-ring:focus-within .context-usage-ring__tooltip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+}
+
+.context-usage-ring__tooltip-title {
+  font-weight: var(--font-weight-emphasis);
+  margin-bottom: var(--space-half);
+}
+
+.context-usage-ring__tooltip-line {
+  color: var(--text-tooltip-muted);
+  font-variant-numeric: tabular-nums;
+}

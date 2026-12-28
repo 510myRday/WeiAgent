@@ -1,0 +1,343 @@
+.send-button {
+  flex: none;
+  white-space: nowrap;
+  min-width: 78px;
+  border-radius: var(--radius-sm);
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.composer-box textarea:focus {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.send-button.is-stopping .stop-icon { animation: spin 2s linear infinite; }
+
+@keyframes pulse-stop {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-danger) 40%, transparent); }
+  50% { box-shadow: 0 0 0 6px transparent; }
+}
+
+.chat-composer-stack { min-width: 0; }
+
+.composer { padding: var(--space-3) var(--chat-inline-gutter) var(--section-gap); }
+
+.chat-composer-stack.has-task-plan .composer {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.chat-composer-stack.has-task-plan .composer-box {
+  border-top-left-radius: var(--radius-md);
+  border-top-right-radius: var(--radius-md);
+}
+
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, var(--content-max-width));
+  min-width: 0;
+  max-width: var(--content-max-width);
+  min-height: 0;
+  margin-inline: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-pane);
+  box-shadow: var(--shadow-sm), var(--shadow-xs);
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.composer-box.is-dragging-files {
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
+  box-shadow: var(--shadow-sm), 0 0 0 3px var(--focus-ring);
+}
+
+.composer-box textarea {
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  resize: none;
+  box-shadow: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  max-height: 168px;
+  padding: var(--space-1) var(--space-1-half);
+  text-indent: 0;
+  overflow-y: auto;
+  font-size: var(--font-size-reading);
+  line-height: var(--line-height-normal);
+}
+
+.composer-toolbar {
+  display: grid;
+  align-items: stretch;
+  justify-content: stretch;
+  gap: var(--action-gap);
+  min-height: 38px;
+  padding: var(--space-2) 0 0;
+  border-top: 0;
+}
+
+.composer-toolbar-main {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2-half);
+}
+
+.composer-controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.composer-file-input { display: none; }
+
+.composer-icon-button {
+  display: inline-flex;
+  width: max(var(--icon-button-size), var(--minimum-target-size));
+  height: max(var(--icon-button-size), var(--minimum-target-size));
+  min-height: max(var(--icon-button-size), var(--minimum-target-size));
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 max(var(--icon-button-size), var(--minimum-target-size));
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+.composer-icon-button:hover,
+.composer-icon-button:focus-visible {
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-strong);
+}
+
+.composer-icon-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Plan mode is a persistent toggle, so make its state read as a capsule. */
+.plan-mode-button {
+  min-width: 0;
+  height: 36px;
+  min-height: var(--button-height);
+  padding: 0 var(--space-3-half);
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-round);
+  background: var(--surface-input);
+  color: var(--color-muted);
+  transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.plan-mode-switch {
+  position: relative;
+  display: inline-flex;
+  width: 34px;
+  height: 20px;
+  flex: 0 0 34px;
+  align-items: center;
+  padding: var(--space-half);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-round);
+  background: var(--surface-hover);
+  transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+
+.plan-mode-switch__thumb {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-muted);
+  box-shadow: var(--shadow-control);
+  transform: translateX(0);
+  transition: background-color var(--duration-fast) var(--ease-standard), transform var(--duration-fast) var(--ease-standard);
+}
+
+.plan-mode-button.is-active .plan-mode-switch {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 68%, var(--surface-input));
+}
+
+.plan-mode-button.is-active .plan-mode-switch__thumb {
+  background: white;
+  transform: translateX(14px);
+}
+
+.plan-mode-button:hover,
+.plan-mode-button:focus-visible {
+  border-color: var(--color-primary-border);
+  background: color-mix(in srgb, var(--color-primary) 8%, var(--surface-input));
+  color: var(--color-primary-deep);
+}
+
+.plan-mode-button.is-active {
+  border-color: color-mix(in srgb, var(--color-primary) 42%, var(--border-subtle));
+  background: color-mix(in srgb, var(--color-primary) 14%, var(--surface-input));
+  color: var(--color-primary-deep);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+
+.plan-mode-button.is-active:hover,
+.plan-mode-button.is-active:focus-visible {
+  background: color-mix(in srgb, var(--color-primary) 20%, var(--surface-input));
+}
+
+.terminal-permission-button.is-danger { color: var(--color-danger, var(--color-danger)); }
+
+.terminal-permission-button {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-round);
+  background: var(--surface-input);
+}
+
+.terminal-permission-button:hover,
+.terminal-permission-button:focus-visible,
+.terminal-permission-button.is-active {
+  border-color: var(--color-primary-border);
+}
+
+.terminal-permission-control .thinking-menu {
+  right: 0;
+  left: auto;
+}
+
+.thinking-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: var(--z-menu);
+  display: grid;
+  width: 154px;
+  padding: var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-pane);
+  box-shadow: var(--shadow-popover);
+}
+
+.thinking-menu button {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2-half);
+  padding: var(--space-1-half) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  text-align: left;
+  cursor: pointer;
+}
+
+.thinking-menu button:hover,
+.thinking-menu button:focus-visible,
+.thinking-menu button.is-selected {
+  background: var(--surface-hover);
+  color: var(--color-primary-deep);
+}
+
+.chat-composer-stack .configuration-required {
+  width: min(calc(100% - 24px), var(--reading-max-width));
+  margin: var(--space-2-half) auto var(--space-4);
+  justify-content: space-between;
+  background: var(--surface-context);
+}
+
+.send-button.is-stopping { animation: pulse-stop 1.5s infinite; }
+
+.send-button.is-stopping:hover:not(:disabled) {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+}
+
+@media (max-width: 920px) {
+  .composer {
+    padding: var(--space-2-half) var(--space-3) max(var(--space-2-half), env(safe-area-inset-bottom, 0));
+  }
+  .composer-box { min-height: 0; }
+  .composer-toolbar-main {
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .composer-actions,
+  .composer-controls {
+    gap: var(--space-1);
+  }
+  .composer-box textarea { font-size: var(--font-size-input-touch); }
+}
+
+@media (max-width: 560px) {
+  .composer-box { padding: var(--space-1-half); }
+  .composer-toolbar { padding: 0; }
+  .composer-toolbar-main .thinking-button {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    padding: 0;
+  }
+  .composer-toolbar-main .thinking-button > span,
+  .composer-toolbar-main .send-button > span {
+    display: none;
+  }
+  .composer-toolbar-main .send-button {
+    padding: 0;
+    min-width: 44px;
+    --button-height: 44px;
+    border-radius: var(--radius-round);
+  }
+  .composer-toolbar-main .is-danger { background: var(--color-danger-soft); }
+}
+
+@media (max-width: 380px) {
+  .composer-actions:has(.composer-queue-button) .conversation-usage { display: none; }
+  .composer-toolbar-main, .composer-controls, .composer-actions { gap: var(--space-half); }
+}
+
+.thinking-control { position: relative; }
+
+.thinking-button {
+  display: inline-flex;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+  cursor: pointer;
+}
+
+.thinking-button:hover,
+.thinking-button:focus-visible,
+.thinking-button.is-active {
+  background: var(--surface-hover);
+  color: var(--color-primary-deep);
+}

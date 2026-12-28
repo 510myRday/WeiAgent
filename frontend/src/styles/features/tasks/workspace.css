@@ -1,0 +1,127 @@
+@media (min-width: 921px) {
+  .tasks-panel .task-filter-button,
+  .task-filters .task-show-results,
+  .task-active-search {
+    display: none;
+  }
+  .is-context-collapsed .tasks-panel .task-filter-button,
+  .is-context-collapsed .task-active-search {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 600px) {
+  .task-row { padding-inline: var(--space-3); }
+}
+
+.task-list-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 180px;
+  color: var(--color-muted);
+  font-size: var(--font-size-ui);
+}
+
+.task-schedule-options {
+  display: grid;
+  gap: var(--space-2) var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.task-schedule-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 46px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-soft);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-snug);
+  cursor: pointer;
+  transition: border-color var(--duration-fast), background-color var(--duration-fast);
+}
+
+.task-schedule-option > svg { flex: none; }
+
+.task-schedule-option input[type="radio"] {
+  margin: 0 0 0 auto;
+  cursor: inherit;
+}
+
+.task-schedule-option:hover:has(:enabled) { border-color: var(--color-primary); }
+
+.task-schedule-option:has(:checked) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-deep);
+}
+
+.task-schedule-option:has(:focus-visible) {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.task-schedule-option:has(:disabled) {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+@container task-editor (min-width: 520px) {
+  .task-schedule-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .task-schedule-option { min-height: 54px; }
+}
+
+@container task-editor (520px <= width < 780px) {
+  .task-schedule-options { column-gap: var(--space-2); }
+  .task-schedule-option {
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+  }
+}
+
+.task-rule-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.task-rule-fields > .form-field { flex: 1 1 155px; }
+
+.task-rule-fields > .scheduling-month-days,
+.task-rule-fields > .form-field:has(:where(#scheduling-schedule)) {
+  flex-basis: 100%;
+  min-width: 0;
+  order: 1;
+}
+
+.task-hinted-field .form-field-heading > label:first-child { flex: none; }
+
+.task-field-warning {
+  flex: 1;
+  color: var(--color-warning);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--line-height-normal);
+}
+
+.task-plan-meta {
+  color: var(--color-primary-deep);
+  font-size: var(--font-size-caption);
+  margin: 0;
+}
+
+.task-next-run { color: var(--color-primary-deep); }
+
+.task-rule-fields > :is(.task-interval-start, .task-interval-field) { flex-basis: 250px; }
+
+.task-interval-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}

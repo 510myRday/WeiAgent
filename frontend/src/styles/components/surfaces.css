@@ -1,0 +1,17 @@
+/* Frame, inset and content flow are separate. A flush list owns its row padding. */
+.surface-card,
+.form-card,
+.settings-card {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-pane);
+  box-shadow: var(--shadow-xs);
+}
+
+.surface-inset,
+.form-card,
+.settings-card {
+  padding: var(--card-padding);
+}

@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
-import { CircleAlert, CircleX, ExternalLink, LoaderCircle, Network, Pin, Search } from 'lucide-react';
+import { CircleAlert, CircleX, ExternalLink, LoaderCircle, Network, Pin } from 'lucide-react';
 
 import type { IpProxy, IpProxyProtocol } from '../../../types';
 import { sortIpProxies } from '../ipProxyUtils';
 import { useI18n } from '../../../i18n';
-import { Button, Dialog } from '../../../components/ui';
+import { Button, Dialog, SearchInput } from '../../../components/ui';
 import type { ProxyLatencySort } from './types';
 import { displayProxyUrl, formatProxyLocation, proxyProtocolLabel } from './utils';
 
@@ -70,16 +70,13 @@ export function ProxyPickerDialog({
       ) : null}
     >
       <div className="web-search-proxy-picker-dialog__toolbar">
-        <label className="web-search-proxy-picker-dialog__search">
-          <Search size={16} aria-hidden="true" />
-          <input
-            type="search"
-            value={proxySearch}
-            onChange={(event) => setProxySearch(event.target.value)}
-            placeholder={t('tools.webSearch.proxyPickerSearch')}
-            aria-label={t('tools.webSearch.proxyPickerSearch')}
-          />
-        </label>
+        <SearchInput
+          type="search"
+          placement="content"
+          value={proxySearch}
+          onChange={setProxySearch}
+          placeholder={t('tools.webSearch.proxyPickerSearch')}
+        />
         <select
           value={proxyProtocolFilter}
           onChange={(event) => setProxyProtocolFilter(event.target.value as 'all' | IpProxyProtocol)}

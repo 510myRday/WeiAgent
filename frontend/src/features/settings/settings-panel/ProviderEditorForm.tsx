@@ -322,7 +322,6 @@ export function ProviderEditorForm({
           <div className="provider-field-actions">
             {modelCount > 0 && <span className="mini-status-badge">{t('provider.modelCount', { count: modelCount })}</span>}
             <Button
-              className="inline-action"
               variant="ghost"
               type="button"
               disabled={fetchingModels}
@@ -559,7 +558,7 @@ export function ProviderEditorForm({
                           </div>
                           <label className="model-context-field">
                             <span className="model-price-field__mobile-label">{t('provider.contextSize')}</span>
-                            <span className="model-context-field__input">
+                            <span className="model-number-input">
                               <input
                                 id={`provider-model-${index}-context_size`}
                                 type="number"
@@ -584,7 +583,7 @@ export function ProviderEditorForm({
                           ] as const).map(([field, labelKey]) => (
                             <label className="model-price-field" key={field}>
                               <span className="model-price-field__mobile-label">{t(labelKey)}</span>
-                              <span className="model-price-field__input">
+                              <span className="model-number-input">
                                 <span aria-hidden="true">$</span>
                                 <input
                                   id={`provider-model-${index}-${field}`}

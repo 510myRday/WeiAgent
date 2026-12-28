@@ -1,5 +1,6 @@
+import { ToolOptions } from '../tools/ToolOptions';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 
 import type { Agent } from '../../types';
 import type { AgentToolsConfig, AgentToolsOverrides, AgentToolsSettings } from '../../toolTypes';
@@ -10,7 +11,7 @@ import {
   updateToolDefaults,
 } from '../../api';
 import { useI18n } from '../../i18n';
-import { AutoSaveIndicator, Button, IconButton, useFeedback, InheritToggle, ToggleField } from '../../components/ui';
+import { AutoSaveIndicator, Button, useFeedback, InheritToggle, ToggleField } from '../../components/ui';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
 
@@ -130,29 +131,14 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
   if (!effective) return <div className="terminal-loading-state" role="alert"><p>{error || t('tools.taskPlanning.loadFailed')}</p><Button variant="secondary" type="button" onClick={() => setLoadAttempt((value) => value + 1)} icon={<RefreshCw size={15} />}>{t('common.retry')}</Button></div>;
 
   return (
-    <div className={`terminal-tool-settings-v2 ${scope === 'agent' ? 'is-agent-scope' : 'is-default-scope'}`}>
-      {scope === 'agent' ? (
-        <div className="tool-config-heading">
-          <div className="tool-config-heading__main">
-            {onBack ? (
-              <IconButton
-                type="button"
-                variant="ghost"
-                className="tool-config-back"
-                disabled={saving} onClick={onBack}
-                label={t('tools.backToList')}
-              >
-                <ArrowLeft size={18} />
-              </IconButton>
-            ) : null}
-            <div>
-              <h2>{t('tools.taskPlanning.agentConfigTitle')}</h2>
-              <p>{t('tools.taskPlanning.agentConfigDesc')}</p>
-            </div>
-          </div>
-        </div>
-      ) : null}
-      <div className="tool-settings-form terminal-settings-form">
+    <ToolOptions
+      agent={scope === 'agent'}
+      title={t('tools.taskPlanning.agentConfigTitle')}
+      description={t('tools.taskPlanning.agentConfigDesc')}
+      onBack={onBack}
+      backDisabled={saving}
+    >
+      <div className="tool-settings-form">
         <section className="settings-card basic-settings-card">
           <div className="card-header">
             <h3>{t('tools.taskPlanning.basicSettings')}</h3>
@@ -205,6 +191,6 @@ export function TaskPlanningToolSettings({ scope, agentId, onBack }: TaskPlannin
           </div>
         </section>
       </div>
-    </div>
+    </ToolOptions>
   );
 }

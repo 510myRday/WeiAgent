@@ -4,6 +4,8 @@ import { IconButton } from './Button';
 import { Search, X } from 'lucide-react';
 
 export const SearchInput = forwardRef<HTMLInputElement, {
+  id?: string;
+  type?: 'text' | 'search';
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
@@ -11,6 +13,8 @@ export const SearchInput = forwardRef<HTMLInputElement, {
   preventSubmit?: boolean;
   placement?: 'pane' | 'content';
 }>(function SearchInput({
+  id,
+  type = 'text',
   value,
   onChange,
   placeholder,
@@ -21,8 +25,8 @@ export const SearchInput = forwardRef<HTMLInputElement, {
   const { t } = useI18n();
   return (
     <div className={`search-input${placement === 'content' ? ' search-input-content' : ''}`}>
-      <Search size={16} />
-      <input ref={ref} type="text" onKeyDown={(event) => {
+      <Search size={16} aria-hidden="true" />
+      <input ref={ref} id={id} type={type} onKeyDown={(event) => {
         if (preventSubmit && event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
         if (event.key === 'Escape' && value && !event.nativeEvent.isComposing) {
           event.stopPropagation();

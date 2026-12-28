@@ -1,10 +1,10 @@
-import '../../styles/features/channels.css';
+import '../../styles/channels.css';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ChevronDown, Ellipsis, LoaderCircle, Plus, QrCode, RefreshCw, Trash2 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { connectChannel, createConversation, deleteChannel, disconnectChannel, listAgents, listChannels, listConversations, listGroups, retryChannelMessages, saveChannel, submitChannelPin } from '../../api';
 import type { Agent, ChatChannel, ChatChannelPayload, ChatGroup, Conversation } from '../../types';
-import { Button, Dialog, EmptyState, FormField, IconButton, PaneHeader, useFeedback } from '../../components/ui';
+import { StatusBadge, Button, Dialog, EmptyState, FormField, IconButton, PaneHeader, useFeedback } from '../../components/ui';
 import { usePolling } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useConfirmClose } from '../../hooks/useConfirmClose';
@@ -235,7 +235,7 @@ export function ChannelSettings({ onCreateGroup }: { onCreateGroup?: () => void 
                   <article className="channel-card" key={channel.id} aria-label={channel.name}>
                     <div className="channel-card-heading">
                       <h4 className="channel-identity">{channel.name}</h4>
-                      <span className={`channel-status channel-status-${channel.status}`}>{t(`channels.states.${channel.status}`, undefined, t('common.unknown'))}</span>
+                      <StatusBadge status={channel.status}>{t(`channels.states.${channel.status}`, undefined, t('common.unknown'))}</StatusBadge>
                     </div>
                     <ChannelBinding channel={channel} />
                     <FeishuRoutingSummary channel={channel} />

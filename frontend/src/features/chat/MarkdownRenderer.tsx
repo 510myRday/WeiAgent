@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react';
 import ReactMarkdown from 'react-markdown';
-import '../../styles/features/markdown-code.css';
+import '../../styles/markdown.css';
 
 import { containsMathMarkdown } from './markdownFormatting';
 import {

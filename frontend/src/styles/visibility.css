@@ -1,0 +1,15 @@
+/* Lazy views may set their own display mode. The shell owns which pane is visible. */
+@media (min-width: 921px) {
+  .is-context-collapsed .context-pane,
+  .main-back-button {
+    display: none;
+  }
+}
+
+@media (max-width: 920px) {
+  .mobile-list .main-pane,
+  .mobile-main .context-pane {
+    display: none;
+  }
+  .main-back-button { min-width: var(--control-height); }
+}

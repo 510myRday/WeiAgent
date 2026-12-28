@@ -1,0 +1,114 @@
+.model-agent-settings-card { gap: var(--form-gap); }
+
+.model-agent-settings-card > * + * { padding-top: var(--space-2); }
+
+@media (max-width: 920px) {
+  .model-agent-settings-card .setting-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+.settings-context-policy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 78px;
+}
+
+.settings-field-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas: "left-label right-label"
+    "hint hint"
+    "left-control right-control";
+  gap: var(--space-2) var(--space-4);
+}
+
+@media (max-width: 600px) {
+  .settings-field-pair {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "left-label"
+      "left-control"
+      "right-label"
+      "right-control"
+      "hint";
+  }
+  .settings-field-pair__label--right { margin-top: var(--space-1-half); }
+  .model-agent-settings-card .settings-context-policy { grid-template-columns: 1fr; }
+  .model-agent-settings-card .settings-percent-input input {
+    width: 100%;
+    text-align: left;
+  }
+}
+
+.settings-field-pair__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+}
+
+.settings-field-pair__label--left { grid-area: left-label; }
+
+.settings-field-pair__label--right { grid-area: right-label; }
+
+.settings-field-pair__hint {
+  max-width: var(--prose-width);
+  grid-area: hint;
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--font-size-label);
+  line-height: var(--line-height-normal);
+}
+
+.settings-field-pair__control {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-field-pair__control--left { grid-area: left-control; }
+
+.settings-field-pair__control--right { grid-area: right-control; }
+
+.settings-context-policy .setting-info label,
+.settings-loop-policy .setting-info label,
+.settings-goal-loop .setting-info label {
+  margin-bottom: var(--space-1-half);
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+}
+
+.settings-context-policy .setting-desc,
+.settings-loop-policy .setting-desc,
+.settings-goal-loop .setting-desc {
+  font-size: var(--font-size-label);
+  line-height: var(--line-height-normal);
+}
+
+.settings-loop-policy,
+.settings-goal-loop {
+  min-height: 78px;
+}
+
+.settings-percent-input {
+  flex: 0 0 auto;
+  min-width: 120px;
+  cursor: text;
+}
+
+.settings-percent-input input {
+  width: 76px;
+  appearance: textfield;
+  text-align: center;
+}
+
+.settings-percent-input input::-webkit-inner-spin-button,
+.settings-percent-input input::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+}

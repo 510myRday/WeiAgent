@@ -4,7 +4,7 @@ import { Download, RefreshCw } from 'lucide-react';
 import type { AgentToolsConfig, EnvironmentRuntimeStatus, RuntimeComponentStatus } from '../../toolTypes';
 import type { Agent } from '../../types';
 import { agentDisplayName } from '../../components/AgentListItem';
-import { Button, IconButton } from '../../components/ui';
+import { StatusBadge, Button, IconButton } from '../../components/ui';
 
 export function normalizeRuntimeComponents(runtime: EnvironmentRuntimeStatus | null): RuntimeComponentStatus[] {
   if (runtime?.components?.length) return runtime.components;
@@ -67,9 +67,9 @@ export function RuntimeComponentRow({
       <div className="runtime-component-row__details">
         <div className="runtime-component-row__title">
           <strong>{t(`tools.terminal.runtimeComponent.${component.kind}`)}</strong>
-          <span className={`runtime-status ${installing ? 'is-progress' : component.available && !component.update_available ? 'is-ready' : 'is-missing'}`}>
+          <StatusBadge tone={installing ? 'info' : component.available && !component.update_available ? 'success' : 'warning'}>
             {statusLabel}
-          </span>
+          </StatusBadge>
           {component.required ? <span className="runtime-required">{t('tools.terminal.runtimeRequired')}</span> : null}
         </div>
         <small>{meta || t('tools.terminal.runtimeNotDetected')}</small>

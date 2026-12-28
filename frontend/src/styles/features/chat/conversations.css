@@ -1,0 +1,126 @@
+.conversation-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 1fr 1fr;
+  align-items: center;
+  gap: 0 var(--space-1);
+  min-height: var(--list-row-height);
+  padding-right: var(--space-1);
+  border: 1px solid transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+  position: relative;
+  border-radius: var(--radius-xs);
+}
+
+.conversation-row:hover,
+.conversation-row:focus-within {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.conversation-row.is-active {
+  border-color: var(--color-primary-border);
+  background: var(--surface-active);
+}
+
+.conversation-row-main {
+  grid-template-columns: minmax(0, 1fr);
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  min-width: 0;
+  min-height: calc(var(--list-row-height) - 2px);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+}
+
+.conversation-row-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.conversation-row-title > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unread-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--color-danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-danger) 15%, transparent);
+}
+
+.conversation-run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-success);
+  font-weight: var(--font-weight-emphasis);
+  font-variant-numeric: tabular-nums;
+}
+
+.conversation-run-status svg {
+  flex: 0 0 auto;
+  animation: spin 1s linear infinite;
+}
+
+.conversation-row .list-item {
+  border-color: transparent;
+  background: transparent;
+}
+
+.conversation-pin-action {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.conversation-delete-action {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .conversation-row:not(:hover, :focus-within) .conversation-action:not(.is-active) {
+    opacity: 0;
+  }
+}
+
+.conversation-row.is-active .conversation-row-title {
+  color: var(--color-primary-strong);
+}
+
+.conversation-row-main small { font-variant-numeric: tabular-nums; }
+
+.conversation-action.icon-button {
+  border-color: transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-muted);
+  box-shadow: none;
+}
+
+.conversation-action.icon-button:hover:not(:disabled),
+.conversation-action.icon-button:focus-visible {
+  transform: none;
+}
+
+.conversation-pin-action.icon-button:hover:not(:disabled),
+.conversation-pin-action.icon-button:focus-visible,
+.conversation-pin-action.icon-button.is-active {
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-deep);
+}
+
+.conversation-delete-action.icon-button:hover:not(:disabled),
+.conversation-delete-action.icon-button:focus-visible {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}

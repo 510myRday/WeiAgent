@@ -13,6 +13,7 @@ export {
 export { FormField } from './FormField';
 export { ListItem } from './ListItem';
 export { PaneHeader } from './PaneHeader';
+export { StatusBadge } from './StatusBadge';
 export { SearchInput } from './SearchInput';
 export { useDismissiblePopover } from './useDismissiblePopover';
 export { InheritToggle } from './InheritToggle';

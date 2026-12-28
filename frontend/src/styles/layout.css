@@ -41,7 +41,7 @@
 
 .config-main {
   height: 100%;
-  padding: var(--section-gap) var(--page-inline-padding);
+  padding: var(--page-start) var(--page-inline-padding) var(--page-end);
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
@@ -84,12 +84,20 @@
   .workspace-shell.is-context-collapsed {
     grid-template-columns: var(--rail-width) 0 minmax(0, 1fr);
   }
+  .is-context-collapsed .main-pane { grid-column: 3; }
+}
 
-  .is-context-collapsed .context-pane {
-    display: none;
+@media (max-width: 920px) {
+  .workspace-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) var(--mobile-nav-height);
   }
-
-  .is-context-collapsed .main-pane {
-    grid-column: 3;
+  .context-pane,
+  .main-pane {
+    grid-column: 1;
+    grid-row: 1;
+    width: 100%;
+    height: 100%;
   }
+  .context-pane { border-right: 0; }
 }

@@ -203,7 +203,7 @@ export function ToolDisclosure({
     <section
       className={`message-tool${isOpen ? ' is-open' : ''}${isActive ? ' is-active' : ''}${toneClass}`}
     >
-      <div className={`message-tool__summary${canStopProcess ? ' message-tool__summary--has-stop' : ''}`}>
+      <div className="message-tool__summary">
         <button
           className="message-tool__toggle"
           type="button"
@@ -226,12 +226,12 @@ export function ToolDisclosure({
             {isActive && elapsedSeconds > 0 ? (
               <span className="message-tool__elapsed">{t('toolCard.elapsed', { seconds: elapsedSeconds })}</span>
             ) : null}
-            {displayStatus === 'running' ? <span className="message-tool__pulse" aria-hidden="true" /> : null}
+            {displayStatus === 'running' ? <span className="message-activity-pulse" aria-hidden="true" /> : null}
           </span>
           <ChevronDown className="message-tool__chevron" size={15} aria-hidden="true" />
         </button>
         {canStopProcess ? (
-          <div className="message-tool__inline-actions message-tool__inline-actions--stop">
+          <div className="message-tool__inline-actions">
             <button
               type="button"
               className="message-tool__action message-tool__action--stop"

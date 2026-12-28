@@ -1,17 +1,56 @@
 @import '@fontsource-variable/inter/standard.css';
 @import '@fontsource-variable/inter/standard-italic.css';
 @import '@fontsource-variable/noto-sans-sc/wght.css';
-@import './tokens.css';
-@import './base.css';
-@import './layout.css';
-@import './components.css';
-@import './components/application.css';
-@import './components/controls.css';
-@import './components/panels.css';
-@import './components/navigation.css';
-@import './components/tabs.css';
-@import './features/chat.css';
-@import './features/groups.css';
-@import './components/feedback.css';
-@import './components/interactions.css';
-@import './responsive.css';
+
+@import './layers.css';
+@import './foundation/geometry.css' layer(tokens);
+@import './foundation/type.css' layer(tokens);
+@import './foundation/effects.css' layer(tokens);
+@import './foundation/palette.css' layer(tokens);
+
+@import './base.css' layer(base);
+@import './layout.css' layer(layout);
+
+@import './components/surfaces.css' layer(components);
+@import './components/controls.css' layer(components);
+@import './components/panels.css' layer(components);
+@import './components/fields.css' layer(components);
+@import './components/lists.css' layer(components);
+@import './components/badges.css' layer(components);
+@import './components/avatars.css' layer(components);
+@import './components/image-size.css' layer(components);
+@import './components/navigation.css' layer(components);
+@import './components/tabs.css' layer(components);
+@import './components/dialog.css' layer(components);
+@import './components/feedback.css' layer(components);
+@import './components/motion.css' layer(components);
+
+@import './features/chat/tool-output.css' layer(features);
+@import './features/chat/conversations.css' layer(features);
+@import './features/chat/messages.css' layer(features);
+@import './features/chat/markdown.css' layer(features);
+@import './features/chat/composer.css' layer(features);
+@import './features/chat/shell.css' layer(features);
+@import './features/chat/shortcuts.css' layer(features);
+@import './features/chat/plan-mode.css' layer(features);
+@import './features/chat/task-plan.css' layer(features);
+@import './features/chat/editing.css' layer(features);
+@import './features/chat/reasoning.css' layer(features);
+@import './features/chat/tools.css' layer(features);
+@import './features/chat/preview.css' layer(features);
+@import './features/chat/timeline.css' layer(features);
+@import './features/chat/usage.css' layer(features);
+@import './features/chat/queue.css' layer(features);
+@import './features/chat/images.css' layer(features);
+@import './features/chat/starters.css' layer(features);
+@import './features/chat/retry.css' layer(features);
+
+@import './features/groups/members.css' layer(features);
+@import './features/groups/collaboration.css' layer(features);
+@import './features/groups/detail.css' layer(features);
+@import './features/groups/mentions.css' layer(features);
+@import './features/groups/execution.css' layer(features);
+@import './features/groups/layout.css' layer(features);
+
+@import './visibility.css' layer(visibility);
+@import './accessibility.css' layer(accessibility);

@@ -1,10 +1,11 @@
+import { ToolOptions } from './ToolOptions';
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Cable, Pencil, RefreshCw, Search } from 'lucide-react';
+import { Cable, Pencil, RefreshCw } from 'lucide-react';
 
 import type { McpAgentOverrides, McpAgentSettings, McpTool } from '../../toolTypes';
 import { readAgentMcpConfig, updateAgentMcpConfig } from '../../api';
 import { useI18n } from '../../i18n';
-import { Button, IconButton, InheritToggle } from '../../components/ui';
+import { Button, IconButton, SearchInput, InheritToggle } from '../../components/ui';
 import { McpToolDetails } from './McpToolDetails';
 
 export type McpServerSelection = {
@@ -188,28 +189,13 @@ export function McpAgentToolSettings({
   }
 
   return (
-    <div className="terminal-tool-settings-v2 is-agent-scope mcp-agent-tool-editor">
-      <div className="tool-config-heading">
-        <div className="tool-config-heading__main">
-          {onBack ? (
-            <IconButton
-              type="button"
-              variant="ghost"
-              className="tool-config-back"
-              onClick={onBack}
-              label={t('tools.backToList')}
-            >
-              <ArrowLeft size={18} />
-            </IconButton>
-          ) : null}
-          <div>
-            <h2>{server.name}</h2>
-            <p>{server.description || t('tools.mcp.noDescription')}</p>
-          </div>
-        </div>
-      </div>
-
-      <div className="tool-settings-form terminal-settings-form">
+    <ToolOptions
+      agent={true}
+      title={server.name}
+      description={server.description || t('tools.mcp.noDescription')}
+      onBack={onBack}
+    >
+      <div className="tool-settings-form">
         <section className="settings-card basic-settings-card">
           <div className="card-header mcp-tools-toolbar">
             <div className="settings-section-title">
@@ -217,16 +203,14 @@ export function McpAgentToolSettings({
               <p>{t('tools.mcp.discoveredToolsHint')}</p>
             </div>
             <div className="mcp-tools-toolbar-actions">
-              <div className="mcp-search-input">
-                <Search size={15} />
-                <input
-                  id="mcp-agent-tool-search"
-                  aria-label={t('tools.mcp.searchTools')}
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder={t('tools.mcp.searchPlaceholder')}
-                />
-              </div>
+              <SearchInput
+                id="mcp-agent-tool-search"
+                placement="content"
+                label={t('tools.mcp.searchTools')}
+                value={search}
+                onChange={setSearch}
+                placeholder={t('tools.mcp.searchPlaceholder')}
+              />
             </div>
           </div>
           <div className="card-body">
@@ -257,6 +241,6 @@ export function McpAgentToolSettings({
           </div>
         </section>
       </div>
-    </div>
+    </ToolOptions>
   );
 }

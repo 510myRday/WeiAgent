@@ -11,9 +11,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-block: 12px;
-  padding: 12px 16px;
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-pane);
@@ -25,15 +25,13 @@
   color: var(--color-danger-text);
 }
 
-.configuration-required p {
-  margin: 0;
-}
+.configuration-required p { margin: 0; }
 
 /* Headers, fields and sections have a single owner across every feature. */
 .pane-header {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--row-gap);
   min-width: 0;
   min-height: var(--header-height);
   padding: var(--space-3) var(--space-4);
@@ -49,11 +47,15 @@
 }
 
 .pane-header-compact {
+  flex-wrap: wrap;
+  align-items: flex-start;
   min-height: 0;
   padding: 0;
   border: 0;
   background: transparent;
 }
+
+.pane-header-compact .pane-title-block { flex: 1 1 12rem; }
 
 .pane-title-block {
   min-width: 0;
@@ -71,7 +73,7 @@
 
 .pane-title-block p {
   max-width: var(--prose-width);
-  margin: var(--space-1) 0 0;
+  margin: var(--label-gap) 0 0;
   color: var(--color-muted);
   font-size: var(--font-size-label);
   line-height: var(--line-height-normal);
@@ -97,14 +99,12 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--space-2);
+  gap: var(--action-gap);
   min-width: 0;
   flex: 0 1 auto;
 }
 
-.config-page-header .pane-actions {
-  align-self: center;
-}
+.config-page-header .pane-actions { align-self: center; }
 
 .config-page-header {
   flex: 0 0 auto;
@@ -113,13 +113,11 @@
   min-height: 0;
   margin-bottom: calc(var(--section-gap) - var(--page-flow-gap, 0px));
   padding: 0;
-  border-bottom-color: transparent;
   background: transparent;
+  border: 0;
 }
 
-.config-page-header .pane-title-block {
-  flex: 1 1 240px;
-}
+.config-page-header .pane-title-block { flex: 1 1 240px; }
 
 .config-page-header h2 {
   line-height: var(--line-height-tight);
@@ -128,26 +126,12 @@
 }
 
 .config-page-header .pane-title-block p {
-  max-width: var(--prose-width);
   text-wrap: balance;
-  margin-top: var(--space-1);
   font-size: var(--font-size-ui);
 }
 
-.form-card {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--form-gap);
-  padding: var(--card-padding);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-pane);
-  box-shadow: var(--shadow-xs);
-}
-
+.form-card,
 .entity-form,
-.agent-form,
 .form-grid {
   display: flex;
   min-width: 0;
@@ -171,50 +155,27 @@
 
 .form-field-heading,
 .form-field-heading > label:first-child,
-.field label,
-.agent-form label {
+.field label {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
   color: var(--color-text-soft);
-  font-size: var(--font-size-label);
+  font-size: var(--font-size-ui);
   font-weight: var(--font-weight-emphasis);
 }
 
-.form-field textarea,
-.agent-form textarea {
+.form-field textarea {
   min-height: 160px;
   resize: vertical;
-}
-
-.form-field-hint {
-  max-width: var(--prose-width);
-  margin: 0;
-  color: var(--color-muted);
-  font-size: var(--font-size-label);
-  line-height: var(--line-height-normal);
 }
 
 .form-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: var(--space-2);
+  gap: var(--action-gap);
   padding-top: var(--space-1);
-}
-
-.settings-card {
-  min-width: 0;
-  margin: 0 0 var(--section-gap);
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-
-.settings-card:last-child {
-  margin-bottom: 0;
-  padding-bottom: 0;
 }
 
 .card-header {
@@ -231,7 +192,7 @@
   min-width: 0;
   margin: 0;
   color: var(--color-text);
-  font-size: var(--font-size-pane-title);
+  font-size: var(--font-size-subheading);
   font-weight: var(--font-weight-strong);
   line-height: var(--line-height-snug);
 }
@@ -242,10 +203,7 @@
 }
 
 @media (max-width: 920px) {
-  .form-grid.two-column {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
+  .form-grid.two-column { grid-template-columns: minmax(0, 1fr); }
   .config-page-header .pane-actions {
     flex: 1 1 100%;
     justify-content: flex-start;
@@ -253,13 +211,10 @@
   }
 }
 
-.form-field-heading {
-  min-height: var(--control-height-sm);
-}
-
 .form-field-heading > label:first-child {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Empty and save states use the same geometry wherever they appear. */
@@ -303,7 +258,7 @@
   background: var(--color-warning-soft);
   color: var(--color-warning);
   line-height: var(--line-height-normal);
-  padding: 11px 13px;
+  padding: var(--space-3) var(--space-3);
   border-radius: var(--radius-sm);
   font-size: var(--font-size-label);
 }
@@ -311,58 +266,50 @@
 .auto-save-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-half);
   flex: 0 0 auto;
   color: var(--color-muted);
   font-size: var(--font-size-label);
   font-weight: var(--font-weight-emphasis);
   min-height: 30px;
-  padding: 5px 9px;
+  padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-round);
   background: var(--surface-subtle);
 }
 
-.auto-save-status.is-pending {
-  color: var(--color-warning);
-}
+.auto-save-status.is-pending { color: var(--color-warning); }
 
-.auto-save-status.is-saving {
-  color: var(--color-warning);
-}
+.auto-save-status.is-saving { color: var(--color-warning); }
 
-.auto-save-status.is-saved {
-  color: var(--color-primary-strong);
-}
+.auto-save-status.is-saved { color: var(--color-primary-strong); }
 
-.auto-save-status.is-error {
-  color: var(--color-danger);
-}
+.auto-save-status.is-error { color: var(--color-danger); }
 
 .empty-state-icon {
   display: grid;
   place-items: center;
   width: 70px;
   height: 70px;
-  margin-bottom: 6px;
+  margin-bottom: var(--space-1-half);
   border: 1px solid var(--color-primary-border);
-  border-radius: 22px;
+  border-radius: var(--radius-xl);
   background: var(--color-primary-soft);
 }
 
 .empty-state-action {
   display: flex;
   justify-content: center;
-  margin-top: 8px;
+  margin-top: var(--space-2);
 }
 
 .auto-save-retry {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   min-height: 24px;
-  margin: -2px -5px -2px 2px;
-  padding: 2px 7px;
+  margin: calc(-1 * var(--space-half)) calc(-1 * var(--space-1)) calc(-1 * var(--space-half)) var(--space-half);
+  padding: var(--space-half) var(--space-2);
   border: 0;
   background: transparent;
   color: inherit;
@@ -370,21 +317,13 @@
   cursor: pointer;
 }
 
-.auto-save-retry:hover {
-  text-decoration: underline;
-}
+.auto-save-retry:hover { text-decoration: underline; }
 
-.auto-save-retry:focus-visible {
-  text-decoration: underline;
-}
+.auto-save-retry:focus-visible { text-decoration: underline; }
 
 @media (max-width: 560px) {
-  .pane-header {
-    padding-inline: 14px;
-  }
-
-  .config-page-header {
-    padding-inline: 0;
+  .pane-header:not(.config-page-header, .pane-header-compact) {
+    padding-inline: var(--space-3-half);
   }
 }
 
@@ -399,13 +338,13 @@
 
 .toggle-field-copy {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--label-gap);
   min-width: 0;
 }
 
 .toggle-field-copy > label {
   color: var(--color-text-soft);
-  font-size: var(--font-size-label);
+  font-size: var(--font-size-ui);
   font-weight: var(--font-weight-emphasis);
   line-height: var(--line-height-snug);
   overflow-wrap: anywhere;
@@ -413,7 +352,7 @@
 
 .settings-section-title {
   display: grid;
-  gap: 5px;
+  gap: var(--label-gap);
   min-width: 0;
   flex: 1;
 }
@@ -433,9 +372,11 @@
   gap: var(--space-2);
   padding-top: var(--space-3);
   color: var(--color-danger-text);
-  font-size: var(--font-size-caption);
+  font-size: var(--font-size-label);
 }
 
-.execution-history-more .icon-button {
-  border-radius: var(--radius-round);
+.execution-history-more .icon-button { border-radius: var(--radius-round); }
+
+@media (max-width: 920px) {
+  .config-page-header > .main-back-button { flex: 0 0 auto; }
 }

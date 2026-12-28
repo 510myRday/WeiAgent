@@ -3,7 +3,7 @@ import { ArrowLeft, Clock3, ExternalLink, History, LoaderCircle, Play, Square, T
 import type { Agent, AssistantTask, AssistantTaskRun, ChatGroup, TaskKind } from '../../types';
 import { cancelTaskRun, createTask, deleteTask, listConversations, listTaskRuns, readTask, runTask, updateTask } from '../../api';
 import { useI18n } from '../../i18n';
-import { AutoSaveIndicator, Button, FormField, IconButton, PaneHeader, Toggle, useFeedback } from '../../components/ui';
+import { StatusBadge, AutoSaveIndicator, Button, FormField, IconButton, PaneHeader, Toggle, useFeedback } from '../../components/ui';
 import { TaskConversationField, TaskNotificationField, TaskScheduleFields } from './TaskScheduleFields';
 import { TaskKindMenu } from './TaskKindMenu';
 import { TaskRunEntry } from './TaskRunEntry';
@@ -339,7 +339,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
         description={(
           <span className="task-detail-meta">
             {setup ? <strong>{setupTitle}</strong> : <>
-              <span className="task-status">{t(`tasks.kind.${kind}`)}</span>
+              <StatusBadge className="task-status">{t(`tasks.kind.${kind}`)}</StatusBadge>
               <span className="task-detail-created">
                 <Clock3 size={15} aria-hidden="true" />
                 {t('tasks.detail.createdAt', { time: formatTaskTime(task.created_at, locale) })}
@@ -354,7 +354,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
           </Button>
         ) : (
           <>
-            {scheduled && (ended ? <span className="task-status">{t('tasks.ended')}</span> :
+            {scheduled && (ended ? <StatusBadge className="task-status">{t('tasks.ended')}</StatusBadge> :
               <span className="task-detail-toggle">
                 <span>{t(enabled ? 'tasks.enabled' : 'tasks.paused')}</span>
                 <Toggle label={t(enabled ? 'tasks.pause' : 'tasks.resume')} title={enabled ? t('tasks.stopHint') : t('tasks.resume')} disabled={busy || !valid}
@@ -379,7 +379,7 @@ export function TaskDetail({ setup, onConvert, onConfigured, initialTask, agents
               title={t('tasks.detail.editTitle')}
               actions={setup ? undefined : task.source_conversation_id ? (
                 <Button variant="ghost" size="sm" disabled={openingSource || busy} icon={<ExternalLink size={14} />} onClick={() => void openSource()}>{t('tasks.detail.sourceConversation')}</Button>
-              ) : <span className="task-status">{t('tasks.detail.manualCreation')}</span>}
+              ) : <StatusBadge className="task-status">{t('tasks.detail.manualCreation')}</StatusBadge>}
             />
             <fieldset className="editor-fieldset entity-form" disabled={busy}>
               <FormField className="task-hinted-field" label={t('tasks.detail.titleLabel')} required

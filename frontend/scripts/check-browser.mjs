@@ -149,8 +149,27 @@ async function checkGroupAvatars(browser, url) {
         : [[0, 0], [end, 0], [0, end], [end, end]];
       assert.deepEqual(tiles, positions.map(([x, y]) => [x, y, side, side]), 'Group avatar for ' + count);
     }
+    await page.getByRole('button', { name: '创建群聊', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: '选择主智能体' }).click();
+    const leads = dialog.getByRole('radiogroup', { name: '选择主智能体' });
+    await leads.waitFor();
+    assert.equal(await leads.getByRole('radio').count(), agents.length);
+    assert.equal(await leads.locator('.avatar-artwork').count(), agents.length);
+    await leads.locator('strong').first().click();
+    await page.keyboard.press('ArrowDown');
+    assert(await leads.getByRole('radio').nth(1).isChecked(), 'Keyboard changes the lead');
+    await dialog.getByRole('button', { name: '确认' }).click();
+    await dialog.getByRole('button', { name: '选择子智能体' }).click();
+    assert.equal(await dialog.getByRole('checkbox').count(), agents.length - 1);
+    assert.equal(await dialog.locator('input[type=checkbox][value=agent-1]').count(), 0);
+    await dialog.getByRole('checkbox').first().check();
+    await dialog.getByRole('button', { name: '确认' }).click();
+    assert.equal(await dialog.locator('.group-member-row .avatar-artwork').count(), 2);
+    assert.equal(await dialog.getByRole('checkbox').count(), 0);
+    assert(await dialog.locator('.group-editor').evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
     assert.deepEqual(errors, []);
-    console.log('Group avatar alignment, square tiles and total counts passed');
+    console.log('Group avatars, lead selection and member layout passed');
   } finally {
     await page.close();
   }
@@ -206,12 +225,24 @@ async function checkViewport(browser, url, width) {
       assert.equal(await page.locator('.error-boundary-fallback, .panel-loading, .page-recovery[role="alert"]').count(), 0, label);
       const panes = page.locator('.main-pane:visible, .context-pane:visible');
       assert(await panes.count() > 0, label);
+      if (mobile) assert.equal(await panes.count(), 1, `${label} must show one pane`);
       const visibleLayout = page.locator([
         '.main-pane', '.context-pane', '.rail-nav-label', '.agent-config-tabs', '.task-categories',
         '.conversation-mode-tabs', '.composer-box', '.chat-main-header',
       ].map((selector) => `${selector}:visible`).join(', '));
       const overflow = await visibleLayout.evaluateAll((nodes) => nodes.filter((node) => node.scrollWidth > node.clientWidth + 2).map((node) => node.className));
       assert.deepEqual(overflow, [], label);
+      const wrongTitles = await page.locator('.config-page-header h2:visible').evaluateAll((headings) =>
+        headings.filter((heading) => {
+          const style = globalThis.getComputedStyle(heading);
+          return style.fontSize !== style.getPropertyValue('--font-size-page-title').trim();
+        }).map((heading) => heading.textContent));
+      assert.deepEqual(wrongTitles, [], `${label} page title scale`);
+      if (mobile) {
+        const small = await page.locator('.button:visible, .icon-button:visible').evaluateAll((buttons) =>
+          buttons.filter((button) => button.offsetHeight < 44).map((button) => button.className));
+        assert.deepEqual(small, [], `${label} touch target height`);
+      }
       if (nav === 'skills' && !mobile) {
         await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
           value: { writeText: async (text) => { globalThis.copiedPath = text; } },
@@ -324,6 +355,8 @@ async function checkViewport(browser, url, width) {
           await filter.waitFor({ state: 'hidden' });
           await page.keyboard.press('Control+k');
           await page.locator('.chat-list-pane input:focus').waitFor();
+          assert(await page.locator('.chat-list-pane .search-input').evaluate((field) =>
+            globalThis.getComputedStyle(field).boxShadow !== 'none'), 'Search shows its focus ring');
           await filter.fill('找不到的标题');
           await page.locator('.chat-list-pane .search-input button').click();
           assert.equal(await filter.inputValue(), '');
@@ -344,7 +377,9 @@ async function checkViewport(browser, url, width) {
           const box = await more.boundingBox();
           assert(box && box.y + box.height <= 900, 'More button must fit the navigation bar');
           await more.click();
-          await page.getByRole('dialog').waitFor();
+          const dialog = page.getByRole('dialog');
+          await dialog.waitFor();
+          assert(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1), 'Mobile menu fits');
           await page.keyboard.press('Escape');
           await page.getByRole('dialog').waitFor({ state: 'hidden' });
           assert(await more.evaluate((node) => node.matches(':focus')), 'Return focus to the More button');
@@ -473,6 +508,7 @@ async function checkSubpages(browser, url) {
     data.set('/api/llm-logs/sample', { ...log, raw_request: '{"query":"test input"}', raw_response: '{"result":"test output"}' });
     await open('monitor&view=main');
     await checkTable('.monitor-table-wrap');
+    assert.equal(await page.locator('.context-pane:visible').count(), 0, 'Monitor list leaves detail actions accessible');
     await page.locator('.monitor-table-wrap tbody button').click();
     await page.locator('.monitor-detail-code').filter({ hasText: 'test input' }).waitFor();
     assert(await page.locator('.monitor-detail .monitor-cost-badge').evaluate((badge) =>

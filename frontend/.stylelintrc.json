@@ -9,24 +9,45 @@
         "none",
         "0",
         "0px"
+      ],
+      "/^(gap|row-gap|column-gap|font-size|border-radius|(?:margin|padding)(?:-[a-z-]+)?)$/": [
+        "/[1-9]\\d*px/"
+      ],
+      "font-weight": [
+        "/^\\d+$/"
+      ],
+      "line-height": [
+        "/^\\d/"
+      ],
+      "transition": [
+        "/^all\\b/"
+      ],
+      "z-index": [
+        "/^\\d{2,}/"
       ]
-    }
+    },
+    "declaration-block-no-duplicate-properties": [
+      true,
+      {
+        "ignore": [
+          "consecutive-duplicates-with-different-values"
+        ]
+      }
+    ]
   },
   "overrides": [
     {
       "files": [
-        "src/styles/tokens.css",
-        "src/styles/components.css"
+        "src/styles/foundation/palette.css"
       ],
       "rules": {
-        "color-no-hex": null,
-        "no-duplicate-selectors": null,
-        "selector-max-specificity": null
+        "color-no-hex": null
       }
     },
     {
       "files": [
-        "src/styles/features/**/*.css"
+        "src/styles/features/**/*.css",
+        "src/styles/patterns/**/*.css"
       ],
       "rules": {
         "selector-disallowed-list": [
@@ -37,10 +58,10 @@
     },
     {
       "files": [
-        "src/styles/components.css",
-        "src/styles/components/application.css",
         "src/styles/features/**/*.css",
-        "src/styles/responsive.css"
+        "src/styles/layout.css",
+        "src/styles/components/{avatars,dialog,feedback,fields,lists,panels,surfaces,tabs}.css",
+        "src/styles/patterns/**/*.css"
       ],
       "rules": {
         "rule-selector-property-disallowed-list": {

@@ -1,0 +1,135 @@
+.message-row.user.is-editing .message-body { width: min(620px, 80%); }
+
+.message-edit-form,
+.message-edit-bubble {
+  width: 100%;
+}
+
+.message-edit-drop-zone {
+  min-width: 0;
+  padding: 0;
+  border: 1px dashed transparent;
+  border-radius: var(--radius-sm);
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.message-edit-drop-zone.is-dragging-files {
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
+}
+
+.message-edit-textarea {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  resize: vertical;
+  overflow-y: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-message-text);
+  font: inherit;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-relaxed);
+  letter-spacing: 0;
+}
+
+.message-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  align-self: flex-end;
+  width: max-content;
+  gap: var(--space-px);
+  min-height: 26px;
+  margin-top: var(--space-half);
+  margin-right: calc(-1 * var(--space-half));
+}
+
+.message-action-button {
+  display: inline-flex;
+  width: max(var(--control-height-sm), var(--minimum-target-size));
+  height: max(var(--control-height-sm), var(--minimum-target-size));
+  min-height: max(var(--control-height-sm), var(--minimum-target-size));
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 max(var(--control-height-sm), var(--minimum-target-size));
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-message-muted);
+  letter-spacing: 0;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+
+.message-row.user:not(.is-editing) .message-actions { opacity: 0.9; }
+
+.message-row.assistant .message-actions {
+  align-self: flex-start;
+  opacity: 0.9;
+}
+
+.message-row.user:hover .message-actions,
+.message-row.user:focus-within .message-actions,
+.message-row.assistant:hover .message-actions,
+.message-row.assistant:focus-within .message-actions {
+  opacity: 1;
+}
+
+.message-action-button:hover,
+.message-action-button:focus-visible {
+  border-color: var(--border-subtle);
+  background: var(--surface-pane);
+  color: var(--color-primary-strong);
+  box-shadow: var(--shadow-message);
+}
+
+.message-edit-actions {
+  gap: var(--space-1-half);
+  margin-top: var(--space-1-half);
+  margin-right: 0;
+}
+
+.message-edit-actions .message-action-button {
+  width: auto;
+  height: auto;
+  min-height: max(var(--button-height), var(--minimum-target-size));
+  flex-basis: auto;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-color: var(--border-subtle);
+  background: var(--surface-pane);
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  line-height: var(--line-height-none);
+}
+
+.message-edit-actions .message-action-button.is-primary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.message-edit-actions .message-action-button.is-primary:hover,
+.message-edit-actions .message-action-button.is-primary:focus-visible {
+  border-color: var(--color-primary-strong);
+  background: var(--color-primary-strong);
+  color: var(--color-on-primary);
+}
+
+.message-action-button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.message-edit-actions .message-edit-add-image { margin-right: auto; }

@@ -1,0 +1,91 @@
+.status-badge,
+.mini-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--space-6);
+  padding: var(--space-half) var(--space-2);
+  border: 1px solid var(--status-neutral-border);
+  border-radius: var(--radius-round);
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-text);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-snug);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.status-badge > svg,
+.mini-status-badge > svg {
+  flex: none;
+}
+
+.status-badge--info,
+.mini-status-badge {
+  border-color: var(--status-info-border);
+  background: var(--status-info-bg);
+  color: var(--status-info-text);
+}
+
+.status-badge--success {
+  border-color: var(--status-success-border);
+  background: var(--status-success-bg);
+  color: var(--status-success-text);
+}
+
+.status-badge--warning {
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-text);
+}
+
+.status-badge--danger {
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+
+.mini-status-badge {
+  min-height: var(--space-5);
+  padding: 0 var(--space-1-half);
+  font-size: var(--font-size-caption);
+  flex: 0 0 auto;
+}
+
+.unread-count-badge {
+  display: inline-flex;
+  min-width: 19px;
+  height: 19px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-round);
+  background: var(--color-danger);
+  color: var(--color-on-primary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-strong);
+  line-height: var(--line-height-none);
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 var(--space-2);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+  border-radius: var(--radius-round);
+}
+
+.mini-status-badge.is-required {
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
+}

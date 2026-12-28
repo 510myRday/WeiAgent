@@ -1,0 +1,35 @@
+.settings-nav-group {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.settings-nav-group h3 {
+  margin: var(--space-3-half) var(--space-3) var(--space-1-half);
+  color: var(--color-muted);
+  font-weight: var(--font-weight-medium);
+  font-size: var(--font-size-label);
+}
+
+.settings-nav-group .list-item {
+  grid-template-columns: 25px 1fr;
+  color: var(--color-muted);
+}
+
+.settings-nav-group .list-item.is-active,
+.settings-nav-group .is-active strong {
+  color: var(--color-primary-deep);
+}
+
+.settings-nav-group .list-item-body small {
+  margin-top: var(--space-half);
+  white-space: normal;
+}
+
+.settings-runtime, .settings-agent { --content-max-width: 880px; }
+
+.settings-panel .config-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}

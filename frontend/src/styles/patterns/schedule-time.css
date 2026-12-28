@@ -1,0 +1,15 @@
+.scheduling-month-days {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.scheduling-day-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--control-height-touch), 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.scheduling-day-grid [aria-disabled="true"] { cursor: not-allowed; }

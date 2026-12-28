@@ -1,3 +1,4 @@
+import { StatusBadge } from '../../components/ui/StatusBadge';
 import { Bell, Bot, CalendarClock, Clock3, Users } from 'lucide-react';
 import type { Agent, AssistantTask, ChatGroup, TaskRule } from '../../types';
 import { useI18n } from '../../i18n';
@@ -56,7 +57,7 @@ export function TaskRow({ task, agents, groups, notificationChannel, onOpen }: {
             {kind === 'manual' && !run && <span>{t('tasks.never')}</span>}
             {run && (kind === 'manual' || running || ended || run.status === 'failed') && <>
               <span><Clock3 size={13} />{t('tasks.latest', { time: formatTaskTime(run.started_at, locale) })}</span>
-              <span className={'task-status task-status-' + run.status}>{run.status === 'completed' ? t('tasks.success') : t(`tasks.runStatus.${run.status}`, undefined, run.status)}</span>
+              <StatusBadge className="task-status" status={run.status}>{run.status === 'completed' ? t('tasks.success') : t(`tasks.runStatus.${run.status}`, undefined, run.status)}</StatusBadge>
             </>}
           </span>
           {kind === 'scheduled' && (active?.next_at && active.rule.kind !== 'once'

@@ -585,17 +585,17 @@ const MessageRow = memo(function MessageRow({
                   onDrop={handleEditDrop}
                 >
                   {editAttachments.length > 0 ? (
-                    <div className="message-edit-image-strip">
+                    <div className="attachment-strip">
                       {editAttachments.map((attachment) => (
                         <div
-                          className={`message-edit-image-preview${attachment.is_mask ? ' is-mask' : ''}`}
+                          className={`attachment-preview${attachment.is_mask ? ' is-mask' : ''}`}
                           key={attachment.id}
                         >
                           <AttachmentImage attachment={attachment} alt={attachment.name} />
                           {supportsImageMasks && attachment.media_type === 'image/png' ? (
                             <button
                               type="button"
-                              className={`message-edit-image-mask-button${attachment.is_mask ? ' is-active' : ''}`}
+                              className={`attachment-mask-button${attachment.is_mask ? ' is-active' : ''}`}
                               onClick={() => setEditAttachments((current) => (
                                 toggleAttachmentMask(current, attachment.id)
                               ))}
@@ -614,7 +614,7 @@ const MessageRow = memo(function MessageRow({
                           ) : null}
                           <button
                             type="button"
-                            className="message-edit-image-remove-button"
+                            className="attachment-remove-button"
                             onClick={() => setEditAttachments((current) => (
                               removeAttachment(current, attachment.id)
                             ))}

@@ -141,7 +141,7 @@ export function isFailedRequest(status?: number, error?: string | null) {
   return false;
 }
 
-export function StatusBadge({
+export function HttpStatusBadge({
   status,
   unknownLabel,
 }: {

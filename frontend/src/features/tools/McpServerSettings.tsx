@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, CheckCheck, CircleCheck, CircleOff, Clock3, ExternalLink, LoaderCircle, LogIn, Pencil, RefreshCw, Search, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCheck, CircleCheck, CircleOff, Clock3, ExternalLink, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 
 import type { McpAuthState, McpServer } from '../../toolTypes';
 import { updateMcpServerEnabled, updateMcpToolEnabled, updateMcpToolsEnabled } from '../../api';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/format';
-import { Button, IconButton, PaneHeader, useFeedback } from '../../components/ui';
+import { Button, IconButton, SearchInput, PaneHeader, useFeedback } from '../../components/ui';
 import { McpToolDetails } from './McpToolDetails';
 
 function AuthStatusIcon({ status }: { status: McpAuthState['status'] }) {
@@ -232,10 +232,14 @@ export function McpServerSettings({
           <div className="card-header mcp-tools-toolbar">
             <div className="settings-section-title"><h3>{t('tools.mcp.discoveredTools')}</h3><p>{t('tools.mcp.discoveredToolsHint')}</p></div>
             <div className="mcp-tools-toolbar-actions">
-              <div className="mcp-search-input">
-                <Search size={15} />
-                <input id="mcp-tool-search" aria-label={t('tools.mcp.searchTools')} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('tools.mcp.searchPlaceholder')} />
-              </div>
+              <SearchInput
+                id="mcp-tool-search"
+                placement="content"
+                label={t('tools.mcp.searchTools')}
+                value={search}
+                onChange={setSearch}
+                placeholder={t('tools.mcp.searchPlaceholder')}
+              />
             </div>
           </div>
           {tools.length > 0 ? (

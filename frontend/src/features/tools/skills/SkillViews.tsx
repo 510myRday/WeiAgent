@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle,
   BookOpen,
   Braces,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Database,
   FileArchive,
   FileAudio,
@@ -24,6 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 
+import { ExpandableDescription } from '../ExpandableDescription';
 import type { SkillConflict, SkillContent, SkillGroupState, SkillManifest, SkillSettings } from '../../../toolTypes';
 import { readSkillContent } from '../../../api';
 import { formatBytes, formatDateTime } from '../../../utils/format';
@@ -37,18 +37,18 @@ export function SkillConflictDetail({ conflict }: { conflict: SkillConflict }) {
   const { t } = useI18n();
   return (
     <section className="form-card skills-conflict-detail">
-      <div className="skills-conflict-detail__header">
+      <div className="skills-issue__header">
         <AlertCircle size={22} aria-hidden="true" />
         <div>
           <h2>{t('skills.nameConflictTitle')}</h2>
           <p>{t('skills.nameConflictDetail', { name: conflict.name, count: conflict.count })}</p>
         </div>
       </div>
-      <div className="skills-conflict-detail__summary">
+      <div className="skills-issue__summary">
         <div><span>{t('skills.nameConflictStatusLabel')}</span><strong>{t('skills.nameConflictStatus')}</strong></div>
         <div><span>{t('skills.nameConflictCountLabel')}</span><strong>{conflict.count}</strong></div>
       </div>
-      <div className="skills-conflict-detail__notice">{t('skills.nameConflictAction')}</div>
+      <div className="skills-issue__notice">{t('skills.nameConflictAction')}</div>
       <div className="skills-conflict-detail__paths">
         <strong>{t('skills.nameConflictPaths')}</strong>
         {conflict.paths.map((path) => <code key={path}><FolderOpen size={14} />{displayPath(path)}</code>)}
@@ -62,18 +62,18 @@ export function SkillOrphanDetail({ orphan, onClean, busy }: { orphan: { name: s
   const reason = t('skills.orphanMissing');
   return (
     <section className="form-card skills-orphan-detail">
-      <div className="skills-orphan-detail__header">
+      <div className="skills-issue__header">
         <AlertCircle size={22} aria-hidden="true" />
         <div>
           <h2>{t('skills.orphanTitle')}</h2>
           <p>{t('skills.orphanDetail', { name: orphan.name, reason })}</p>
         </div>
       </div>
-      <div className="skills-orphan-detail__summary">
+      <div className="skills-issue__summary">
         <div><span>{t('skills.orphanStatusLabel')}</span><strong>{t('skills.orphanStatus')}</strong></div>
         <div><span>{t('skills.orphanReasonLabel')}</span><strong>{reason}</strong></div>
       </div>
-      <div className="skills-orphan-detail__notice">{t('skills.orphanAction')}</div>
+      <div className="skills-issue__notice">{t('skills.orphanAction')}</div>
       <Button variant="secondary" type="button" onClick={onClean} disabled={busy} icon={<Trash2 size={15} />}>
         {t('skills.cleanOrphans')}
       </Button>
@@ -98,7 +98,7 @@ export function AgentSkillsOverview({ settings, busy, onToggle }: { settings: Sk
     });
   }
   return (
-    <div className="agent-tool-list skills-agent-list">
+    <div className="surface-card agent-tool-list skills-agent-list">
       {groups.map(({ group, items }) => {
         const key = group?.id ?? 'ungrouped';
         const isCollapsed = collapsed[key] ?? false;
@@ -152,7 +152,6 @@ export function AgentSkillsOverview({ settings, busy, onToggle }: { settings: Sk
   );
 }
 
-const DESCRIPTION_COLLAPSE_LENGTH = 180;
 const MAX_SKILL_FILE_BYTES = 5 * 1024 * 1024;
 
 export function SkillSourceBadge({ sourceSkill }: { sourceSkill?: string | null }) {
@@ -162,26 +161,7 @@ export function SkillSourceBadge({ sourceSkill }: { sourceSkill?: string | null 
 }
 
 export function SkillDescription({ description, sourceSkill }: { description: string; sourceSkill?: string | null }) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const collapsible = description.length > DESCRIPTION_COLLAPSE_LENGTH;
-
-  return (
-    <div className={`skills-row-description${collapsible && !expanded ? ' is-collapsed' : ''}`}>
-      <small><SkillSourceBadge sourceSkill={sourceSkill} />{description}</small>
-      {collapsible ? (
-        <button
-          type="button"
-          className="skills-row-description__toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
-          <span>{expanded ? t('tools.mcp.collapseDescription') : t('tools.mcp.expandDescription')}</span>
-        </button>
-      ) : null}
-    </div>
-  );
+  return <ExpandableDescription description={description} prefix={<SkillSourceBadge sourceSkill={sourceSkill} />} />;
 }
 
 export function SkillEditor({ skill, content, selectedPath, onPathChange }: { skill: SkillManifest; content: SkillContent; selectedPath: string; onPathChange: (path: string) => void }) {
@@ -329,7 +309,7 @@ function SkillFileTree({ nodes, selectedPath, onSelect, depth = 0 }: { nodes: Sk
       <button
         type="button"
         className={`skills-file-row${node.file && selectedPath === node.file.path ? ' is-active' : ''}${isDirectory ? ' is-directory' : ''}${isCollapsed ? ' is-placeholder' : ''}`}
-        style={{ paddingLeft: `${10 + depth * 16}px` }}
+        style={{ '--tree-depth': depth } as CSSProperties}
         onClick={() => {
           if (isDirectory) setExpanded((current) => ({ ...current, [node.path]: !isOpen }));
           if (node.file && !isCollapsed) onSelect(node.file.path);

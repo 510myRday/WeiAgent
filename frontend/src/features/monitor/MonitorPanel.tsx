@@ -1,5 +1,4 @@
-import '../../styles/features/llm-logs.css';
-import '../../styles/features/monitor.css';
+import '../../styles/monitor.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
@@ -63,7 +62,7 @@ import {
 import {
   LatencyBadge,
   SplitValue,
-  StatusBadge,
+  HttpStatusBadge,
   calculateCostUsd,
   hasCostEstimate,
   isFailedRequest,
@@ -965,7 +964,7 @@ export function MonitorPanel({
                         </span>
                       </td>
                       <td data-field="status" data-label={t('llmLogs.status')}>
-                        <StatusBadge status={log.raw_status} unknownLabel={t('llmLogs.unknown')} />
+                        <HttpStatusBadge status={log.raw_status} unknownLabel={t('llmLogs.unknown')} />
                       </td>
                       <td data-field="firstToken" data-label={t('llmLogs.firstToken')}><LatencyBadge ms={log.first_token_ms} t={t} /></td>
                       <td data-field="duration" data-label={t('llmLogs.duration')}><LatencyBadge ms={log.duration_ms} t={t} /></td>
@@ -1095,8 +1094,8 @@ export function MonitorPanel({
           closeLabel={t('llmLogs.close')}
           onClose={() => { ++detailRequestRef.current; setSelectedLog(null); setIsDetailLoading(false); }}
           size="xl"
-          className="llm-logs-modal monitor-detail-modal"
-          bodyClassName="llm-logs-modal-body monitor-detail-modal-body"
+          className="monitor-detail-modal"
+          bodyClassName="monitor-detail-modal-body"
         >
           <div className="monitor-detail">
             <div className="monitor-detail-metrics" aria-label={t('llmLogs.metrics')}>
@@ -1109,7 +1108,7 @@ export function MonitorPanel({
               <div className="monitor-detail-metric">
                 <span className="monitor-detail-metric-label">{t('llmLogs.status')}</span>
                 <span className="monitor-detail-metric-value">
-                  <StatusBadge status={selectedLog.raw_status} unknownLabel={t('llmLogs.unknown')} />
+                  <HttpStatusBadge status={selectedLog.raw_status} unknownLabel={t('llmLogs.unknown')} />
                 </span>
               </div>
               <div className="monitor-detail-metric">
@@ -1208,11 +1207,11 @@ export function MonitorPanel({
                   <Copy size={15} />
                 </IconButton>
                 {activeTab === 'request' ? (
-                  <pre className="llm-logs-content monitor-detail-code">
+                  <pre className="monitor-detail-code">
                     {formatRawJson(selectedLog.raw_request, truncationMarker)}
                   </pre>
                 ) : (
-                  <pre className="llm-logs-content monitor-detail-code">
+                  <pre className="monitor-detail-code">
                     {formattedResponse?.formatted || selectedLog.error || t('llmLogs.emptyPayload')}
                   </pre>
                 )}

@@ -1,5 +1,6 @@
+import { ToolOptions } from '../tools/ToolOptions';
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Bot, CircleCheck, CircleOff, ExternalLink, FolderOpen, FolderPlus, Link2, RefreshCw, ShieldCheck, Square, Unplug } from 'lucide-react';
+import { AlertCircle, Bot, CircleCheck, CircleOff, ExternalLink, FolderOpen, FolderPlus, Link2, RefreshCw, ShieldCheck, Square, Unplug } from 'lucide-react';
 import type {
   AgentToolsConfig,
   AgentToolsOverrides,
@@ -31,7 +32,7 @@ import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/format';
 import { CodingAgentRuntime, openT3 } from './CodingAgentRuntime';
 import { usePageVisibility } from '../../hooks/usePageVisibility';
-import { AutoSaveIndicator, Button, IconButton, InheritToggle } from '../../components/ui';
+import { AutoSaveIndicator, Button, InheritToggle } from '../../components/ui';
 import { mergeToolsConfig } from './web-search/utils';
 
 const DEFAULT_T3_URL = 'http://127.0.0.1:3773/mcp';
@@ -468,25 +469,15 @@ export function CodingAgentToolSettings({
     'auth_failed',
   ].includes(authState?.status ?? '');
   return (
-    <div className={`terminal-tool-settings-v2 ${scope === 'agent' ? 'is-agent-scope' : 'is-default-scope'}`}>
-      {scope === 'agent' ? (
-        <div className="tool-config-heading">
-          <div className="tool-config-heading__main">
-            {onBack ? (
-              <IconButton type="button" variant="ghost" className="tool-config-back" disabled={saving} onClick={onBack} label={t('tools.backToList')}>
-                <ArrowLeft size={18} />
-              </IconButton>
-            ) : null}
-            <div>
-              <h2>{t('tools.codingAgent.agentConfigTitle')}</h2>
-              <p>{t('tools.codingAgent.agentConfigDesc')}</p>
-            </div>
-          </div>
-          <AutoSaveIndicator status={saving ? 'saving' : error ? 'error' : timeoutValid ? 'idle' : 'invalid'} t={t} />
-        </div>
-      ) : null}
-
-      <div className="tool-settings-form terminal-settings-form coding-agent-settings-form">
+    <ToolOptions
+      agent={scope === 'agent'}
+      title={t('tools.codingAgent.agentConfigTitle')}
+      description={t('tools.codingAgent.agentConfigDesc')}
+      onBack={onBack}
+      backDisabled={saving}
+      actions={<AutoSaveIndicator status={saving ? 'saving' : error ? 'error' : timeoutValid ? 'idle' : 'invalid'} t={t} />}
+    >
+      <div className="tool-settings-form coding-agent-settings-form">
         {scope === 'defaults' ? (
           <>
             <CodingAgentRuntime
@@ -920,6 +911,6 @@ export function CodingAgentToolSettings({
           </div>
         </section>
       </div>
-    </div>
+    </ToolOptions>
   );
 }

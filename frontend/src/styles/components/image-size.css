@@ -1,0 +1,24 @@
+.image-size-control { min-width: 0; }
+
+.image-size-custom-dialog__form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.image-size-custom-dialog__form label {
+  color: var(--color-text-soft);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+}
+
+.image-size-custom-dialog__form input { min-height: var(--control-height); }
+
+.image-size-custom-dialog__form input[aria-invalid="true"] {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+}
+
+.image-size-custom-dialog__error {
+  color: var(--color-danger-text);
+  font-size: var(--font-size-label);
+}

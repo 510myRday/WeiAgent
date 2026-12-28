@@ -1,0 +1,98 @@
+.empty-state-no-agent-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.empty-state-no-agent-hint svg {
+  flex: 0 0 auto;
+  color: var(--color-primary);
+}
+
+.messages > .empty-state {
+  align-self: center;
+  flex: 1 0 auto;
+  margin-inline: auto;
+  padding: var(--space-4) 0;
+}
+
+.messages > .empty-state:has(.chat-illustration) { width: min(100%, 620px); }
+
+.messages .empty-state-icon:has(.chat-illustration) {
+  width: auto;
+  height: auto;
+  border: 0;
+  background: transparent;
+}
+
+.chat-illustration {
+  width: 154px;
+  height: auto;
+  color: var(--color-primary);
+}
+
+.messages .empty-state h3 {
+  font-size: var(--font-size-display);
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.025em;
+}
+
+.messages .empty-state p {
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-relaxed);
+}
+
+.messages .empty-state-action {
+  width: 100%;
+  min-width: 0;
+  margin-top: var(--space-4);
+}
+
+.chat-starters {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2-half);
+}
+
+.chat-starters button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-half);
+  padding: var(--space-3-half);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-pane);
+  color: var(--color-text);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-medium);
+  box-shadow: var(--shadow-xs);
+}
+
+.chat-starters button svg:first-child { color: var(--color-primary); }
+
+.chat-starters button:nth-child(2) svg:first-child { color: var(--color-info); }
+
+.chat-starters button:nth-child(3) svg:first-child { color: var(--color-warning); }
+
+.chat-starters button svg:last-child {
+  color: var(--color-muted);
+  margin-left: var(--space-4);
+}
+
+.chat-starters button:hover, .chat-starters button:focus-visible {
+  border-color: var(--border-focus);
+  background: var(--surface-hover);
+}
+
+@media (max-width: 560px) {
+  .chat-starters {
+    width: min(100%, 300px);
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .chat-starters button { padding: var(--space-3) var(--space-3-half); }
+  .chat-starters button svg:last-child { margin-left: auto; }
+  .chat-illustration { width: 120px; }
+  .messages > .empty-state { padding: var(--space-2); }
+}

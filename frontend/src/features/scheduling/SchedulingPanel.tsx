@@ -1,4 +1,4 @@
-import '../../styles/features/scheduling.css';
+import '../../styles/scheduling.css';
 import { channelName, feishuNotificationTarget } from '../settings/channelTypes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -48,7 +48,7 @@ import {
 } from '../../api';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
-import { Button, EmptyState, FormField, IconButton, ListItem, PaneHeader, useFeedback, Tabs } from '../../components/ui';
+import { StatusBadge, Button, EmptyState, FormField, IconButton, ListItem, PaneHeader, useFeedback, Tabs } from '../../components/ui';
 import { useNow } from '../../hooks/useNow';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
@@ -768,7 +768,7 @@ function ExecutionHistory({
             </div>
             <div className="scheduling-history-status">
               {execution.trigger_type === 'manual' ? <span className="scheduling-trigger-badge">{t('scheduling.manualExecution')}</span> : null}
-              <span className={`scheduling-status-badge is-${status.kind}`}><status.icon size={14} />{status.label}</span>
+              <StatusBadge status={status.kind}><status.icon size={14} />{status.label}</StatusBadge>
             </div>
           </div>
           <div className="scheduling-history-result">
@@ -825,7 +825,7 @@ function HeartbeatExecutionHistory({
               {execution.started_at && execution.finished_at ? <span><Clock3 size={14} />{t('scheduling.duration')}: {formatDuration(execution.started_at, execution.finished_at, t)}</span> : null}
             </div>
             <div className="scheduling-history-status">
-              <span className={`scheduling-status-badge is-${status.kind}`}><status.icon size={14} />{status.label}</span>
+              <StatusBadge status={status.kind}><status.icon size={14} />{status.label}</StatusBadge>
             </div>
           </div>
           <div className="scheduling-history-result">

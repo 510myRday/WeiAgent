@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Button, FormField } from '../../components/ui';
 import { useI18n } from '../../i18n';
+import '../../styles/schedule-time.css';
 
 type SchedulePatch = { schedule?: string; timezone?: string };
 type Frequency = 'daily' | 'weekdays' | 'weekly' | 'monthly';

@@ -88,6 +88,7 @@ export function ProviderTemplateDialog({ open, onClose, onSelect }: ProviderTemp
       </div>
       <div className="provider-template-search">
         <SearchInput
+          placement="content"
           value={search}
           onChange={setSearch}
           placeholder={t('provider.template.searchPlaceholder')}

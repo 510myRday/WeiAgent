@@ -1,8 +1,29 @@
-@import './features/agents.css';
-@import './features/settings.css';
-@import './features/skills.css';
-@import './features/mcp.css';
-@import './features/tools.css';
-@import './features/web-search.css';
-@import './features/coding-agent.css';
-@import './configuration-responsive.css';
+@import './patterns/expandable-description.css' layer(patterns);
+@import './patterns/tool-navigation.css' layer(patterns);
+@import './patterns/tool-options.css' layer(patterns);
+@import './patterns/tool-runtime.css' layer(patterns);
+@import './patterns/tool-terminal.css' layer(patterns);
+
+@import './features/agents.css' layer(features);
+
+@import './features/settings/workspace.css' layer(features);
+@import './features/settings/runtime.css' layer(features);
+@import './features/settings/policies.css' layer(features);
+@import './features/settings/keys.css' layer(features);
+@import './features/settings/providers.css' layer(features);
+@import './features/settings/models.css' layer(features);
+@import './features/settings/proxies.css' layer(features);
+@import './features/settings/proxy-import.css' layer(features);
+
+@import './features/skills/issues.css' layer(features);
+@import './features/skills/list.css' layer(features);
+@import './features/skills/detail.css' layer(features);
+@import './features/skills/import.css' layer(features);
+
+@import './features/tools/mcp.css' layer(features);
+@import './features/tools/mcp-editor.css' layer(features);
+@import './features/tools/search.css' layer(features);
+@import './features/tools/proxy-picker.css' layer(features);
+@import './features/tools/sources.css' layer(features);
+@import './features/tools/keys.css' layer(features);
+@import './features/tools/coding-agent.css' layer(features);

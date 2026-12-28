@@ -1,4 +1,3 @@
-import '../../styles/features/quickNotes.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LayoutGrid, List, ListFilter, LoaderCircle, NotebookPen, Pencil, Plus, SearchX, Tag, X } from 'lucide-react';
 import { listQuickNotes } from '../../api';

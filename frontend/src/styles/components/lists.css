@@ -1,0 +1,97 @@
+.list-stack {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  overscroll-behavior: contain;
+}
+
+.list-item {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text);
+  text-align: left;
+  min-height: var(--list-row-height);
+  padding: var(--space-2) var(--space-2-half);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), transform var(--duration-fast) var(--ease-standard);
+  gap: var(--row-gap);
+}
+
+.list-item:hover,
+.list-item:focus-visible {
+  border-color: var(--border-subtle);
+  background: var(--surface-hover);
+}
+
+.list-item.is-active {
+  border-color: var(--color-primary-border);
+  background: var(--surface-active);
+}
+
+.list-item-leading,
+.list-item-trailing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.list-item-body { min-width: 0; }
+
+.list-item-body strong,
+.list-item-body small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-list-title,
+.tool-list-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1-half);
+  min-width: 0;
+  width: 100%;
+}
+
+.agent-list-title > span:first-child,
+.tool-list-title > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-list-title-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.list-item-body strong {
+  color: var(--color-text);
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-emphasis);
+}
+
+.list-item-body small {
+  margin-top: var(--label-gap);
+  color: var(--color-muted);
+  font-size: var(--font-size-label);
+  line-height: var(--line-height-snug);
+}
+
+.context-pane .list-stack { padding-inline: var(--pane-inset); }
+
+.context-pane .list-stack > .list-item { position: relative; }
+
+.context-pane .list-item.is-active strong { color: var(--color-primary-strong); }

@@ -1,0 +1,95 @@
+/* Auto-retry status inside assistant waiting bubble */
+.message-row.assistant.is-retrying .message-bubble {
+  width: min(100%, 520px);
+  min-width: 0;
+}
+
+.message-retry-status {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2-half);
+  min-height: 30px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.message-retry-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--status-warning-text) 16%, transparent);
+  color: var(--status-warning-text);
+}
+
+.message-retry-spinner svg { animation: spin 0.9s linear infinite; }
+
+.message-retry-copy {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.message-retry-heading {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  row-gap: var(--space-1);
+}
+
+.message-retry-title {
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+  color: var(--color-text);
+  line-height: var(--line-height-tight);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-retry-progress {
+  flex: 0 0 auto;
+  padding: var(--space-half) var(--space-2);
+  border: 1px solid var(--status-warning-border);
+  border-radius: var(--radius-round);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-text);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-tight);
+  font-variant-numeric: tabular-nums;
+}
+
+.message-retry-reason {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  color: var(--color-muted);
+  font-size: var(--font-size-label);
+  line-height: var(--line-height-snug);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-retry-spinner svg { animation: none; }
+}
+
+@media (max-width: 560px) {
+  .message-retry-heading { align-items: flex-start; }
+  .message-retry-title { white-space: normal; }
+}

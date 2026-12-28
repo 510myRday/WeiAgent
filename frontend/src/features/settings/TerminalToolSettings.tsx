@@ -1,9 +1,10 @@
+import { ToolOptions } from '../tools/ToolOptions';
 import type { BuiltinToolKey } from '../tools/builtinTools';
 import { BuiltinToolRows } from '../tools/BuiltinToolRows';
 import { ToolEditor } from '../tools/ToolEditor';
 import { pollWhileVisible } from '../../hooks/usePolling';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Folder, FolderOpen, LoaderCircle, Plus, RefreshCw, Send, Square, Trash2, X } from 'lucide-react';
+import { Folder, FolderOpen, LoaderCircle, Plus, RefreshCw, Send, Square, Trash2, X } from 'lucide-react';
 
 import type { AgentToolsConfig, AgentToolsOverrides, AgentToolsSettings, EnvironmentRuntimeStatus, RuntimeComponentKind, RuntimeComponentStatus, ToolProcessInfo } from '../../toolTypes';
 import {
@@ -587,7 +588,7 @@ export function TerminalToolSettings({
 
   if (isAgentScope && agentToolView === 'list') {
     return (
-      <div className="terminal-tool-settings-v2 agent-tools-overview">
+      <div className="tool-options agent-tools-overview">
         <div className="agent-tools-overview__header">
           <div>
             <h3>{t('tools.agentToolsTitle')}</h3>
@@ -595,7 +596,7 @@ export function TerminalToolSettings({
           </div>
           <AutoSaveIndicator status={autoSaveStatus} t={t} onRetry={retryAutoSaveNow} />
         </div>
-        <div className="agent-tool-list">
+        <div className="surface-card agent-tool-list">
           {overrides && (
             <BuiltinToolRows
               config={config}
@@ -644,29 +645,14 @@ export function TerminalToolSettings({
   }
 
   return (
-    <div className={`terminal-tool-settings-v2 ${isAgentScope ? 'is-agent-scope' : 'is-default-scope'}`}>
-      {isAgentScope ? (
-        <div className="tool-config-heading">
-          <div className="tool-config-heading__main">
-            <IconButton
-              type="button"
-              variant="ghost"
-              className="tool-config-back"
-              onClick={() => setAgentToolView('list')}
-              label={t('tools.backToList')}
-            >
-              <ArrowLeft size={18} />
-            </IconButton>
-            <div>
-            <h2>{isAgentScope ? t('tools.terminal.agentConfigTitle') : t('tools.terminal.defaultsTitle')}</h2>
-            <p>{isAgentScope ? t('tools.terminal.agentConfigDesc') : t('tools.terminal.defaultsDesc')}</p>
-            </div>
-          </div>
-          <AutoSaveIndicator status={autoSaveStatus} t={t} onRetry={retryAutoSaveNow} />
-        </div>
-      ) : null}
-
-      <div className="tool-settings-form terminal-settings-form">
+    <ToolOptions
+      agent={isAgentScope}
+      title={t('tools.terminal.agentConfigTitle')}
+      description={t('tools.terminal.agentConfigDesc')}
+      onBack={() => setAgentToolView('list')}
+      actions={<AutoSaveIndicator status={autoSaveStatus} t={t} onRetry={retryAutoSaveNow} />}
+    >
+      <div className="tool-settings-form">
       <section className="settings-card basic-settings-card">
         <div className="card-header">
           <h3>{t('tools.terminal.basicSettings')}</h3>
@@ -910,7 +896,7 @@ export function TerminalToolSettings({
         </section>
       ) : null}
       </div>
-    </div>
+    </ToolOptions>
   );
 }
 

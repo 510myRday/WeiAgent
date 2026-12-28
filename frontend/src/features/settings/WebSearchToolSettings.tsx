@@ -1,5 +1,6 @@
+import { ToolOptions } from '../tools/ToolOptions';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 
 import type {
   AgentToolsConfig,
@@ -26,7 +27,7 @@ import type { Agent, IpProxy } from '../../types';
 import { useI18n } from '../../i18n';
 import { useSerializedAutoSave } from '../../hooks';
 import { userErrorMessage } from '../../utils/userError';
-import { AutoSaveIndicator, Button, IconButton, InheritToggle, useFeedback } from '../../components/ui';
+import { AutoSaveIndicator, Button, InheritToggle, useFeedback } from '../../components/ui';
 import {
   MAX_EVIDENCE_RETENTION_DAYS,
   MAX_EVIDENCE_TOTAL_MB,
@@ -760,7 +761,7 @@ export function WebSearchToolSettings({
 
   if (isLoading || !config) {
     return (
-      <div className="terminal-tool-settings-v2">
+      <div className="tool-options">
         {isLoading ? <p>{t('tools.webSearch.loading')}</p> : null}
         {!isLoading && configLoadError ? (
           <div className="terminal-load-error" role="alert">
@@ -786,25 +787,14 @@ export function WebSearchToolSettings({
   const maxResultsInherited = isAgentScope && overrides?.web_search?.max_results === undefined;
 
   return (
-    <div className={`terminal-tool-settings-v2 ${isAgentScope ? 'is-agent-scope' : 'is-default-scope'}`}>
-      {isAgentScope ? (
-        <div className="tool-config-heading">
-          <div className="tool-config-heading__main">
-            {onBack ? (
-              <IconButton type="button" variant="ghost" className="tool-config-back" onClick={async () => { if (await flushAutoSave()) onBack(); }} label={t('tools.backToList')}>
-                <ArrowLeft size={18} />
-              </IconButton>
-            ) : null}
-            <div>
-              <h2>{t('tools.webSearch.agentConfigTitle')}</h2>
-              <p>{t('tools.webSearch.agentConfigDesc')}</p>
-            </div>
-          </div>
-          <AutoSaveIndicator status={autoSaveStatus} t={t} onRetry={retryAutoSaveNow} />
-        </div>
-      ) : null}
-
-      <div className="tool-settings-form terminal-settings-form">
+    <ToolOptions
+      agent={isAgentScope}
+      title={t('tools.webSearch.agentConfigTitle')}
+      description={t('tools.webSearch.agentConfigDesc')}
+      onBack={onBack ? async () => { if (await flushAutoSave()) onBack(); } : undefined}
+      actions={<AutoSaveIndicator status={autoSaveStatus} t={t} onRetry={retryAutoSaveNow} />}
+    >
+      <div className="tool-settings-form">
         <section className="settings-card basic-settings-card">
           <div className="card-header">
             <h3>{t('tools.webSearch.basicSettings')}</h3>
@@ -1090,7 +1080,7 @@ export function WebSearchToolSettings({
           onClose={closeAddKeyDialog}
         />
       ) : null}
-    </div>
+    </ToolOptions>
   );
 }
 
