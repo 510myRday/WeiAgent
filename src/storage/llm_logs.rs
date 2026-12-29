@@ -1438,12 +1438,14 @@ fn apply_usage_value(metrics: &mut LlmLogMetrics, usage: &Value) {
             "outputTokenCount",
         ],
     );
+    let detail = |keys: &[&str]| {
+        ["input_tokens_details", "prompt_tokens_details"]
+            .iter()
+            .filter_map(|name| first_u64(usage.get(*name)?, keys))
+            .max()
+    };
     let cache_read = first_u64(usage, &["cache_read_tokens", "cache_read_input_tokens"])
-        .or_else(|| {
-            usage
-                .get("prompt_tokens_details")
-                .and_then(|details| first_u64(details, &["cached_tokens", "cache_read_tokens"]))
-        })
+        .or_else(|| detail(&["cached_tokens", "cache_read_tokens"]))
         .or_else(|| first_u64(usage, &["cached_tokens", "cachedContentTokenCount"]));
     let cache_write = first_u64(
         usage,
@@ -1453,15 +1455,12 @@ fn apply_usage_value(metrics: &mut LlmLogMetrics, usage: &Value) {
             "cache_creation_tokens",
         ],
     )
-    .or_else(|| {
-        usage
-            .get("prompt_tokens_details")
-            .and_then(|details| first_u64(details, &["cache_write_tokens"]))
-    });
+    .or_else(|| detail(&["cache_write_tokens"]));
 
     if let Some(prompt) = prompt {
         let cached = cache_read.unwrap_or(0);
-        metrics.input_tokens = Some(prompt.saturating_sub(cached));
+        let written = detail(&["cache_write_tokens"]).unwrap_or(0);
+        metrics.input_tokens = Some(prompt.saturating_sub(cached).saturating_sub(written));
     }
     if metrics.output_tokens.is_none() {
         metrics.output_tokens = completion;

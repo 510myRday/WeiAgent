@@ -219,8 +219,9 @@ impl LlmHttp {
                         .and_then(parse_retry_after);
                     match read_response_body_limited(response, options.timeout).await {
                         Ok(body) => {
-                            if (!is_retryable_status(status)
-                                && !(keys.has_alternatives() && is_rotatable_status(status)))
+                            if is_subscription_limit(status, &body)
+                                || (!is_retryable_status(status)
+                                    && !(keys.has_alternatives() && is_rotatable_status(status)))
                                 || request_number >= max_requests
                             {
                                 return Ok((status, body));
@@ -299,6 +300,12 @@ async fn wait_before_retry(
         on_retry(request_number, max_retries, &reason);
     }
     tokio::time::sleep(retry_delay(request_number, retry_after)).await;
+}
+
+/// A ChatGPT plan limit needs user action or a reset, not an immediate retry.
+pub(crate) fn is_subscription_limit(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        && body.contains("subscription_sharing_usage_limit_exceeded")
 }
 
 /// These statuses generally indicate a transient upstream condition and are
@@ -429,6 +436,9 @@ pub async fn read_response_body_limited_to(
 }
 
 pub trait StreamLineParser: Send {
+    fn end_of_stream(&self) -> AppResult<()> {
+        Ok(())
+    }
     fn parse_line(&mut self, line: &str) -> Vec<AppResult<StreamEvent>>;
 }
 
@@ -480,8 +490,10 @@ pub(crate) fn stream_metrics(
     {
         metrics.input_tokens = Some(usage.input_tokens);
         metrics.output_tokens = Some(usage.output_tokens);
-        metrics.cache_read_tokens = Some(usage.cache_read_tokens);
-        metrics.cache_write_tokens = Some(usage.cache_write_tokens);
+        metrics.cache_read_tokens =
+            (!usage.cache_read_unreported).then_some(usage.cache_read_tokens);
+        metrics.cache_write_tokens =
+            (!usage.cache_write_unreported).then_some(usage.cache_write_tokens);
     }
     metrics
 }
@@ -545,6 +557,17 @@ fn build_stream_log_response(
         }],
         "usage": usage,
     });
+    // The storage layer also extracts missing metrics from this assembled
+    // payload. Do not reintroduce zeros for counters absent on the wire.
+    if let Some(usage) = usage {
+        if usage.cache_read_unreported {
+            response["usage"]["cache_read_tokens"] = serde_json::Value::Null;
+            response["usage"]["cache_hit_ratio"] = serde_json::Value::Null;
+        }
+        if usage.cache_write_unreported {
+            response["usage"]["cache_write_tokens"] = serde_json::Value::Null;
+        }
+    }
     if truncated {
         response["truncated"] = serde_json::Value::Bool(true);
     }
@@ -706,6 +729,7 @@ pub fn stream_response(
                 yield state.accept(event)?;
             }
         }
+        state.checked(parser.end_of_stream())?;
         state.finish(None);
     };
     Box::pin(stream)
@@ -937,6 +961,51 @@ mod tests {
         assert_eq!(metrics.output_tokens, Some(240));
         assert_eq!(metrics.cache_read_tokens, Some(360));
         assert_eq!(metrics.cache_write_tokens, Some(12));
+    }
+
+    #[test]
+    fn responses_stream_logs_distinguish_missing_and_zero_cache_counts() {
+        for (details, read, write) in [
+            (serde_json::json!({}), None, None),
+            (serde_json::json!({"cached_tokens": 0}), Some(0), None),
+            (
+                serde_json::json!({"cached_tokens": 200, "cache_write_tokens": 0}),
+                Some(200),
+                Some(0),
+            ),
+            (
+                serde_json::json!({"cache_write_tokens": 1200}),
+                None,
+                Some(1200),
+            ),
+        ] {
+            let raw = serde_json::json!({"input_tokens": 1600, "input_tokens_details": details});
+            let usage = serde_json::from_value::<crate::llm::types::OpenAiUsage>(raw.clone())
+                .unwrap()
+                .normalized();
+            let mut metrics = stream_metrics(Instant::now(), None, Some(&usage));
+            let assembled = build_stream_log_response(
+                "model",
+                "ok",
+                "",
+                &BTreeMap::new(),
+                Some(&usage),
+                None,
+                false,
+            );
+            let native = serde_json::json!({"usage": raw});
+            let extract = crate::storage::llm_logs::metrics_from_payloads;
+            let original = extract(&[native]);
+            metrics.merge_missing(&extract(&[serde_json::from_str(&assembled).unwrap()]));
+            for result in [original, metrics] {
+                assert_eq!(result.cache_read_tokens, read);
+                assert_eq!(result.cache_write_tokens, write);
+                assert_eq!(
+                    result.input_tokens,
+                    Some(1600 - read.unwrap_or(0) - write.unwrap_or(0))
+                );
+            }
+        }
     }
 
     #[test]
@@ -1178,6 +1247,31 @@ mod tests {
         assert_eq!(reasons.len(), 1);
         assert!(reasons[0].contains("503"), "{}", reasons[0]);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn subscription_usage_limit_is_not_retried() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            socket.read(&mut buf).await.unwrap();
+            socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}").await.unwrap();
+        });
+        let reasons = Arc::new(Mutex::new(Vec::new()));
+        let options = retry_test_options(2, reasons.clone());
+        let mut keys = cycle(&["only-key"]);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (status, _) = LlmHttp::new()
+            .retry_send_read_body(&options, &mut keys, |_| {
+                client.post(format!("http://{address}"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(reasons.lock().unwrap().is_empty());
+        server.await.unwrap();
     }
 
     #[tokio::test]

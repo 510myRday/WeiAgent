@@ -69,6 +69,30 @@ fn channel_input(key: &str, text: &str) -> crate::domain::channels::ChannelInput
     }
 }
 
+// Give storage-level reply tests the same user-message boundary as a real channel run.
+async fn wechat_turn(
+    state: &AppState,
+    channel: &crate::domain::channels::Channel,
+    agent: Uuid,
+    key: &str,
+) -> (crate::domain::channels::ChannelInput, Uuid) {
+    let mut inbound = channel_input(key, "微信问题");
+    inbound.conversation_id = Some(channel.conversation_id);
+    let user = crate::app::groups::message(
+        channel.conversation_id,
+        agent,
+        ChatRole::User,
+        inbound.text.clone(),
+    );
+    let id = user.id;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, &[user])
+        .await
+        .unwrap();
+    (inbound, id)
+}
+
 #[tokio::test]
 async fn channel_input_queue_only_exposes_ordered_pending_messages() {
     let (state, _, channel) = channel_test_state().await;
@@ -1050,6 +1074,7 @@ async fn channel_switch_keeps_busy_messages_on_the_original_conversation() {
 #[tokio::test]
 async fn channel_captures_late_replies_once_and_does_not_expose_reasoning_or_tools() {
     let (state, group, channel) = channel_test_state().await;
+    let (inbound, user) = wechat_turn(&state, &channel, group.coordinator_agent_id, "late").await;
     let other = state
         .store
         .create_group_conversation(
@@ -1095,7 +1120,7 @@ async fn channel_captures_late_replies_once_and_does_not_expose_reasoning_or_too
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
     assert!(
@@ -1114,12 +1139,12 @@ async fn channel_captures_late_replies_once_and_does_not_expose_reasoning_or_too
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
     assert_eq!(
@@ -1203,16 +1228,6 @@ async fn channel_recovery_does_not_repeat_started_work_and_filters_stale_credent
         .resolve_channel_input(channel.id, input.clone(), "processing")
         .await
         .unwrap();
-    state
-        .store
-        .arm_channel_reply_quote(
-            channel.id,
-            channel.conversation_id,
-            "7536082586269357573".into(),
-            "private-context".into(),
-        )
-        .await
-        .unwrap();
     state.store.recover_channel_inputs().await.unwrap();
     assert!(
         state
@@ -1247,24 +1262,17 @@ async fn channel_recovery_does_not_repeat_started_work_and_filters_stale_credent
         .append_conversation_messages(channel.conversation_id, &[reply])
         .await
         .unwrap();
-    state
-        .store
-        .capture_channel_replies(channel.id)
+    crate::app::channels::process_inbox(&state, channel.id)
         .await
         .unwrap();
-    let after_restart = state
-        .store
-        .next_channel_delivery(channel.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(after_restart.text.contains("reply after restart"));
-    assert!(after_restart.quote.is_empty());
-    state
-        .store
-        .finish_channel_delivery(channel.id, after_restart.id, true)
-        .await
-        .unwrap();
+    assert!(
+        state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
     state
         .store
         .receive_channel_inputs(
@@ -1763,18 +1771,13 @@ async fn channel_approvals_are_limited_to_the_bound_conversation() {
 #[tokio::test]
 async fn no_local_size_ceiling_so_a_60mb_file_is_queued_as_media() {
     let (state, group, channel) = channel_test_state().await;
-    let mut inbound = channel_input("7536082586269357577", "把大文件发我");
-    inbound.conversation_id = Some(channel.conversation_id);
-    state
-        .store
-        .receive_channel_inputs(
-            channel.id,
-            "private-token".into(),
-            "cursor".into(),
-            vec![inbound],
-        )
-        .await
-        .unwrap();
+    let (inbound, user) = wechat_turn(
+        &state,
+        &channel,
+        group.coordinator_agent_id,
+        "7536082586269357577",
+    )
+    .await;
     let attachments = state.store.terminal_workspace_dir.join("attachments");
     std::fs::create_dir_all(&attachments).unwrap();
     let huge = std::fs::File::create(attachments.join("huge.bin")).unwrap();
@@ -1795,7 +1798,7 @@ async fn no_local_size_ceiling_so_a_60mb_file_is_queued_as_media() {
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
 
@@ -1815,28 +1818,13 @@ async fn captures_media_reply_quotes_the_inbound_message_and_skips_outside_files
     use crate::domain::channels::MediaKind;
 
     let (state, group, channel) = channel_test_state().await;
-    let mut inbound = channel_input("7536082586269357576", "看图");
-    inbound.conversation_id = Some(channel.conversation_id);
-    state
-        .store
-        .receive_channel_inputs(
-            channel.id,
-            "private-token".into(),
-            "cursor".into(),
-            vec![inbound],
-        )
-        .await
-        .unwrap();
-    state
-        .store
-        .arm_channel_reply_quote(
-            channel.id,
-            channel.conversation_id,
-            "7536082586269357576".into(),
-            "private-context".into(),
-        )
-        .await
-        .unwrap();
+    let (inbound, user) = wechat_turn(
+        &state,
+        &channel,
+        group.coordinator_agent_id,
+        "7536082586269357576",
+    )
+    .await;
     state
         .store
         .update_channel(channel.id, |channel| {
@@ -1869,7 +1857,7 @@ async fn captures_media_reply_quotes_the_inbound_message_and_skips_outside_files
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
 
@@ -1947,253 +1935,228 @@ async fn captures_media_reply_quotes_the_inbound_message_and_skips_outside_files
 }
 
 #[tokio::test]
-async fn quote_uses_the_message_after_arming_and_is_consumed_once() {
-    let (state, group, channel) = channel_test_state().await;
-    let mut old = crate::app::groups::message(
-        channel.conversation_id,
-        group.coordinator_agent_id,
-        ChatRole::Assistant,
-        "old reply".into(),
-    );
-    old.status = crate::domain::ChatMessageStatus::Done;
-    state
-        .store
-        .append_conversation_messages(channel.conversation_id, &[old])
-        .await
-        .unwrap();
-
-    state
-        .store
-        .arm_channel_reply_quote(
-            channel.id,
+async fn wechat_only_delivers_its_own_turn_when_web_messages_interleave() {
+    let (state, _, channel) = channel_test_state().await;
+    let web_turn = || async {
+        let run = crate::app::handlers::conversations::start_message_run(
+            state.clone(),
             channel.conversation_id,
-            "7536082586269357575".into(),
-            "private-context".into(),
+            crate::app::groups::request("web question".into()),
         )
         .await
         .unwrap();
-    let mut fresh = crate::app::groups::message(
-        channel.conversation_id,
-        group.coordinator_agent_id,
-        ChatRole::Assistant,
-        "fresh reply".into(),
-    );
-    fresh.status = crate::domain::ChatMessageStatus::Done;
+        state.run_manager.wait_for_terminal(run.id).await.unwrap();
+    };
+    web_turn().await;
+    let mut input = channel_input("7536082586269357575", "wechat question");
+    input.context_token = "original-context".into();
     state
         .store
-        .append_conversation_messages(channel.conversation_id, &[fresh])
-        .await
-        .unwrap();
-    state
-        .store
-        .capture_channel_replies(channel.id)
-        .await
-        .unwrap();
-
-    let old_delivery = state
-        .store
-        .next_channel_delivery(channel.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(old_delivery.text.contains("old reply"));
-    assert!(old_delivery.quote.is_empty());
-    state
-        .store
-        .finish_channel_delivery(channel.id, old_delivery.id, true)
-        .await
-        .unwrap();
-
-    let fresh_delivery = state
-        .store
-        .next_channel_delivery(channel.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(fresh_delivery.text.contains("fresh reply"));
-    assert_eq!(fresh_delivery.quote, "7536082586269357575");
-    state
-        .store
-        .finish_channel_delivery(channel.id, fresh_delivery.id, true)
-        .await
-        .unwrap();
-
-    let mut later = crate::app::groups::message(
-        channel.conversation_id,
-        group.coordinator_agent_id,
-        ChatRole::Assistant,
-        "later reply".into(),
-    );
-    later.status = crate::domain::ChatMessageStatus::Done;
-    state
-        .store
-        .append_conversation_messages(channel.conversation_id, &[later])
-        .await
-        .unwrap();
-    state
-        .store
-        .capture_channel_replies(channel.id)
-        .await
-        .unwrap();
-    let later_delivery = state
-        .store
-        .next_channel_delivery(channel.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(later_delivery.text.contains("later reply"));
-    assert!(later_delivery.quote.is_empty());
-}
-
-#[tokio::test]
-async fn finalizing_a_run_without_a_reply_clears_quote_and_context() {
-    let (state, group, channel) = channel_test_state().await;
-    state
-        .store
-        .arm_channel_reply_quote(
+        .receive_channel_inputs(
             channel.id,
-            channel.conversation_id,
-            "7536082586269357572".into(),
-            "old-inbound-context".into(),
+            channel.token.clone(),
+            "cursor".into(),
+            vec![input],
         )
         .await
         .unwrap();
-    state
-        .store
-        .finalize_channel_reply_quote(channel.id, channel.conversation_id)
+    crate::app::channels::process_inbox(&state, channel.id)
         .await
         .unwrap();
-    state
+    let inputs = state
         .store
-        .update_channel(channel.id, |channel| {
-            channel.context_token = "new-latest-context".into();
-            Ok(())
-        })
+        .pending_channel_inputs(channel.id)
         .await
         .unwrap();
-
-    let mut reply = crate::app::groups::message(
-        channel.conversation_id,
-        group.coordinator_agent_id,
-        ChatRole::Assistant,
-        "later unrelated reply".into(),
+    let run = state
+        .run_manager
+        .wait_for_terminal(inputs[0].run_id.unwrap())
+        .await
+        .unwrap();
+    // A web user can start the next turn before the inbox worker observes completion.
+    web_turn().await;
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    let replies: Vec<_> = history
+        .iter()
+        .filter(|m| m.role == ChatRole::Assistant)
+        .collect();
+    assert_eq!(replies.len(), 3);
+    let user = run.user_message_id.unwrap();
+    assert_eq!(
+        history.iter().find(|m| m.id == user).unwrap().content,
+        "wechat question"
     );
-    reply.status = crate::domain::ChatMessageStatus::Done;
-    state
-        .store
-        .append_conversation_messages(channel.conversation_id, &[reply])
-        .await
-        .unwrap();
-    state
-        .store
-        .capture_channel_replies(channel.id)
-        .await
-        .unwrap();
+    for _ in 0..2 {
+        crate::app::channels::process_inbox(&state, channel.id)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (1, 0)
+    );
     let delivery = state
         .store
         .next_channel_delivery(channel.id)
         .await
         .unwrap()
         .unwrap();
-    assert!(delivery.quote.is_empty());
-    assert_eq!(delivery.context_token, "new-latest-context");
+    assert_eq!(delivery.id, format!("reply:{}:0", replies[1].id));
+    assert_eq!(delivery.quote, "7536082586269357575");
+    assert_eq!(delivery.context_token, "original-context");
 }
 
 #[tokio::test]
-async fn finalizing_a_completed_run_does_not_leak_its_context_to_later_replies() {
-    let (state, group, channel) = channel_test_state().await;
+async fn wechat_group_turn_includes_delegated_reports_and_coordinator_replies_once() {
+    let (state, _, channel) = channel_test_state().await;
+    let worker = crate::app::groups::start(state.clone());
     state
         .store
-        .arm_channel_reply_quote(
+        .receive_channel_inputs(
             channel.id,
-            channel.conversation_id,
-            String::new(),
-            "run-inbound-context".into(),
+            channel.token.clone(),
+            "cursor".into(),
+            vec![channel_input("12345", "collaborate")],
         )
         .await
         .unwrap();
-    let mut first = crate::app::groups::message(
-        channel.conversation_id,
-        group.coordinator_agent_id,
-        ChatRole::Assistant,
-        "reply from the completed run".into(),
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            crate::app::channels::process_inbox(&state, channel.id)
+                .await
+                .unwrap();
+            if state
+                .store
+                .pending_channel_inputs(channel.id)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let history = state
+        .store
+        .read_conversation_messages(channel.conversation_id)
+        .await
+        .unwrap();
+    let replies = history.iter().filter(|m| {
+        m.role == ChatRole::Assistant && m.tool_calls.is_none() && !m.content.is_empty()
+    });
+    let mut reports = 0;
+    let mut summaries = 0;
+    for (index, reply) in replies.enumerate() {
+        let delivery = state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.id, format!("reply:{}:0", reply.id));
+        assert_eq!(delivery.quote, if index == 0 { "12345" } else { "" });
+        reports += usize::from(reply.content.starts_with("result from "));
+        summaries += usize::from(reply.content.starts_with("coordinator processed "));
+        state
+            .store
+            .finish_channel_delivery(channel.id, delivery.id, true)
+            .await
+            .unwrap();
+    }
+    assert_eq!((reports, summaries), (2, 2));
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (0, 0)
     );
-    first.status = crate::domain::ChatMessageStatus::Done;
-    state
-        .store
-        .append_conversation_messages(channel.conversation_id, &[first])
-        .await
-        .unwrap();
-    state
-        .store
-        .capture_channel_replies(channel.id)
-        .await
-        .unwrap();
-    let first_delivery = state
-        .store
-        .next_channel_delivery(channel.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(first_delivery.context_token, "run-inbound-context");
-    state
-        .store
-        .finish_channel_delivery(channel.id, first_delivery.id, true)
-        .await
-        .unwrap();
+}
 
-    state
-        .store
-        .finalize_channel_reply_quote(channel.id, channel.conversation_id)
-        .await
-        .unwrap();
-    state
-        .store
-        .update_channel(channel.id, |channel| {
-            channel.context_token = "next-inbound-context".into();
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let mut second = crate::app::groups::message(
-        channel.conversation_id,
-        group.coordinator_agent_id,
+#[tokio::test]
+async fn wechat_turn_without_output_cannot_claim_a_web_reply_or_attachment() {
+    let (state, group, channel) = channel_test_state().await;
+    let (inbound, user) = wechat_turn(&state, &channel, group.coordinator_agent_id, "123").await;
+    let id = channel.conversation_id;
+    let agent = group.coordinator_agent_id;
+    let web = crate::app::groups::message(id, agent, ChatRole::User, "web".into());
+    let reply = crate::app::groups::message(
+        id,
+        agent,
         ChatRole::Assistant,
-        "later reply".into(),
+        "private [[file:attachments/web.txt]]".into(),
     );
-    second.status = crate::domain::ChatMessageStatus::Done;
     state
         .store
-        .append_conversation_messages(channel.conversation_id, &[second])
+        .append_conversation_messages(id, &[web, reply])
         .await
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
-    let second_delivery = state
-        .store
-        .next_channel_delivery(channel.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(second_delivery.context_token, "next-inbound-context");
+    assert_eq!(
+        state.store.channel_queue_counts(channel.id).await.unwrap(),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn wechat_quotes_only_the_first_reply_and_retains_the_turn_context() {
+    let (state, group, channel) = channel_test_state().await;
+    let (mut inbound, user) =
+        wechat_turn(&state, &channel, group.coordinator_agent_id, "123").await;
+    inbound.context_token = "run-inbound-context".into();
+    for (name, quote) in [("first", "123"), ("later", "")] {
+        let reply = crate::app::groups::message(
+            channel.conversation_id,
+            group.coordinator_agent_id,
+            ChatRole::Assistant,
+            name.into(),
+        );
+        state
+            .store
+            .append_conversation_messages(channel.conversation_id, &[reply])
+            .await
+            .unwrap();
+        state
+            .store
+            .capture_channel_turn(&channel, &inbound, user, Default::default())
+            .await
+            .unwrap();
+        let delivery = state
+            .store
+            .next_channel_delivery(channel.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(delivery.text.contains(name));
+        assert_eq!(delivery.quote, quote);
+        assert_eq!(delivery.context_token, "run-inbound-context");
+        state
+            .store
+            .finish_channel_delivery(channel.id, delivery.id, true)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
 async fn non_numeric_client_ids_are_not_sent_as_reply_quotes() {
     let (state, group, channel) = channel_test_state().await;
-    state
-        .store
-        .arm_channel_reply_quote(
-            channel.id,
-            channel.conversation_id,
-            "client-fallback".into(),
-            "private-context".into(),
-        )
-        .await
-        .unwrap();
+    let (inbound, user) = wechat_turn(
+        &state,
+        &channel,
+        group.coordinator_agent_id,
+        "client-fallback",
+    )
+    .await;
     let mut reply = crate::app::groups::message(
         channel.conversation_id,
         group.coordinator_agent_id,
@@ -2208,7 +2171,7 @@ async fn non_numeric_client_ids_are_not_sent_as_reply_quotes() {
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
     let delivery = state
@@ -2223,16 +2186,13 @@ async fn non_numeric_client_ids_are_not_sent_as_reply_quotes() {
 #[tokio::test]
 async fn long_reply_only_quotes_its_first_chunk() {
     let (state, group, channel) = channel_test_state().await;
-    state
-        .store
-        .arm_channel_reply_quote(
-            channel.id,
-            channel.conversation_id,
-            "7536082586269357574".into(),
-            "private-context".into(),
-        )
-        .await
-        .unwrap();
+    let (inbound, user) = wechat_turn(
+        &state,
+        &channel,
+        group.coordinator_agent_id,
+        "7536082586269357574",
+    )
+    .await;
     let mut reply = crate::app::groups::message(
         channel.conversation_id,
         group.coordinator_agent_id,
@@ -2247,7 +2207,7 @@ async fn long_reply_only_quotes_its_first_chunk() {
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
 
@@ -2276,6 +2236,7 @@ async fn long_reply_only_quotes_its_first_chunk() {
 #[tokio::test]
 async fn invalid_image_content_is_reported_instead_of_sent() {
     let (state, group, channel) = channel_test_state().await;
+    let (inbound, user) = wechat_turn(&state, &channel, group.coordinator_agent_id, "image").await;
     let attachments = state.store.terminal_workspace_dir.join("attachments");
     std::fs::create_dir_all(&attachments).unwrap();
     std::fs::write(attachments.join("fake.png"), b"not really a png").unwrap();
@@ -2293,7 +2254,7 @@ async fn invalid_image_content_is_reported_instead_of_sent() {
         .unwrap();
     state
         .store
-        .capture_channel_replies(channel.id)
+        .capture_channel_turn(&channel, &inbound, user, Default::default())
         .await
         .unwrap();
     let notice = state

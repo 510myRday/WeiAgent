@@ -62,7 +62,7 @@ export function ProviderTemplateDialog({ open, onClose, onSelect }: ProviderTemp
           <strong>{t(template.labelKey)}</strong>
           <small>{t(template.descriptionKey)}</small>
           <span className="provider-template-option__meta">
-            <span>{protocol ? t(protocol.shortKey) : t('provider.template.customMode')}</span>
+            <span>{template.subscription ? t('provider.subscription') : protocol ? t(protocol.shortKey) : t('provider.template.customMode')}</span>
             {template.baseUrl ? <code>{template.baseUrl}</code> : null}
           </span>
         </span>

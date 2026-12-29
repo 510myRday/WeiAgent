@@ -11,6 +11,8 @@ pub enum ProviderType {
     OpenAiCompatible,
     #[serde(rename = "openai_responses")]
     OpenAiResponses,
+    #[serde(rename = "chatgpt_subscription")]
+    ChatGptSubscription,
     #[serde(rename = "anthropic_messages")]
     AnthropicMessages,
     #[serde(rename = "google_gemini")]

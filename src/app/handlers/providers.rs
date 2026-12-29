@@ -91,6 +91,10 @@ pub async fn delete_model_provider(
     State(state): State<AppState>,
     Path(provider_id): Path<Uuid>,
 ) -> AppResult<()> {
+    let provider = state.store.get_model_provider(provider_id).await?;
+    if provider.provider_type == crate::domain::ProviderType::ChatGptSubscription {
+        state.store.chatgpt.logout(&provider).await?;
+    }
     state.store.delete_model_provider(provider_id).await
 }
 
@@ -184,4 +188,68 @@ pub async fn test_model(
         "content": output.content,
         "usage": output.usage,
     })))
+}
+
+async fn subscription(state: &AppState, id: Uuid) -> AppResult<ModelProvider> {
+    let provider = state.store.get_model_provider(id).await?;
+    if provider.provider_type != crate::domain::ProviderType::ChatGptSubscription {
+        return Err(crate::error::AppError::BadRequest(
+            "Not a ChatGPT subscription provider".into(),
+        ));
+    }
+    Ok(provider)
+}
+
+pub async fn chatgpt_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Vec<crate::llm::chatgpt::CatalogModel>>> {
+    let provider = subscription(&state, id).await?;
+    Ok(Json(state.store.chatgpt.catalog(&provider).await?))
+}
+
+pub async fn chatgpt_status(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<crate::llm::chatgpt::Status>> {
+    subscription(&state, id).await?;
+    Ok(Json(state.store.chatgpt.status(id).await?))
+}
+
+pub async fn chatgpt_login(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let provider = subscription(&state, id).await?;
+    let url = state.store.chatgpt.start(&provider).await?;
+    Ok(Json(serde_json::json!({"url":url})))
+}
+
+#[derive(Deserialize)]
+pub struct ChatGptCallback {
+    url: String,
+}
+
+pub async fn chatgpt_callback(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(callback): Json<ChatGptCallback>,
+) -> AppResult<()> {
+    subscription(&state, id).await?;
+    state.store.chatgpt.submit_callback(id, &callback.url).await
+}
+
+pub async fn chatgpt_cancel(State(state): State<AppState>, Path(id): Path<Uuid>) -> AppResult<()> {
+    subscription(&state, id).await?;
+    state.store.chatgpt.cancel(id).await;
+    Ok(())
+}
+
+pub async fn chatgpt_logout(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let provider = subscription(&state, id).await?;
+    let revoked = state.store.chatgpt.logout(&provider).await?;
+    Ok(Json(serde_json::json!({"revoked":revoked})))
 }

@@ -70,6 +70,7 @@ export type ImageModelConfig = {
 export type ProviderType =
   | 'openai_compatible'
   | 'openai_responses'
+  | 'chatgpt_subscription'
   | 'anthropic_messages'
   | 'google_gemini'
   | 'openai_images';

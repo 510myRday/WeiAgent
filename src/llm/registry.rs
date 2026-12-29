@@ -23,21 +23,25 @@ pub type DynLlmRegistry = Arc<dyn LlmRegistry>;
 
 pub struct DefaultLlmRegistry {
     openai_compatible: DynChatClient,
-    openai_responses: DynChatClient,
+    openai_responses: ProtocolClient<OpenAiResponsesAdapter>,
     anthropic_messages: DynChatClient,
     google_gemini: DynChatClient,
     openai_images: DynImageClient,
 }
 
 impl DefaultLlmRegistry {
+    pub fn with_chatgpt(mut self, auth: Arc<super::chatgpt::ChatGptAuth>) -> Self {
+        self.openai_responses.chatgpt = Some(auth);
+        self
+    }
+
     pub fn new(llm_logger: Arc<LlmLogger>) -> Self {
         Self {
             openai_compatible: Arc::new(
                 ProtocolClient::new(OpenAiChatAdapter).with_logger(llm_logger.clone()),
             ),
-            openai_responses: Arc::new(
-                ProtocolClient::new(OpenAiResponsesAdapter).with_logger(llm_logger.clone()),
-            ),
+            openai_responses: ProtocolClient::new(OpenAiResponsesAdapter)
+                .with_logger(llm_logger.clone()),
             anthropic_messages: Arc::new(
                 ProtocolClient::new(AnthropicAdapter).with_logger(llm_logger.clone()),
             ),
@@ -53,7 +57,9 @@ impl LlmRegistry for DefaultLlmRegistry {
     fn client_for(&self, provider: &ModelProvider) -> AppResult<DynChatClient> {
         match provider.provider_type {
             ProviderType::OpenAiCompatible => Ok(self.openai_compatible.clone()),
-            ProviderType::OpenAiResponses => Ok(self.openai_responses.clone()),
+            ProviderType::OpenAiResponses | ProviderType::ChatGptSubscription => {
+                Ok(Arc::new(self.openai_responses.clone()))
+            }
             ProviderType::AnthropicMessages => Ok(self.anthropic_messages.clone()),
             ProviderType::GoogleGemini => Ok(self.google_gemini.clone()),
             ProviderType::OpenAiImages => Err(crate::error::AppError::BadRequest(
@@ -88,6 +94,7 @@ mod tests {
         for provider_type in [
             ProviderType::OpenAiCompatible,
             ProviderType::OpenAiResponses,
+            ProviderType::ChatGptSubscription,
             ProviderType::AnthropicMessages,
             ProviderType::GoogleGemini,
         ] {

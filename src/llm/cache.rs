@@ -76,16 +76,18 @@ pub fn effective_capabilities(provider: &ModelProvider) -> ProviderCacheCapabili
     }
     match provider.provider_type {
         ProviderType::OpenAiCompatible => ProviderCacheCapabilities::default(),
-        ProviderType::OpenAiResponses => ProviderCacheCapabilities {
-            automatic_prefix_cache: true,
-            // Explicit breakpoint fields are opt-in because many Responses
-            // compatible gateways reject fields they do not implement.
-            explicit_breakpoints: false,
-            stable_cache_key: true,
-            // Retention is opt-in for compatibility with Responses gateways
-            // that support prompt_cache_key but reject retention fields.
-            supports_cache_retention: false,
-        },
+        ProviderType::OpenAiResponses | ProviderType::ChatGptSubscription => {
+            ProviderCacheCapabilities {
+                automatic_prefix_cache: true,
+                // Explicit breakpoint fields are opt-in because many Responses
+                // compatible gateways reject fields they do not implement.
+                explicit_breakpoints: false,
+                stable_cache_key: true,
+                // Retention is opt-in for compatibility with Responses gateways
+                // that support prompt_cache_key but reject retention fields.
+                supports_cache_retention: false,
+            }
+        }
         ProviderType::AnthropicMessages => ProviderCacheCapabilities {
             automatic_prefix_cache: true,
             explicit_breakpoints: true,
@@ -105,28 +107,22 @@ pub fn effective_capabilities(provider: &ModelProvider) -> ProviderCacheCapabili
 /// GPT-5.6+ (and later GPT major versions) support explicit
 /// `prompt_cache_breakpoint` / `prompt_cache_options` on Responses.
 pub fn model_supports_prompt_cache_breakpoints(model_id: &str) -> bool {
+    gpt_version(model_id).is_some_and(|version| version >= (5, 6))
+}
+
+pub(crate) fn gpt_version(model_id: &str) -> Option<(u32, u32)> {
     let lower = model_id.to_ascii_lowercase();
-    let Some(pos) = lower.find("gpt-") else {
-        return false;
-    };
-    let rest = &lower[pos + 4..];
-    let version: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    if version.is_empty() {
-        return false;
-    }
+    let (_, rest) = lower.split_once("gpt-")?;
+    let version = rest
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
     let mut parts = version.split('.');
-    let major = parts
-        .next()
-        .and_then(|p| p.parse::<u32>().ok())
-        .unwrap_or(0);
+    let major = parts.next()?.parse().ok()?;
     let minor = parts
         .next()
         .and_then(|p| p.parse::<u32>().ok())
         .unwrap_or(0);
-    major > 5 || (major == 5 && minor >= 6)
+    Some((major, minor))
 }
 
 pub fn tools_hash(tools: Option<&[ToolDefinition]>) -> String {

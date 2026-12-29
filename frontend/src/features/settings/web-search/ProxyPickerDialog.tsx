@@ -9,6 +9,7 @@ import type { ProxyLatencySort } from './types';
 import { displayProxyUrl, formatProxyLocation, proxyProtocolLabel } from './utils';
 
 interface ProxyPickerDialogProps {
+  description?: string;
   value: string | null;
   ipProxies: IpProxy[];
   isLoading: boolean;
@@ -18,6 +19,7 @@ interface ProxyPickerDialogProps {
 }
 
 export function ProxyPickerDialog({
+  description,
   value,
   ipProxies,
   isLoading,
@@ -53,7 +55,7 @@ export function ProxyPickerDialog({
     <Dialog
       open
       title={t('tools.webSearch.chooseIpProxyTitle')}
-      description={t('tools.webSearch.chooseIpProxyDescription')}
+      description={description ?? t('tools.webSearch.chooseIpProxyDescription')}
       icon={<Network size={19} />}
       closeLabel={t('common.close')}
       onClose={onClose}

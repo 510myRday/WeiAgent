@@ -440,7 +440,7 @@ export function ChatPanel({
   }, [isSending, persistedPlanInteraction, planMode, planModeInteraction, planModeStreamingInteraction]);
   const isTaskPlanningEnabled = Boolean(agentTools?.effective.task_planning.enabled);
   const taskPlan = useTaskPlans(activeConversationId, messages, isVisible && isTaskPlanningEnabled, isSending);
-  const showTaskPlanPanel = taskPlan.plans.length > 0 && shouldShowTaskPlanPanel({
+  const showTaskPlanPanel = shouldShowTaskPlanPanel({
     hasActiveConversation: Boolean(activeConversationId),
     taskPlanningEnabled: isTaskPlanningEnabled,
     planMode,
@@ -1139,6 +1139,7 @@ export function ChatPanel({
   const formatDate = useCallback((value: string) => formatChatDateTime(value, dateFormatters), [dateFormatters]);
   const modelSelect = (
     <div className="chat-model-control">
+      {isModelSavePending || isSavingModel ? <span role="status">{t('common.saving')}</span> : null}
       <select
         className="chat-model-select"
         value={selectedModelValue || activeModelValue}
@@ -1154,7 +1155,6 @@ export function ChatPanel({
         <option value="" disabled>{t('chat.selectModel')}</option>
         {modelOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-      {isModelSavePending || isSavingModel ? <span role="status">{t('common.saving')}</span> : null}
     </div>
   );
   const suggestedAgent = !isGroupMode && !activeAgent ? filteredAgents[0] : undefined;
@@ -1507,6 +1507,12 @@ export function ChatPanel({
             </div>
           )}
           {activeGroup ? <GroupCollaborationPanel tasks={groupTasks} agents={agents} onInspect={setInspectedTask} onCancel={(task) => void handleCancelGroupTask(task)} onStop={() => void handleStopGroup()} /> : null}
+          {!activeGroup && activeProvider?.provider_type === 'chatgpt_subscription' && (
+            <div className="chatgpt-usage">
+              {t('provider.chatgpt.using')}
+              <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">{t('provider.chatgpt.manage')}</a>
+            </div>
+          )}
           {showTaskPlanPanel ? (
             <TaskPlanPanel
               plans={taskPlan.plans}

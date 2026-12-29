@@ -11,18 +11,6 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-/// Fields needed for delivery without decoding attachments or model payloads.
-struct ChannelReply {
-    seq: i64,
-    id: String,
-    agent_id: String,
-    role: String,
-    status: String,
-    content: String,
-    tools_json: Option<String>,
-    event_json: Option<String>,
-}
-
 pub(super) fn migrate(conn: &mut Connection) -> AppResult<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS channels (
         id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL);
@@ -556,154 +544,119 @@ impl Store {
             .await
     }
 
-    /// Bind a successful channel turn to its server message id before the run starts.
-    pub async fn arm_channel_reply_quote(
+    /// Only publish assistant output following this specific user turn. Stop
+    /// at a different user turn, even if the web UI has already started it.
+    pub async fn capture_channel_turn(
         &self,
-        id: Uuid,
-        conversation: Uuid,
-        quote: String,
-        context_token: String,
+        channel: &Channel,
+        input: &ChannelInput,
+        user: Uuid,
+        related: std::collections::HashSet<String>,
     ) -> AppResult<()> {
-        // `ref_msg.svr_id` only accepts the numeric server message id. A client_id
-        // fallback is useful for dedupe but must never leak into the quote field.
-        let quote = if !quote.is_empty() && quote.bytes().all(|byte| byte.is_ascii_digit()) {
-            quote
-        } else {
-            String::new()
-        };
-        self.database
-            .call(move |conn| {
-                conn.execute(
-                    "UPDATE channel_subscriptions
-                     SET quote_message_key=?3,
-                         quote_after_seq=(SELECT COALESCE(MAX(seq),0) FROM conversation_messages WHERE conversation_id=?2),
-                         reply_context_token=?4
-                     WHERE channel_id=?1 AND conversation_id=?2",
-                    params![
-                        id.to_string(),
-                        conversation.to_string(),
-                        quote,
-                        context_token
-                    ],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
-    pub async fn clear_channel_reply_quote(&self, id: Uuid, conversation: Uuid) -> AppResult<()> {
-        self.database
-            .call(move |conn| {
-                conn.execute(
-                    "UPDATE channel_subscriptions SET quote_message_key='',quote_after_seq=0,reply_context_token=''
-                     WHERE channel_id=?1 AND conversation_id=?2",
-                    params![id.to_string(), conversation.to_string()],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
-    /// A terminal run must not leave a quote or inbound token waiting to be
-    /// borrowed by a later, unrelated turn. Callers capture the run's replies
-    /// first, so their outbox rows already own the appropriate context token.
-    pub async fn finalize_channel_reply_quote(
-        &self,
-        id: Uuid,
-        conversation: Uuid,
-    ) -> AppResult<()> {
-        self.database
-            .call(move |conn| {
-                conn.execute(
-                    "UPDATE channel_subscriptions
-                     SET quote_message_key='',quote_after_seq=0,reply_context_token=''
-                     WHERE channel_id=?1 AND conversation_id=?2",
-                    params![id.to_string(), conversation.to_string()],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
-    /// Capture all finalized public replies, including later coordinator runs and webpage turns.
-    pub async fn capture_channel_replies(&self, id: Uuid) -> AppResult<()> {
+        let id = channel.id;
+        let conversation = input
+            .conversation_id
+            .unwrap_or(channel.conversation_id)
+            .to_string();
+        let mut context = input.context_token.clone();
+        let mut quote = input.reply_to_id.clone();
         let workspace = self.terminal_workspace_dir.clone();
         let attachments = self.attachments_dir.clone();
+        let generation = channel.feishu.as_ref().map(|f| f.generation);
         self.database
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let channel = read(&tx, id)?;
-                // Feishu only delivers replies attributable to a received turn.
-                if channel.feishu.is_some(){return Ok(())}
-                let subscriptions: Vec<(String, i64, String, i64, String)> = {
-                    let mut statement = tx.prepare(
-                        "SELECT conversation_id,cursor,quote_message_key,quote_after_seq,reply_context_token
-                         FROM channel_subscriptions WHERE channel_id=?1",
-                    )?;
-                    statement.query_map([id.to_string()], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-                    })?
-                    .collect::<Result<_, _>>()?
+                let c = read(&tx, id)?;
+                if !c.bound() || c.feishu.as_ref().map(|f| f.generation) != generation {
+                    return Ok(());
+                }
+                let (thread, chat_only) = if let Some(f) = &c.feishu {
+                    if f.recipient(&context).is_none() {
+                        return Ok(());
+                    }
+                    (f.is_topic(&context), context.starts_with("member:chat:"))
+                } else {
+                    // WeChat accepts only the numeric server id for ref_msg.svr_id.
+                    if !quote.bytes().all(|byte| byte.is_ascii_digit()) {
+                        quote.clear();
+                    }
+                    if context.is_empty() {
+                        context.clone_from(&c.context_token);
+                    }
+                    if context.is_empty() {
+                        return Ok(());
+                    }
+                    (false, false)
                 };
-                for (conversation, cursor, quote_key, quote_after_seq, reply_context_token) in subscriptions {
-                    let context_token = if reply_context_token.is_empty() {
-                        channel.context_token.as_str()
-                    } else {
-                        reply_context_token.as_str()
-                    };
-                    if context_token.is_empty() {
-                        continue;
-                    }
-                    let title: String = tx.query_row(
+                let title: Option<String> = tx
+                    .query_row(
                         "SELECT title FROM conversations WHERE id=?1",
-                        [&conversation], |row| row.get(0),
+                        [&conversation],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(title) = title else { return Ok(()) };
+                let out = ReplyOutbox {
+                    conn: &tx,
+                    channel: &c,
+                    context_token: &context,
+                    workspace: &workspace,
+                    attachments: &attachments,
+                };
+                let mut first = true;
+                {
+                    let mut stmt = tx.prepare(
+                        "SELECT m.id,m.role,m.content,COALESCE(a.name,'智能体')
+                     FROM conversation_messages m LEFT JOIN agents a ON m.agent_id=a.id
+                     WHERE m.conversation_id=?1 AND m.seq>(
+                         SELECT seq FROM conversation_messages WHERE conversation_id=?1 AND id=?2 AND role='user'
+                     ) AND (m.role='user' OR (
+                         m.role='assistant' AND m.status='done' AND m.system_event_json IS NULL
+                         AND (m.tool_calls_json IS NULL OR m.tool_calls_json IN ('[]','null'))
+                     )) ORDER BY m.seq",
                     )?;
-                    let messages: Vec<ChannelReply> = {
-                        let mut statement = tx.prepare(
-                            "SELECT seq,id,agent_id,role,status,content,tool_calls_json,system_event_json
-                             FROM conversation_messages
-                             WHERE conversation_id=?1 AND seq>?2 ORDER BY seq LIMIT 100",
-                        )?;
-                        statement.query_map(params![conversation, cursor], |row| Ok(ChannelReply {
-                            seq: row.get(0)?, id: row.get(1)?, agent_id: row.get(2)?,
-                            role: row.get(3)?, status: row.get(4)?, content: row.get(5)?,
-                            tools_json: row.get(6)?, event_json: row.get(7)?,
-                        }))?.collect::<Result<_, _>>()?
-                    };
-                    let mut quote_available = !quote_key.is_empty();
-                    let mut quote_used = false;
-                    for message in messages {
-                        if message.status == "streaming" {
-                            break;
+                    let mut rows = stmt.query(params![conversation, user.to_string()])?;
+                    while let Some(row) = rows.next()? {
+                        let message_id: String = row.get(0)?;
+                        if row.get::<_, String>(1)? == "user" {
+                            // Multiple direct mentions and guidance can append extra user rows.
+                            if !related.contains(&message_id) {
+                                break;
+                            }
+                            continue;
                         }
-                        let has_tools = message.tools_json.as_deref()
-                            .is_some_and(|value| value != "[]" && value != "null");
-                        if message.role == "assistant" && message.status == "done"
-                            && !has_tools && message.event_json.is_none()
-                        {
-                            let name: String = tx.query_row(
-                                "SELECT name FROM agents WHERE id=?1", [&message.agent_id], |row| row.get(0),
-                            ).optional()?.unwrap_or_else(|| "智能体".into());
-                            let key = format!("reply:{}", message.id);
-                            let quote = (quote_available && message.seq > quote_after_seq)
-                                .then_some(quote_key.as_str());
-                            let used = ReplyOutbox {
-                                conn: &tx, channel: &channel, context_token, workspace: &workspace, attachments: &attachments,
-                            }.queue(&key, &title, &name, &message.content, quote)?;
-                            quote_available &= !used;
-                            quote_used |= used;
+                        let key = format!("reply:{message_id}");
+                        // Chat-only replies are text, even when the model prints
+                        // a marker referring to an existing local attachment.
+                        if chat_only {
+                            let content: String = row.get(2)?;
+                            queue_text(
+                                &tx,
+                                &c,
+                                &key,
+                                &content,
+                                &context,
+                                if first || thread { &quote } else { "" },
+                            )?;
+                            first = false;
+                        } else {
+                            let used = out.queue(
+                                &key,
+                                &title,
+                                &row.get::<_, String>(3)?,
+                                &row.get::<_, String>(2)?,
+                                (first || thread).then_some(quote.as_str()),
+                            )?;
+                            first &= !used;
                         }
-                        tx.execute(
-                            "UPDATE channel_subscriptions SET cursor=?3 WHERE channel_id=?1 AND conversation_id=?2",
-                            params![id.to_string(), conversation, message.seq],
-                        )?;
-                    }
-                    if quote_used {
-                        tx.execute(
-                            "UPDATE channel_subscriptions SET quote_message_key='',quote_after_seq=0,reply_context_token=''
-                             WHERE channel_id=?1 AND conversation_id=?2",
-                            params![id.to_string(), conversation],
-                        )?;
+                        if thread {
+                            // Keep every chunk and attachment in the originating topic.
+                            tx.execute(
+                                "UPDATE channel_outbox SET quote_id=?3 WHERE channel_id=?1
+                             AND substr(id,1,length(?2))=?2 AND status='pending'",
+                                params![id.to_string(), format!("{key}:"), quote],
+                            )?;
+                        }
                     }
                 }
                 tx.commit()?;
@@ -1213,7 +1166,7 @@ impl Store {
             .await
     }
 
-    /// Retain old conversations only while accepted work can still produce replies.
+    /// Keep typing and approval scopes while work from an earlier binding is active.
     pub async fn prune_channel_subscriptions(
         &self,
         id: Uuid,
@@ -1225,7 +1178,6 @@ impl Store {
             conn.execute("DELETE FROM channel_subscriptions AS s
                 WHERE s.channel_id=?1 AND s.conversation_id!=?2
                 AND s.conversation_id NOT IN (SELECT value FROM json_each(?3))
-                AND s.cursor >= (SELECT COALESCE(MAX(seq),0) FROM conversation_messages WHERE conversation_id=s.conversation_id)
                 AND NOT EXISTS(SELECT 1 FROM group_dispatches d WHERE d.conversation_id=s.conversation_id AND
                     (json_extract(d.payload,'$.status') IN ('queued','running','replied','processing') OR julianday(json_extract(d.payload,'$.updated_at'))>julianday('now','-10 seconds')))
                 AND NOT EXISTS(SELECT 1 FROM channel_inbox i WHERE i.channel_id=?1 AND i.status IN ('pending','claimed','processing','running') AND json_extract(i.payload,'$.conversation_id')=s.conversation_id)", params![id.to_string(),channel.conversation_id.to_string(),active])?;

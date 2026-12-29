@@ -9,7 +9,7 @@ use crate::{
     llm::{
         cache::{
             PromptCacheMode, apply_openai_fields, apply_responses_prompt_cache_breakpoints,
-            build_context, effective_capabilities,
+            build_context, effective_capabilities, gpt_version,
         },
         http::StreamLineParser,
         protocol::common::{
@@ -60,9 +60,17 @@ impl ProtocolAdapter for OpenAiResponsesAdapter {
         url: &str,
         api_key: &str,
         body: &Value,
-        _provider: &ModelProvider,
+        provider: &ModelProvider,
     ) -> RequestBuilder {
-        bearer_post(http, url, api_key, body)
+        let request = bearer_post(http, url, api_key, body);
+        // Match Codex's ChatGPT cache affinity across HTTP requests, including
+        // retries and tool turns. Never use the pooled connection as identity.
+        if provider.provider_type == crate::domain::ProviderType::ChatGptSubscription
+            && let Some(key) = body.get("prompt_cache_key").and_then(Value::as_str)
+        {
+            return request.header("session-id", key);
+        }
+        request
     }
 
     fn authenticated_get(
@@ -106,7 +114,26 @@ fn build_openai_responses_request(
         system_prompt,
         tools.as_deref(),
     );
+    let subscription = provider.provider_type == crate::domain::ProviderType::ChatGptSubscription;
+    let capabilities = effective_capabilities(provider);
+    let cache_enabled = !matches!(provider.prompt_cache.mode, PromptCacheMode::Disabled)
+        && capabilities.automatic_prefix_cache
+        && (!matches!(provider.prompt_cache.mode, PromptCacheMode::Explicit)
+            || capabilities.explicit_breakpoints);
+    // GPT-6.2+ appends top-level instructions after the cacheable input.
+    // Send the agent guidance exactly once, before the growing history.
+    let cache_instructions = subscription
+        && cache_enabled
+        && !system_prompt.is_empty()
+        && gpt_version(&agent.model_id).is_some_and(|version| version >= (6, 2));
     let mut input = Vec::new();
+    if cache_instructions {
+        input.push(json!({
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": system_prompt}],
+        }));
+    }
     for message in select_context_messages(messages) {
         match message.role {
             ChatRole::User => {
@@ -192,11 +219,6 @@ fn build_openai_responses_request(
         }
     }
 
-    let capabilities = effective_capabilities(provider);
-    let cache_enabled = !matches!(provider.prompt_cache.mode, PromptCacheMode::Disabled)
-        && capabilities.automatic_prefix_cache
-        && (!matches!(provider.prompt_cache.mode, PromptCacheMode::Explicit)
-            || capabilities.explicit_breakpoints);
     // GPT-5.6+ no longer falls back to the longest common unmarked prefix.
     // Mark stable user content so multi-turn agent loops can still hit cache.
     if cache_enabled && context.explicit_breakpoints {
@@ -223,7 +245,9 @@ fn build_openai_responses_request(
         }
     });
     body.insert("model".to_string(), json!(agent.model_id));
-    body.insert("instructions".to_string(), json!(system_prompt));
+    if !cache_instructions {
+        body.insert("instructions".to_string(), json!(system_prompt));
+    }
     body.insert("input".to_string(), Value::Array(input));
     body.insert("stream".to_string(), Value::Bool(stream));
     let effort = thinking_level.and_then(thinking_effort_str);
@@ -272,6 +296,23 @@ fn build_openai_responses_request(
     body.insert("store".to_string(), Value::Bool(false));
     body.insert("tool_choice".to_string(), Value::String("auto".to_string()));
     body.insert("parallel_tool_calls".to_string(), Value::Bool(true));
+    if subscription {
+        // The plan endpoint supports a subset of Responses. In particular,
+        // compaction and arbitrary provider overrides cannot add output limits.
+        body.insert("stream".into(), Value::Bool(true));
+        body.remove("prompt_cache_retention");
+        body.remove("prompt_cache_options");
+        if let Some(tools) = body.remove("tools") {
+            body.insert(
+                "tools".into(),
+                json!([{
+                    "type":"namespace", "name":"weiagent",
+                    "description":"Local WeiAgent tools", "tools": tools
+                }]),
+            );
+        }
+        return Ok(Value::Object(body));
+    }
     merge_extra_body(
         body,
         extra_body,
@@ -437,13 +478,50 @@ fn responses_stream_error(event_type: &str, value: &Value) -> AppError {
         .as_str()
         .or_else(|| value["code"].as_str())
         .filter(|code| !code.trim().is_empty());
+    if matches!(
+        code,
+        Some(
+            "subscription_sharing_usage_limit_exceeded" | "subscription_sharing_usage_unavailable"
+        )
+    ) {
+        return AppError::Llm(format!(
+            "ChatGPT plan usage unavailable. Manage usage at https://chatgpt.com/settings/usage — {message}"
+        ));
+    }
     AppError::Llm(code.map_or_else(
         || message.to_string(),
         |code| format!("{message} (code: {code})"),
     ))
 }
 
+// Non-streaming callers (titles, model tests and compaction) still use SSE.
+// Only the terminal success event contains the authoritative response.
+pub(super) fn completed_response(body: &str) -> AppResult<Value> {
+    for line in body.lines() {
+        if let SseData::Json(mut event) = parse_sse_data_line(line)? {
+            match event["type"].as_str() {
+                Some("response.completed") => return Ok(event["response"].take()),
+                Some(kind @ ("response.failed" | "response.incomplete" | "error")) => {
+                    return Err(responses_stream_error(kind, &event));
+                }
+                _ => {}
+            }
+        }
+    }
+    Err(AppError::Llm(
+        "ChatGPT stream ended without response.completed".into(),
+    ))
+}
+
+pub(super) fn subscription_parser() -> Box<dyn StreamLineParser> {
+    Box::new(OpenAiResponsesStreamParser {
+        strict: true,
+        ..OpenAiResponsesStreamParser::new()
+    })
+}
+
 struct OpenAiResponsesStreamParser {
+    strict: bool,
     saw_tool_calls: bool,
     finished: bool,
     started_calls: HashSet<usize>,
@@ -453,6 +531,7 @@ struct OpenAiResponsesStreamParser {
 impl OpenAiResponsesStreamParser {
     fn new() -> Self {
         Self {
+            strict: false,
             saw_tool_calls: false,
             finished: false,
             started_calls: HashSet::new(),
@@ -607,9 +686,19 @@ impl OpenAiResponsesStreamParser {
 }
 
 impl StreamLineParser for OpenAiResponsesStreamParser {
+    fn end_of_stream(&self) -> AppResult<()> {
+        if self.strict && !self.finished {
+            return Err(AppError::Llm(
+                "ChatGPT stream ended without response.completed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn parse_line(&mut self, line: &str) -> Vec<AppResult<StreamEvent>> {
         match parse_sse_data_line(line) {
             Ok(SseData::Skip) => Vec::new(),
+            Ok(SseData::Done) if self.strict => Vec::new(),
             Ok(SseData::Done) => self.finish(),
             Ok(SseData::Json(value)) => self.parse_event(&value),
             Err(error) => vec![Err(error)],
@@ -728,6 +817,188 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn subscription_namespaces_local_tools_and_requires_completed_sse() {
+        let (agent, messages) = fixture();
+        let mut provider = test_provider();
+        provider.provider_type = crate::domain::ProviderType::ChatGptSubscription;
+        let tool = serde_json::from_value(json!({
+            "type":"function","function":{"name":"local","description":"Local test","parameters":{"type":"object"}}
+        })).unwrap();
+        let body = build_openai_responses_request(
+            &agent,
+            &provider,
+            &messages,
+            false,
+            "hello",
+            &json!({"temperature":1,"max_output_tokens":128}),
+            Some(vec![tool]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["tools"][0]["type"], "namespace");
+        assert_eq!(body["tools"][0]["tools"][0]["name"], "local");
+        assert!(body.get("temperature").is_none() && body.get("max_output_tokens").is_none());
+        let mut parser = subscription_parser();
+        assert!(parser.parse_line("data: [DONE]").is_empty());
+        assert!(parser.end_of_stream().is_err());
+        let event = r#"data: {"type":"response.completed","response":{"output_text":"hello"}}"#;
+        assert!(parser.parse_line(event).first().unwrap().is_ok());
+        assert!(parser.end_of_stream().is_ok());
+        assert_eq!(completed_response(event).unwrap()["output_text"], "hello");
+        assert!(completed_response("data: [DONE]").is_err());
+        let failed = r#"data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#;
+        assert!(
+            completed_response(failed)
+                .unwrap_err()
+                .to_string()
+                .contains("settings/usage")
+        );
+    }
+
+    #[test]
+    fn subscription_reports_the_same_cache_usage_for_stream_and_complete() {
+        let event = r#"data: {"type":"response.completed","response":{"output_text":"ok","usage":{"input_tokens":7826,"output_tokens":12,"input_tokens_details":{"cached_tokens":7296,"cache_write_tokens":512}}}}"#;
+        let payload = completed_response(event).unwrap();
+        let completed = crate::storage::llm_logs::metrics_from_payloads(&[payload]);
+        let events = subscription_parser().parse_line(event);
+        let Ok(StreamEvent::Usage(usage)) = &events[0] else {
+            panic!("missing usage in completed SSE");
+        };
+        let stream = crate::llm::http::stream_metrics(std::time::Instant::now(), None, Some(usage));
+        for metrics in [completed, stream] {
+            assert_eq!(metrics.cache_read_tokens, Some(7296));
+            assert_eq!(metrics.cache_write_tokens, Some(512));
+            assert_eq!(metrics.input_tokens, Some(18));
+            assert_eq!(metrics.output_tokens, Some(12));
+        }
+    }
+
+    #[test]
+    fn subscription_preserves_agent_guidance_and_plan_history_as_a_prefix() {
+        let (mut agent, mut messages) = fixture();
+        let mut provider = test_provider();
+        let guidance = "Use task_planning to create a plan and keep the returned planning_id.";
+        messages[1].openai_response_items = vec![json!({
+            "type":"function_call", "namespace":"weiagent", "name":"task_planning",
+            "arguments":"{}", "call_id":"call-1"
+        })];
+        messages[2].content = r#"{"planning_id":"plan-1"}"#.into();
+        let build = |agent: &Agent, provider: &ModelProvider, history: &[ChatMessage]| {
+            let plan_tool = serde_json::from_value(json!({
+                "type":"function", "function":{"name":"task_planning",
+                "description":"Manage a plan","parameters":{"type":"object"}}
+            }))
+            .unwrap();
+            build_openai_responses_request(
+                agent,
+                provider,
+                history,
+                true,
+                guidance,
+                &Value::Null,
+                Some(vec![plan_tool]),
+                None,
+            )
+            .unwrap()
+        };
+        agent.model_id = "gpt-6.2-sol".into();
+        let api = build(&agent, &provider, &messages);
+        assert_eq!(api["instructions"], guidance);
+        assert_eq!(api["input"][0]["role"], "user");
+        provider.provider_type = crate::domain::ProviderType::ChatGptSubscription;
+        for model in ["gpt-6.2-sol", "gpt-6.3-astra"] {
+            agent.model_id = model.into();
+            let first = build(&agent, &provider, &messages[..1]);
+            let next = build(&agent, &provider, &messages);
+            assert!(next.get("instructions").is_none());
+            assert_eq!(next["input"][0]["role"], "developer");
+            assert_eq!(next["input"][0]["content"][0]["text"], guidance);
+            assert_eq!(next["input"][1]["role"], "user");
+            assert_eq!(next["input"][2]["name"], "task_planning");
+            assert_eq!(next["input"][3]["output"], messages[2].content);
+            assert!(
+                next["input"]
+                    .as_array()
+                    .unwrap()
+                    .starts_with(first["input"].as_array().unwrap())
+            );
+            assert_eq!(next["tools"], first["tools"]);
+            assert_eq!(next["prompt_cache_key"], first["prompt_cache_key"]);
+        }
+        provider.prompt_cache.mode = PromptCacheMode::Disabled;
+        assert_eq!(
+            build(&agent, &provider, &messages)["instructions"],
+            guidance
+        );
+        provider.prompt_cache.mode = PromptCacheMode::Automatic;
+        agent.model_id = "gpt-6-luna".into();
+        assert_eq!(
+            build(&agent, &provider, &messages)["instructions"],
+            guidance
+        );
+    }
+
+    #[test]
+    fn subscription_cache_affinity_follows_the_conversation_across_tool_turns() {
+        let (mut agent, mut messages) = fixture();
+        agent.model_id = "gpt-6-luna".into();
+        let mut provider = test_provider();
+        provider.provider_type = crate::domain::ProviderType::ChatGptSubscription;
+        let http = reqwest::Client::new();
+        let build = |provider: &ModelProvider, history: &[ChatMessage], stream| {
+            let body = build_openai_responses_request(
+                &agent,
+                provider,
+                history,
+                stream,
+                "same",
+                &Value::Null,
+                None,
+                Some(ThinkingLevel::High),
+            )
+            .unwrap();
+            let request = OpenAiResponsesAdapter
+                .authenticated_post(
+                    &http,
+                    "https://example.invalid/responses",
+                    "",
+                    &body,
+                    provider,
+                )
+                .build()
+                .unwrap();
+            let session = request
+                .headers()
+                .get("session-id")
+                .map(|value| value.to_str().unwrap().to_owned());
+            (body, session)
+        };
+        let id = messages[0].conversation_id.to_string();
+        for stream in [false, true] {
+            for history in [&messages[..1], &messages[..]] {
+                let (body, session) = build(&provider, history, stream);
+                assert_eq!(body["prompt_cache_key"], id);
+                assert_eq!(session.as_deref(), Some(id.as_str()));
+                assert!(body.get("prompt_cache_retention").is_none());
+            }
+        }
+        let other = Uuid::new_v4();
+        for message in &mut messages {
+            message.conversation_id = other;
+        }
+        assert_eq!(build(&provider, &messages, true).1, Some(other.to_string()));
+        let (api, session) = build(&test_provider(), &messages, true);
+        assert_eq!(api["prompt_cache_key"], other.to_string());
+        assert!(session.is_none());
+        provider.prompt_cache.mode = PromptCacheMode::Disabled;
+        let (disabled, session) = build(&provider, &messages, true);
+        assert!(disabled.get("prompt_cache_key").is_none());
+        assert!(session.is_none());
     }
 
     #[test]

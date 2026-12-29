@@ -51,6 +51,7 @@ import type {
 import { AgentSection, RuntimeSection } from './settings-panel/RuntimeSettingsSections';
 import { serializeDefaultsForAutosave } from './web-search/utils';
 import { settingsNavigation } from '../../components/layout/settingsNavigation';
+import { subscriptionPages } from './subscriptions';
 import { ProviderEditorForm } from './settings-panel/ProviderEditorForm';
 import { ProviderTemplateDialog } from './settings-panel/ProviderTemplateDialog';
 
@@ -234,6 +235,8 @@ export function SettingsPanel({
 
   const activeProvider = providers.find((provider) => provider.id === activeProviderId);
   const selectedProviderTemplate = providerTemplateById[selectedProviderTemplateId];
+  const selectedType = activeProvider?.provider_type ?? selectedProviderTemplate.providerType;
+  const SubscriptionPage = selectedType && subscriptionPages[selectedType];
   const providerConnectionLocked = !activeProvider && selectedProviderTemplate.fixed;
 
   useEffect(() => {
@@ -306,7 +309,7 @@ export function SettingsPanel({
       setSelectedProviderTemplateId(draft?.templateId ?? 'custom');
       return;
     }
-    const nextForm = providerToForm(activeProvider);
+    const nextForm = subscriptionPages[activeProvider.provider_type] ? defaultProviderForm : providerToForm(activeProvider);
     const serialized = serializeProviderForm(nextForm);
     setProviderForm(nextForm);
     setShowApiKey(false);
@@ -599,11 +602,11 @@ export function SettingsPanel({
               : activeSection === 'agent'
                 ? t('settings.agentDescription')
                 : activeSection === 'providers'
-                  ? t(activeProvider ? 'provider.description' : 'workspace.providerHint')
+                  ? SubscriptionPage ? t('provider.subscriptionHint') : t(activeProvider ? 'provider.description' : 'workspace.providerHint')
                   : activeSection === 'channels' ? t('channels.description')
                   : t('ipProxy.description')}
             actions={activeSection === 'providers'
-              ? activeProvider
+              ? activeProvider && !SubscriptionPage
                 ? <AutoSaveIndicator status={providerAutoSaveStatus} t={t} onRetry={retryProviderSaveNow} />
                 : undefined
               : (activeSection === 'proxies' || activeSection === 'channels')
@@ -656,8 +659,8 @@ export function SettingsPanel({
                 </FormField>
                 ) : (
                   <div className="provider-welcome">
-                    <strong>{t('workspace.selectTemplate')}</strong>
-                    <p>{t('workspace.templatesHint')}</p>
+                    <strong>{t(SubscriptionPage ? 'provider.subscription' : 'workspace.selectTemplate')}</strong>
+                    <p>{t(SubscriptionPage ? selectedProviderTemplate.labelKey : 'workspace.templatesHint')}</p>
                   </div>
                 )}
                 <div className="provider-picker-actions">
@@ -686,35 +689,50 @@ export function SettingsPanel({
                 </div>
               </div>
 
-              <ProviderEditorForm
-                key={activeProvider?.id ?? "new"}
-                providerForm={providerForm}
-                activeProvider={activeProvider}
-                isSubmittingProvider={isSubmittingProvider}
-                fetchingModels={fetchingModels}
-                showApiKey={showApiKey}
-                advancedOpen={advancedOpen}
-                providerConnectionLocked={providerConnectionLocked}
-                ipProxies={ipProxies}
-                onSubmit={handleProviderSubmit}
-                onToggleShowApiKey={() => setShowApiKey((visible) => !visible)}
-                onAdvancedOpenChange={setAdvancedOpen}
-                onNameChange={(name) => changeProviderForm((current) => ({ ...current, name }))}
-                onProtocolChange={handleProtocolChange}
-                onBaseUrlChange={(base_url) => changeProviderForm((current) => ({ ...current, base_url }))}
-                onImageGenerationUrlChange={(image_generation_url) => changeProviderForm((current) => ({ ...current, image_generation_url }))}
-                onImageEditUrlChange={(image_edit_url) => changeProviderForm((current) => ({ ...current, image_edit_url }))}
-                onApiKeysChange={(apiKeys) => changeProviderForm((current) => ({ ...current, apiKeys }))}
-                onApiKeyLabelsChange={(apiKeyLabels) => changeProviderForm((current) => ({ ...current, apiKeyLabels }))}
-                onNewKeyTextChange={(newKeyText) => changeProviderForm((current) => ({ ...current, newKeyText }))}
-                onAppendApiKeys={(raw) => changeProviderForm((current) => commitPendingApiKeys({ ...current, newKeyText: raw }))}
-                onKeyStrategyChange={(key_strategy) => changeProviderForm((current) => ({ ...current, key_strategy }))}
-                onModelsTextChange={handleModelsTextChange}
-                onPatchModelConfig={patchModelConfig}
-                onExtraBodyChange={handleExtraBodyChange}
-                onFetchModels={handleFetchModels}
-                onOpenProxyPicker={() => setProviderProxyPickerOpen(true)}
-              />
+              {SubscriptionPage ? (
+                <SubscriptionPage
+                  provider={activeProvider}
+                  ipProxies={ipProxies}
+                  isLoadingIpProxies={isLoadingIpProxies}
+                  onOpenIpProxies={() => changeSection('proxies')}
+                  onCreate={async (payload) => {
+                    const created = await onProviderAdd(payload);
+                    clearNewProviderDraft();
+                    return created;
+                  }}
+                  onUpdate={onProviderEdit}
+                />
+              ) : (
+                <ProviderEditorForm
+                  key={activeProvider?.id ?? "new"}
+                  providerForm={providerForm}
+                  activeProvider={activeProvider}
+                  isSubmittingProvider={isSubmittingProvider}
+                  fetchingModels={fetchingModels}
+                  showApiKey={showApiKey}
+                  advancedOpen={advancedOpen}
+                  providerConnectionLocked={providerConnectionLocked}
+                  ipProxies={ipProxies}
+                  onSubmit={handleProviderSubmit}
+                  onToggleShowApiKey={() => setShowApiKey((visible) => !visible)}
+                  onAdvancedOpenChange={setAdvancedOpen}
+                  onNameChange={(name) => changeProviderForm((current) => ({ ...current, name }))}
+                  onProtocolChange={handleProtocolChange}
+                  onBaseUrlChange={(base_url) => changeProviderForm((current) => ({ ...current, base_url }))}
+                  onImageGenerationUrlChange={(image_generation_url) => changeProviderForm((current) => ({ ...current, image_generation_url }))}
+                  onImageEditUrlChange={(image_edit_url) => changeProviderForm((current) => ({ ...current, image_edit_url }))}
+                  onApiKeysChange={(apiKeys) => changeProviderForm((current) => ({ ...current, apiKeys }))}
+                  onApiKeyLabelsChange={(apiKeyLabels) => changeProviderForm((current) => ({ ...current, apiKeyLabels }))}
+                  onNewKeyTextChange={(newKeyText) => changeProviderForm((current) => ({ ...current, newKeyText }))}
+                  onAppendApiKeys={(raw) => changeProviderForm((current) => commitPendingApiKeys({ ...current, newKeyText: raw }))}
+                  onKeyStrategyChange={(key_strategy) => changeProviderForm((current) => ({ ...current, key_strategy }))}
+                  onModelsTextChange={handleModelsTextChange}
+                  onPatchModelConfig={patchModelConfig}
+                  onExtraBodyChange={handleExtraBodyChange}
+                  onFetchModels={handleFetchModels}
+                  onOpenProxyPicker={() => setProviderProxyPickerOpen(true)}
+                />
+              )}
             </div>
           )}
           </div>

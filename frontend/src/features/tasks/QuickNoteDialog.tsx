@@ -5,6 +5,8 @@ import { Button, Dialog, FormField, useFeedback } from '../../components/ui';
 import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
 import { useI18n } from '../../i18n';
 import type { QuickNote, MemoGroup } from '../../types';
+import { HtmlPreviewProvider } from '../chat/HtmlPreviewProvider';
+import { MarkdownDocument } from '../chat/MarkdownContent';
 import { MemoBadge } from './MemoFilters';
 
 interface QuickNoteDialogProps {
@@ -93,7 +95,7 @@ export function QuickNoteDialog({ id, onClose, onChanged, groups, defaultGroup }
       <MemoBadge id={note.group_id} name={groups.find(item => item.id === note.group_id)?.name} />
     </span>
   ) : t(!id ? 'quickNotes.new' : editing ? 'quickNotes.edit' : 'quickNotes.title');
-  return <Dialog open size="md" className="quick-note-dialog" busy={busy} onClose={() => void close()}
+  return <Dialog open size="lg" className="quick-note-dialog" busy={busy} onClose={() => void close()}
     closeLabel={t('common.close')} icon={<NotebookPen size={19} />}
     title={heading} bodyClassName={reading ? 'memo-reader-body' : undefined}
     description={updated && t('quickNotes.updated', { time: updated })}
@@ -121,12 +123,19 @@ export function QuickNoteDialog({ id, onClose, onChanged, groups, defaultGroup }
           {groups.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </FormField>
-      <FormField className="quick-note-content" label={t('quickNotes.content')}>
+      <FormField className="quick-note-content" label={t('quickNotes.content')}
+        action={<span className="memo-format">Markdown</span>}>
         <textarea ref={body} onKeyDown={handleKey} value={content} disabled={busy}
           placeholder={t('quickNotes.placeholder')} onChange={event => setContent(event.target.value)} />
       </FormField>
     </div> : note ? (
-      note.content.trim() && <article className="quick-note-reader">{note.content}</article>
+      note.content.trim() && (
+        <article className="quick-note-reader message-markdown">
+          <HtmlPreviewProvider>
+            <MarkdownDocument content={note.content} />
+          </HtmlPreviewProvider>
+        </article>
+      )
     ) : !error && <p role="status">{t('sidebar.loading')}</p>}
     {error && <div className="page-recovery" role="alert">
       <span>{error}</span>{!editing && !note && <Button onClick={() => setReload(n => n + 1)}>{t('common.retry')}</Button>}

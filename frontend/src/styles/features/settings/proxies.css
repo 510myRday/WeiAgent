@@ -239,9 +239,7 @@
 
 .ip-proxy-table th.ip-proxy-select-cell,
 .ip-proxy-table td.ip-proxy-select-cell {
-  width: auto;
-  padding-inline: var(--space-4) var(--space-1-half);
-  text-align: center;
+  padding-inline: 0;
 }
 
 .ip-proxy-table .ip-proxy-col-select { width: 4%; }
@@ -261,8 +259,10 @@
 .ip-proxy-table .ip-proxy-col-actions { width: 17%; }
 
 .ip-proxy-select-cell input {
+  display: block;
   width: 17px;
   height: 17px;
+  margin: 0 auto;
   accent-color: var(--color-primary);
   cursor: pointer;
 }

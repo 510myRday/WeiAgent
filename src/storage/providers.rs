@@ -18,6 +18,26 @@ use crate::{
     },
 };
 
+fn validate_subscription(provider: &ModelProvider) -> AppResult<()> {
+    if provider.provider_type == ProviderType::ChatGptSubscription
+        && (provider.base_url != crate::llm::chatgpt::RESOURCE || !provider.api_keys.is_empty())
+    {
+        return Err(AppError::BadRequest(
+            "ChatGPT requires the official endpoint and OAuth sign-in".into(),
+        ));
+    }
+    Ok(())
+}
+
+// Before sign-in and when all models are disabled, a subscription can have
+// an empty selection. API providers still require at least one model.
+fn enabled_models(models: Vec<String>, kind: &ProviderType) -> AppResult<Vec<String>> {
+    if *kind == ProviderType::ChatGptSubscription && models.is_empty() {
+        return Ok(models);
+    }
+    normalize_models(models)
+}
+
 impl Store {
     pub async fn list_model_providers(&self) -> AppResult<Vec<ModelProviderResponse>> {
         let providers = self.read_providers().await?;
@@ -36,7 +56,7 @@ impl Store {
         let base_url = validate_non_empty("base_url", &request.base_url)?;
         let (api_keys, api_key_labels) =
             merge_api_keys_with_labels(&[], &[], &request.api_keys, &request.api_key_labels);
-        let models = normalize_models(request.models)?;
+        let models = enabled_models(request.models, &provider_type)?;
         let model_configs =
             normalize_model_configs_for_provider(&models, request.model_configs, &provider_type)?;
         validate_extra_body(&request.extra_body)?;
@@ -65,6 +85,7 @@ impl Store {
             created_at: now,
             updated_at: now,
         };
+        validate_subscription(&provider)?;
         let stored = provider.clone();
         self.database
             .call(move |connection| upsert_provider_conn(connection, &stored))
@@ -102,6 +123,14 @@ impl Store {
         let previous_models = provider.models.clone();
 
         if let Some(provider_type) = request.provider_type {
+            if provider_type != provider.provider_type
+                && (provider_type == ProviderType::ChatGptSubscription
+                    || provider.provider_type == ProviderType::ChatGptSubscription)
+            {
+                return Err(AppError::BadRequest(
+                    "Create a separate ChatGPT subscription provider".into(),
+                ));
+            }
             provider.provider_type = provider_type;
         }
         if let Some(name) = request.name {
@@ -139,7 +168,7 @@ impl Store {
         }
         let requested_model_configs = request.model_configs;
         if let Some(models) = request.models {
-            let models = normalize_models(models)?;
+            let models = enabled_models(models, &provider.provider_type)?;
             for agent in agents
                 .iter_mut()
                 .filter(|agent| agent.model_provider_id == provider.id)
@@ -171,6 +200,7 @@ impl Store {
             provider.proxy_url = normalize_provider_proxy_url(proxy_url)?;
         }
 
+        validate_subscription(provider)?;
         provider.updated_at = Utc::now();
         let removed_models = previous_models
             .into_iter()
@@ -238,6 +268,7 @@ impl Store {
             })
             .await?;
         debug_assert!(deleted);
+        self.chatgpt.forget(id).await?;
         Ok(())
     }
 
@@ -270,7 +301,15 @@ fn normalize_model_configs_for_provider(
         .filter(|(model_id, _)| !model_id.is_empty())
         .collect::<HashMap<_, _>>();
 
-    models
+    // A subscription keeps its full catalog in model_configs, including
+    // disabled models and their preferences. Only models can be selected.
+    let mut catalog = models.to_vec();
+    if *provider_type == ProviderType::ChatGptSubscription {
+        catalog.extend(configs_by_id.keys().cloned());
+        catalog.sort();
+        catalog.dedup();
+    }
+    catalog
         .iter()
         .map(|model_id| {
             let mut config = configs_by_id

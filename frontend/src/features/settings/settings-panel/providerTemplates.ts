@@ -10,6 +10,7 @@ export type ProtocolPreset = {
 
 export type ProviderTemplateId =
   | 'openai'
+  | 'chatgpt'
   | 'deepseek'
   | 'google'
   | 'anthropic'
@@ -37,6 +38,7 @@ export type ProviderTemplate = {
   labelKey: string;
   descriptionKey: string;
   providerType?: ProviderType;
+  subscription?: boolean;
   baseUrl?: string;
   iconPath?: string;
   fixed: boolean;
@@ -108,6 +110,15 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
     descriptionKey: 'provider.template.openai.description',
     providerType: 'openai_compatible',
     baseUrl: 'https://api.openai.com/v1',
+    iconPath: '/model-providers/openai.svg',
+    fixed: true,
+  },
+  {
+    id: 'chatgpt',
+    labelKey: 'provider.template.chatgpt.name',
+    descriptionKey: 'provider.template.chatgpt.description',
+    providerType: 'chatgpt_subscription',
+    subscription: true,
     iconPath: '/model-providers/openai.svg',
     fixed: true,
   },

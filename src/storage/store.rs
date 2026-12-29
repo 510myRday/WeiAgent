@@ -22,6 +22,7 @@ use crate::{
 };
 
 pub struct Store {
+    pub chatgpt: Arc<crate::llm::chatgpt::ChatGptAuth>,
     pub data_dir: PathBuf,
     pub terminal_workspace_dir: PathBuf,
     pub attachments_dir: PathBuf,
@@ -69,6 +70,7 @@ impl Store {
         );
 
         let store = Self {
+            chatgpt: Arc::new(crate::llm::chatgpt::ChatGptAuth::new(&root)),
             data_dir: root,
             terminal_workspace_dir,
             attachments_dir,

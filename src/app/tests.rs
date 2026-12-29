@@ -1155,6 +1155,118 @@ async fn task_cancel_stops_group_execution_without_changing_task() {
 }
 
 #[tokio::test]
+async fn chatgpt_keeps_disabled_models_and_their_preferences() {
+    let (app, _, api_id, _) = test_app().await;
+    let payload = json!({
+        "provider_type": "chatgpt_subscription", "name": "subscription",
+        "base_url": "https://api.openai.com/v1", "models": ["a", "b"],
+        "model_configs": [{"model_id": "b", "thinking": true}]
+    });
+    let (status, saved) =
+        json_api_request(&app, "POST", "/api/model-providers", Some(payload)).await;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!("/api/model-providers/{}", saved["id"].as_str().unwrap());
+    for ids in [json!(["a"]), json!([]), json!(["b"])] {
+        let update = json!({"models": ids});
+        let (status, _) = json_api_request(&app, "PUT", &path, Some(update)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, current) = json_api_request(&app, "GET", &path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(current["models"], ids);
+        assert_eq!(current["model_configs"], saved["model_configs"]);
+        assert_eq!(current["model_configs"][1]["thinking"], true);
+    }
+
+    let api_path = format!("/api/model-providers/{api_id}");
+    let empty = json!({"models": []});
+    let (status, _) = json_api_request(&app, "PUT", &api_path, Some(empty)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn chatgpt_provider_authorization_is_scoped_and_handles_denial() {
+    let (app, _, api_id, _) = test_app().await;
+    let (status, _) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/model-providers/{api_id}/chatgpt"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let payload = json!({"provider_type":"chatgpt_subscription","base_url":"https://api.openai.com/v1","name":"subscription","models":[]});
+    let (status, saved) =
+        json_api_request(&app, "POST", "/api/model-providers", Some(payload)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["has_api_key"], false);
+    let path = format!("/api/model-providers/{}", saved["id"].as_str().unwrap());
+    for bad in [
+        json!({"base_url":"https://example.org"}),
+        json!({"api_keys":["key"]}),
+        json!({"provider_type":"openai_compatible"}),
+    ] {
+        assert_eq!(
+            json_api_request(&app, "PUT", &path, Some(bad)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let auth = format!("{path}/chatgpt");
+    let (status, start) = json_api_request(&app, "POST", &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let url = reqwest::Url::parse(start["url"].as_str().unwrap()).unwrap();
+    assert_eq!(url.host_str(), Some("auth.openai.com"));
+    let fields: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    let redirect = &fields["redirect_uri"];
+    assert!(redirect.starts_with("http://127.0.0.1:"));
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let wrong = http
+        .get(format!("{redirect}?state=wrong&error=access_denied"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    let state = &fields["state"];
+    let denied = http
+        .get(format!("{redirect}?state={state}&error=access_denied"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::OK);
+    drop(http);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (_, current) = json_api_request(&app, "GET", &auth, None).await;
+            if current["pending"] == false {
+                assert_eq!(current["signed_in"], false);
+                assert!(current["error"].as_str().unwrap().contains("declined"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        json_api_request(&app, "POST", &auth, None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        json_api_request(&app, "POST", &format!("{auth}/cancel"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        json_api_request(&app, "GET", &auth, None).await.1["pending"],
+        false
+    );
+}
+
+#[tokio::test]
 async fn lists_model_providers_without_secret() {
     let (app, _, provider_id, _) = test_app().await;
     let response = app

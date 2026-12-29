@@ -18,7 +18,6 @@ pub(super) async fn outbox_loop(state: AppState, id: Uuid, client: &Transport) {
     }
 }
 async fn deliver(state: &AppState, id: Uuid, client: &Transport) -> AppResult<()> {
-    state.store.capture_channel_replies(id).await?;
     let current = state.store.get_channel(id).await?;
     let mut scopes = state.store.channel_subscription_ids(id).await?;
     if let Some(f) = &current.feishu {

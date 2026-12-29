@@ -713,6 +713,7 @@ fn parse_gemini_usage(value: &Value) -> TokenUsage {
         } else {
             cached as f64 / prompt as f64
         },
+        ..Default::default()
     }
 }
 

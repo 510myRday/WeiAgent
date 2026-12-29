@@ -52,6 +52,12 @@ pub struct TokenUsage {
     pub uncached_input_tokens: u64,
     #[serde(default)]
     pub cache_hit_ratio: f64,
+    // Keep absent upstream counters distinct from reported zeros until the
+    // stream log is written. Conversation totals retain their numeric format.
+    #[serde(skip)]
+    pub cache_read_unreported: bool,
+    #[serde(skip)]
+    pub cache_write_unreported: bool,
 }
 
 impl TokenUsage {

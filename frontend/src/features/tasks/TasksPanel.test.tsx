@@ -162,6 +162,37 @@ test('quick note creation supports a body alone, IME input, and recovery after a
   expect(api.createTask).not.toHaveBeenCalled();
 });
 
+test('memo reader renders Markdown links and lists while editing keeps the exact source', async () => {
+  const url = 'https://example.com/products/campus?type=1&mode=full';
+  const content = [
+    '## 调研记录', '',
+    '1. ' + url + ' 学校解决方案',
+    '2. [查看报告](https://example.org/report) **重点**', '',
+    '| 项目 | 进度 |', '| --- | --- |', '| 教学 | 完成 |', '',
+    '`https://example.com/code`', '', '<script>ignored()</script>',
+  ].join('\n');
+  vi.mocked(api.listQuickNotes).mockResolvedValue([note]);
+  vi.mocked(api.readQuickNote).mockResolvedValue({ ...note, content });
+  mount({ memos: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'Open memo: Field notes' }));
+  const article = await screen.findByRole('article');
+  const reader = within(article);
+  expect(await reader.findByRole('heading', { name: '调研记录' })).toBeVisible();
+  expect(reader.getAllByRole('listitem')).toHaveLength(2);
+  const link = reader.getByRole('link', { name: url });
+  expect(link).toHaveAttribute('href', url);
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  expect(reader.getByRole('link', { name: '查看报告' })).toHaveAttribute('href', 'https://example.org/report');
+  expect(reader.getAllByRole('link')).toHaveLength(2);
+  expect(reader.getByRole('table')).toHaveTextContent('教学');
+  expect(reader.getByText('重点').tagName).toBe('STRONG');
+  expect(article.querySelector('script')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  expect(screen.getByLabelText('Memo text')).toHaveValue(content);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+});
+
 test('note details fetch the full text, edit with a version and confirm deletion', async () => {
   vi.mocked(api.listQuickNotes).mockResolvedValue([{ ...note, content: 'Preview' }]);
   vi.mocked(api.readQuickNote).mockResolvedValue(note);

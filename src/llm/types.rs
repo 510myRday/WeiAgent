@@ -404,17 +404,9 @@ pub struct StreamFunctionDelta {
 pub struct OpenAiUsage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
-    pub prompt_tokens_details: Option<OpenAiInputTokenDetails>,
-    pub prompt_cache_hit_tokens: u64,
     pub prompt_cache_miss_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cached_tokens: u64,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpenAiInputTokenDetails {
-    #[serde(default)]
-    pub cached_tokens: u64,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for OpenAiUsage {
@@ -436,49 +428,59 @@ impl<'de> Deserialize<'de> for OpenAiUsage {
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or_default()
         };
-        let details = ["prompt_tokens_details", "input_tokens_details"]
-            .iter()
-            .filter_map(|name| fields.get(*name))
-            .filter_map(|value| value.get("cached_tokens"))
-            .filter_map(serde_json::Value::as_u64)
-            .max();
+        let detail = |name: &str| {
+            ["prompt_tokens_details", "input_tokens_details"]
+                .iter()
+                .filter_map(|key| fields.get(*key)?.get(name)?.as_u64())
+                .max()
+        };
+        let cache_read_tokens = [
+            "prompt_cache_hit_tokens",
+            "cache_hit_tokens",
+            "cache_read_tokens",
+            "cached_tokens",
+        ]
+        .iter()
+        .filter_map(|name| fields.get(*name)?.as_u64())
+        .chain(detail("cached_tokens"))
+        .max();
+        let cache_write_tokens = detail("cache_write_tokens").max(
+            fields
+                .get("cache_write_tokens")
+                .and_then(serde_json::Value::as_u64),
+        );
 
         Ok(Self {
             prompt_tokens: number("prompt_tokens").max(number("input_tokens")),
             completion_tokens: number("completion_tokens").max(number("output_tokens")),
-            prompt_tokens_details: details
-                .map(|cached_tokens| OpenAiInputTokenDetails { cached_tokens }),
-            prompt_cache_hit_tokens: number("prompt_cache_hit_tokens")
-                .max(number("cache_hit_tokens")),
             prompt_cache_miss_tokens: number("prompt_cache_miss_tokens"),
-            cache_read_tokens: number("cache_read_tokens"),
-            cached_tokens: number("cached_tokens"),
+            cache_read_tokens,
+            cache_write_tokens,
         })
     }
 }
 
 impl OpenAiUsage {
     pub fn normalized(&self) -> TokenUsage {
-        let cached = self
-            .prompt_tokens_details
-            .as_ref()
-            .map_or(0, |details| details.cached_tokens)
-            .max(self.prompt_cache_hit_tokens)
-            .max(self.cache_read_tokens)
-            .max(self.cached_tokens);
-        let uncached = if self.prompt_cache_miss_tokens > 0 {
+        let cached = self.cache_read_tokens.unwrap_or_default();
+        let written = self.cache_write_tokens.unwrap_or_default();
+        // Responses includes both cache hits and writes in input_tokens.
+        let missed = if self.prompt_cache_miss_tokens > 0 {
             self.prompt_cache_miss_tokens
         } else {
             self.prompt_tokens.saturating_sub(cached)
         };
+        let uncached = missed.saturating_sub(written);
         TokenUsage {
             input_tokens: uncached,
             uncached_input_tokens: uncached,
-            total_prompt_tokens: self.prompt_tokens.max(uncached.saturating_add(cached)),
+            total_prompt_tokens: self.prompt_tokens.max(missed.saturating_add(cached)),
             output_tokens: self.completion_tokens,
-            cache_write_tokens: 0,
+            cache_write_tokens: written,
             cache_read_tokens: cached,
-            cache_hit_ratio: ratio(cached, uncached),
+            cache_hit_ratio: ratio(cached, missed),
+            cache_read_unreported: self.cache_read_tokens.is_none(),
+            cache_write_unreported: self.cache_write_tokens.is_none(),
         }
     }
 }
@@ -548,6 +550,22 @@ mod tests {
         assert_eq!(normalized.output_tokens, 20);
         assert_eq!(normalized.cache_read_tokens, 1200);
         assert_eq!(normalized.total_prompt_tokens, 1800);
+    }
+
+    #[test]
+    fn responses_cache_writes_are_not_counted_twice() {
+        let usage: OpenAiUsage = serde_json::from_value(json!({
+            "input_tokens": 7200, "output_tokens": 44,
+            "input_tokens_details": {"cached_tokens": 4096, "cache_write_tokens": 2048}
+        }))
+        .unwrap();
+        let tokens = usage.normalized();
+        assert_eq!(tokens.input_tokens, 1056);
+        assert_eq!(tokens.cache_read_tokens, 4096);
+        assert_eq!(tokens.cache_write_tokens, 2048);
+        assert_eq!(tokens.total_prompt_tokens, 7200);
+        assert_eq!(tokens.total_tokens(), 7244);
+        assert_eq!(tokens.cache_hit_ratio, 4096.0 / 7200.0);
     }
 
     #[test]

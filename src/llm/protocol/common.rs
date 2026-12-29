@@ -6,14 +6,15 @@ use reqwest::RequestBuilder;
 use serde_json::{Map, Value};
 
 use crate::{
-    domain::{Agent, ChatMessage, ModelProvider},
+    domain::{Agent, ChatMessage, ModelProvider, ProviderType},
     error::{AppError, AppResult},
     llm::{
         client::{ChatClient, ChatStream, RequestOptions},
         http::{
             DEFAULT_MODEL_LIST_TIMEOUT, LlmHttp, StreamLineParser, StreamLogContext,
-            add_openrouter_attribution, is_retryable_status, is_rotatable_status, log_request,
-            parse_retry_after, read_response_body_limited, retry_delay, spawn_log, stream_response,
+            add_openrouter_attribution, is_retryable_status, is_rotatable_status,
+            is_subscription_limit, log_request, parse_retry_after, read_response_body_limited,
+            retry_delay, spawn_log, stream_response,
         },
         keys::ApiKeyCycle,
         types::{ChatCompletionOutput, ToolCall, ToolDefinition, normalize_tool_call_arguments},
@@ -76,6 +77,7 @@ pub(crate) trait ProtocolAdapter: Clone + Send + Sync + 'static {
 pub(crate) struct ProtocolClient<A> {
     adapter: A,
     http: LlmHttp,
+    pub(crate) chatgpt: Option<Arc<crate::llm::chatgpt::ChatGptAuth>>,
 }
 
 impl<A: ProtocolAdapter> ProtocolClient<A> {
@@ -83,7 +85,26 @@ impl<A: ProtocolAdapter> ProtocolClient<A> {
         Self {
             adapter,
             http: LlmHttp::new(),
+            chatgpt: None,
         }
+    }
+
+    async fn credentials(&self, provider: &ModelProvider, model_id: &str) -> AppResult<ApiKeyCycle> {
+        if provider.provider_type != ProviderType::ChatGptSubscription {
+            return ApiKeyCycle::new(provider);
+        }
+        if provider.base_url != crate::llm::chatgpt::RESOURCE || provider.id.is_nil() {
+            return Err(AppError::BadRequest("Invalid ChatGPT provider".into()));
+        }
+        if !provider.models.iter().any(|id| id == model_id) {
+            return Err(AppError::BadRequest("ChatGPT model is not enabled".into()));
+        }
+        let auth = self
+            .chatgpt
+            .as_ref()
+            .ok_or_else(|| AppError::Llm("ChatGPT sign-in unavailable".into()))?;
+        let token = auth.access_token(provider).await?;
+        ApiKeyCycle::from_parts(provider.id, &[token], Default::default(), None)
     }
 
     pub(crate) fn with_logger(mut self, logger: Arc<LlmLogger>) -> Self {
@@ -142,6 +163,31 @@ fn log_stream_open_error(context: &StreamLogContext, error: &AppError) {
     );
 }
 
+fn upstream_error_body(
+    provider: &ModelProvider,
+    status: reqwest::StatusCode,
+    body: String,
+) -> String {
+    if provider.provider_type != ProviderType::ChatGptSubscription {
+        return body;
+    }
+    // Avoid retaining OAuth diagnostics or any rejected bearer credentials.
+    if is_subscription_limit(status, &body) {
+        return "ChatGPT usage limit reached. Manage usage at https://chatgpt.com/settings/usage"
+            .into();
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return "Check your ChatGPT authorization in provider settings".into();
+    }
+    if body.contains("subscription_sharing_user_not_eligible") {
+        return "ChatGPT plan usage is unavailable for this account or workspace".into();
+    }
+    if status.is_server_error() {
+        return "ChatGPT is temporarily unavailable. Try again later.".into();
+    }
+    "ChatGPT rejected this request. Check the selected model and supported tools.".into()
+}
+
 fn log_stream_status_error(context: &StreamLogContext, body: &str, status: u16, error: &AppError) {
     spawn_log(
         &context.logger,
@@ -168,11 +214,12 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
         options: RequestOptions,
         tools: Option<Vec<ToolDefinition>>,
     ) -> AppResult<ChatCompletionOutput> {
+        let subscription = provider.provider_type == ProviderType::ChatGptSubscription;
         let request = self.adapter.build_request(
             agent,
             provider,
             messages,
-            false,
+            subscription,
             system_prompt,
             &provider.extra_body,
             tools,
@@ -183,8 +230,11 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
             .map(|message| message.conversation_id.to_string());
         // Keep the same upstream key for a conversation so provider-side
         // prompt caches stay warm across multi-turn / tool-loop requests.
-        let mut api_keys = ApiKeyCycle::new(provider)?.with_affinity(conversation_id.as_deref());
-        let url = self.adapter.completion_url(provider, agent, false);
+        let mut api_keys = self
+            .credentials(provider, &agent.model_id)
+            .await?
+            .with_affinity(conversation_id.as_deref());
+        let url = self.adapter.completion_url(provider, agent, subscription);
         let client = self.http.client_for(provider.proxy_url.as_deref())?;
         let log_enabled = self.http.log_enabled();
         // Redacting + pretty-printing the full request (which can embed large
@@ -231,6 +281,7 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
         };
 
         if !status.is_success() {
+            let body = upstream_error_body(provider, status, body);
             let error = format!("upstream returned {status}: {body}");
             spawn_log(
                 &self.http.logger(),
@@ -253,8 +304,13 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
         }
 
         let mut metrics = LlmLogMetrics::timed(started);
-        let parsed = serde_json::from_str::<Value>(&body)
-            .map_err(|error| AppError::Llm(format!("invalid upstream JSON: {error}")))
+        let payload = if subscription {
+            super::openai_responses::completed_response(&body)
+        } else {
+            serde_json::from_str::<Value>(&body)
+                .map_err(|error| AppError::Llm(format!("invalid upstream JSON: {error}")))
+        };
+        let parsed = payload
             .and_then(|value| {
                 metrics.merge_missing(&metrics_from_payloads(std::slice::from_ref(&value)));
                 self.adapter.parse_response(&value)
@@ -309,7 +365,10 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
         let conversation_id = messages
             .last()
             .map(|message| message.conversation_id.to_string());
-        let api_keys = ApiKeyCycle::new(provider)?.with_affinity(conversation_id.as_deref());
+        let api_keys = self
+            .credentials(provider, &agent.model_id)
+            .await?
+            .with_affinity(conversation_id.as_deref());
         let url = self.adapter.completion_url(provider, agent, true);
         let client = self.http.client_for(provider.proxy_url.as_deref())?;
         let log_enabled = self.http.log_enabled();
@@ -376,8 +435,10 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
                     let body = read_response_body_limited(response, stream_options.timeout)
                         .await
                         .unwrap_or_else(|_| "failed to read error body".to_string());
+                    let limit = is_subscription_limit(status, &body);
+                    let body = upstream_error_body(&provider, status, body);
                     let error = AppError::Llm(format!("upstream returned {status}: {body}"));
-                    if request_number < max_requests
+                    if request_number < max_requests && !limit
                         && (is_retryable_status(status)
                             || (api_keys.has_alternatives() && is_rotatable_status(status)))
                     {
@@ -391,9 +452,15 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
                     return;
                 }
 
+                let subscription = provider.provider_type == ProviderType::ChatGptSubscription;
+                let parser = if subscription {
+                    super::openai_responses::subscription_parser()
+                } else {
+                    adapter.stream_parser()
+                };
                 let mut upstream = stream_response(
                     response,
-                    adapter.stream_parser(),
+                    parser,
                     stream_options.clone(),
                     StreamLogContext { status: status.as_u16(), ..stream_context.clone() },
                 );
@@ -432,6 +499,18 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
     }
 
     async fn list_models(&self, provider: &ModelProvider) -> AppResult<Vec<String>> {
+        if provider.provider_type == ProviderType::ChatGptSubscription {
+            let auth = self
+                .chatgpt
+                .as_ref()
+                .ok_or_else(|| AppError::Llm("ChatGPT sign-in unavailable".into()))?;
+            return Ok(auth
+                .catalog(provider)
+                .await?
+                .into_iter()
+                .map(|m| m.slug)
+                .collect());
+        }
         let api_key = ApiKeyCycle::new(provider)?.next_key().to_string();
         let client = self.http.client_for(provider.proxy_url.as_deref())?;
         let mut url = self.adapter.models_url(provider);

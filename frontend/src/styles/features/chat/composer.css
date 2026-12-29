@@ -341,3 +341,14 @@
   background: var(--surface-hover);
   color: var(--color-primary-deep);
 }
+
+.chatgpt-usage {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-block: var(--space-1);
+  font-size: var(--font-size-caption);
+  color: var(--color-muted);
+}
+
+.chatgpt-usage a { color: var(--color-primary-deep); }

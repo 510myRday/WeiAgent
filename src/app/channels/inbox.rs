@@ -187,53 +187,37 @@ pub(in crate::app) async fn process_inbox(state: &AppState, id: Uuid) -> AppResu
             match state.run_manager.get(run_id) {
                 Ok(run) if !run.status.is_terminal() => continue,
                 Ok(run) if run.status == crate::domain::AgentRunStatus::Completed => {
-                    if channel.feishu.is_some() {
-                        if state
-                            .store
-                            .active_group_dispatches()
-                            .await?
-                            .iter()
-                            .any(|d| d.conversation_id == run.conversation_id)
-                        {
-                            continue;
-                        }
-                        if let Some(user) = run.user_message_id {
-                            let related = state
-                                .run_manager
-                                .subscribe(run_id, 0)?
-                                .replay
-                                .iter()
-                                .filter_map(|item| match &item.event {
-                                    crate::app::agent_executor::AgentRunEvent::User(m) => {
-                                        Some(m.id.to_string())
-                                    }
-                                    _ => None,
-                                })
-                                .collect();
-                            state
-                                .store
-                                .capture_feishu_turn(&channel, &input, user, related)
-                                .await?;
-                        }
-                    } else {
-                        state.store.capture_channel_replies(id).await?;
-                    }
-                    state
+                    // Only an inbound run can publish chat replies. Wait for its
+                    // delegated group reports before closing the turn.
+                    if state
                         .store
-                        .finalize_channel_reply_quote(
-                            id,
-                            input.conversation_id.unwrap_or(channel.conversation_id),
-                        )
-                        .await?;
+                        .active_group_dispatches()
+                        .await?
+                        .iter()
+                        .any(|d| d.conversation_id == run.conversation_id)
+                    {
+                        continue;
+                    }
+                    if let Some(user) = run.user_message_id {
+                        let related = state
+                            .run_manager
+                            .subscribe(run_id, 0)?
+                            .replay
+                            .iter()
+                            .filter_map(|item| match &item.event {
+                                crate::app::agent_executor::AgentRunEvent::User(m) => {
+                                    Some(m.id.to_string())
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        state
+                            .store
+                            .capture_channel_turn(&channel, &input, user, related)
+                            .await?;
+                    }
                 }
                 _ => {
-                    state
-                        .store
-                        .clear_channel_reply_quote(
-                            id,
-                            input.conversation_id.unwrap_or(channel.conversation_id),
-                        )
-                        .await?;
                     state
                         .store
                         .queue_channel_text(
@@ -534,9 +518,7 @@ pub(in crate::app) async fn process_inbox(state: &AppState, id: Uuid) -> AppResu
             acknowledge_queued_input(state, id, &mut input).await?;
             continue;
         }
-        // Delegated members can still append reports after the coordinator run
-        // completes. Wait for them before arming a new quote, otherwise an old
-        // report could be attributed to the new incoming message.
+        // Let delegated members finish reporting before a new user turn begins.
         if !is_control
             && state
                 .store
@@ -602,15 +584,6 @@ pub(in crate::app) async fn process_inbox(state: &AppState, id: Uuid) -> AppResu
             .await
             {
                 Ok(request) => {
-                    state
-                        .store
-                        .arm_channel_reply_quote(
-                            id,
-                            target.conversation_id,
-                            input.reply_to_id.clone(),
-                            input.context_token.clone(),
-                        )
-                        .await?;
                     match start_message_run(state.clone(), target.conversation_id, request).await {
                         Ok(run) => {
                             input.run_id = Some(run.id);
@@ -628,21 +601,11 @@ pub(in crate::app) async fn process_inbox(state: &AppState, id: Uuid) -> AppResu
                         {
                             state
                                 .store
-                                .clear_channel_reply_quote(id, target.conversation_id)
-                                .await?;
-                            state
-                                .store
                                 .resolve_channel_input(id, input.clone(), "pending")
                                 .await?;
                             continue;
                         }
-                        Err(error) => {
-                            state
-                                .store
-                                .clear_channel_reply_quote(id, target.conversation_id)
-                                .await?;
-                            Err(error)
-                        }
+                        Err(error) => Err(error),
                     }
                 }
                 Err(error) => Err(error),

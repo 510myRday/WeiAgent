@@ -85,6 +85,49 @@ async function mockPage(browser, url, width, data, onWrite) {
   return { page, errors, requests };
 }
 
+async function checkMemoMarkdown(browser, url) {
+  const data = fixtures('zh');
+  const link = 'https://example.com/products/' + 'campus'.repeat(30);
+  const content = '1. ' + link + ' 学校解决方案\n2. [查看报告](https://example.org/report) **重点**';
+  const note = { id: 'sample', title: '调研记录', group_id: null, version: 1, content, created_at: time, updated_at: time };
+  data.set('/api/quick-notes', [note]);
+  data.set('/api/quick-notes/sample', note);
+  const { page, errors } = await mockPage(browser, url, 1280, data);
+  try {
+    await page.context().route('https://example.org/report', (route) => route.fulfill({ body: 'Report', contentType: 'text/plain' }));
+    await page.goto(url + '#page=tasks&view=main');
+    for (const width of [1280, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.locator('.quick-note-card').click();
+      const dialog = page.getByRole('dialog');
+      const links = dialog.locator('article ol a');
+      await links.first().waitFor();
+      assert.equal(await links.first().getAttribute('href'), link);
+      assert.equal(await links.last().getAttribute('target'), '_blank');
+      // Measure layout independently of the dialog's opening transform.
+      const readerWidth = await dialog.evaluate((node) => node.offsetWidth);
+      assert(readerWidth >= Math.min(width, 1000) && readerWidth <= width);
+      if (width === 1280) {
+        const [report] = await Promise.all([page.waitForEvent('popup'), links.last().click()]);
+        await report.waitForURL('https://example.org/report');
+        await report.close();
+      }
+      assert(await dialog.locator('article').evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+      await dialog.getByRole('button', { name: '编辑', exact: true }).click();
+      const editor = dialog.locator('textarea');
+      assert.equal(await editor.inputValue(), content);
+      assert.equal(await dialog.evaluate((node) => node.offsetWidth), readerWidth);
+      assert((await editor.boundingBox()).height > 320);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+    }
+    assert.deepEqual(errors, []);
+    console.log('Memo Markdown, long links and editor sizing passed');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkMemoGroupSort(browser, url) {
   const data = fixtures('en');
   const groups = ['Work', 'Ideas', 'Reading'].map((name, i) => ({ name, id: String(i), count: i }));
@@ -388,6 +431,36 @@ async function checkViewport(browser, url, width) {
     }
     assert.deepEqual(errors, [], `Errors at ${width}px`);
     console.log(`Chrome ${width}px (${language}) passed ${pages.length} views`);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkSubscriptionPlan(browser, url, width) {
+  const data = fixtures('zh');
+  data.set('/api/agents', [{ ...agent, model_provider_id: 'sub', model_id: 'demo' }]);
+  data.set('/api/model-providers', [{
+    id: 'sub', name: 'Demo', provider_type: 'chatgpt_subscription', models: ['demo'], model_configs: [],
+  }]);
+  const { page, errors } = await mockPage(browser, url, width, data);
+  try {
+    await page.goto(`${url}#page=chat&agent=a&view=main`, { waitUntil: 'networkidle' });
+    const summary = page.locator('.task-plan-panel__summary');
+    await summary.click();
+    await page.getByText('当前会话暂无任务规划').waitFor();
+    data.set('/api/conversations/example/task-plans', [{
+      conversation_id: 'example', planning_id: 'plan-1', conversation_message_id: null, active: true,
+      plan: [{ step: '检查计划进度', status: 'in_progress' }], created_at: time, updated_at: time,
+    }]);
+    await page.reload({ waitUntil: 'networkidle' });
+    await summary.click();
+    await page.getByText('检查计划进度').waitFor();
+    const usage = await page.locator('.chatgpt-usage').boundingBox();
+    const plan = await page.locator('.task-plan-panel').boundingBox();
+    const composer = await page.locator('.composer-box').boundingBox();
+    assert(usage && plan && composer && usage.y + usage.height <= plan.y && plan.y + plan.height <= composer.y + 1,
+      'Subscription usage should sit above the task plan and composer at ' + width + 'px');
+    assert.deepEqual(errors, []);
   } finally {
     await page.close();
   }
@@ -795,9 +868,12 @@ try {
       checkSubpages(browser, url),
       checkGroupAvatars(browser, url),
       checkMemoGroupSort(browser, url),
+      checkMemoMarkdown(browser, url),
       checkTypography(browser, url, 'zh'),
       checkTypography(browser, url, 'en'),
       checkFirstChat(browser, url),
+      checkSubscriptionPlan(browser, url, 1360),
+      checkSubscriptionPlan(browser, url, 390),
       checkShortcuts(browser, url),
     ]);
   } finally {

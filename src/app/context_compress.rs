@@ -546,7 +546,7 @@ fn provider_for_compaction(provider: &ModelProvider) -> ModelProvider {
                 serde_json::Value::Object(generation_config),
             );
         }
-        ProviderType::OpenAiImages => {}
+        ProviderType::OpenAiImages | ProviderType::ChatGptSubscription => {}
     }
     provider.extra_body = serde_json::Value::Object(extra);
     provider

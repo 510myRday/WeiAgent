@@ -172,6 +172,24 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
                 .delete(providers::delete_model_provider),
         )
         .route(
+            "/api/model-providers/{provider_id}/chatgpt",
+            get(providers::chatgpt_status)
+                .post(providers::chatgpt_login)
+                .delete(providers::chatgpt_logout),
+        )
+        .route(
+            "/api/model-providers/{provider_id}/chatgpt/catalog",
+            get(providers::chatgpt_catalog),
+        )
+        .route(
+            "/api/model-providers/{provider_id}/chatgpt/callback",
+            post(providers::chatgpt_callback),
+        )
+        .route(
+            "/api/model-providers/{provider_id}/chatgpt/cancel",
+            post(providers::chatgpt_cancel),
+        )
+        .route(
             "/api/model-providers/{provider_id}/models",
             get(providers::list_provider_models),
         )

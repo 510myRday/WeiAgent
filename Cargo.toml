@@ -23,6 +23,7 @@ futures-util = "0.3"
 mime_guess = "2"
 md-5 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+jsonwebtoken = { version = "9.3", default-features = false }
 pdf-extract = "0.9"
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }

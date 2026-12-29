@@ -8,8 +8,13 @@ import { I18nProvider } from '../../i18n';
 import { FeedbackProvider } from '../../components/ui';
 import { WorkspaceNavigationContext } from '../../components/layout/WorkspaceNavigation';
 import { SettingsPanel } from './SettingsPanel';
+import { chatGpt } from '../../api/chatgpt';
 import { clearNewProviderDraft } from './settings-panel/newProviderDraft';
 import { readToolDefaults, updateToolDefaults } from '../../api';
+
+vi.mock('../../api/chatgpt', () => ({
+  chatGpt: { status: vi.fn(), callback: vi.fn(), login: vi.fn(), logout: vi.fn(), catalog: vi.fn(), cancel: vi.fn() },
+}));
 
 vi.mock('../../api', () => ({
   fetchModels: vi.fn().mockResolvedValue([]),
@@ -215,7 +220,7 @@ test('provider templates populate and lock fixed connection fields while custom 
   const openAiTemplate = screen.getByRole('button', { name: /OpenAI 官方 API/ });
   expect(openAiTemplate).toBeInTheDocument();
   expect(openAiTemplate.querySelector('img')).toHaveAttribute('src', '/model-providers/openai.svg');
-  expect(templateGrid!.querySelectorAll('img')).toHaveLength(21);
+  expect(templateGrid!.querySelectorAll('img')).toHaveLength(22);
   expect(screen.getByRole('button', { name: /Google Gemini API/ })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Anthropic 官方 API/ })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Kimi 开放平台/ })).toBeInTheDocument();
@@ -273,6 +278,159 @@ test('provider templates populate and lock fixed connection fields while custom 
   expect(apiMode).toBeEnabled();
   expect(baseUrl).toHaveValue('https://api.openai.com/v1');
   expect(baseUrl).toBeEnabled();
+});
+
+test('ChatGPT uses a separate page and leaves the OpenAI API editor intact', async () => {
+  const user = userEvent.setup();
+  const { container } = render(panelTree());
+  await user.click(screen.getByRole('button', { name: '选择模板' }));
+  const grid = document.querySelector('.provider-template-grid')!;
+  expect(grid.children[1]).toHaveTextContent('OpenAI · ChatGPT 订阅');
+  await user.click(screen.getByRole('button', { name: /OpenAI · ChatGPT 订阅/ }));
+  expect(await screen.findByRole('button', { name: '使用 ChatGPT 继续' })).toBeInTheDocument();
+  expect(container.querySelector('.provider-editor, #provider-api-key-input, #provider-base-url')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '选择模板' }));
+  await user.click(screen.getByRole('button', { name: /OpenAI 官方 API/ }));
+  expect(await screen.findByLabelText(/^Base URL/)).toHaveValue('https://api.openai.com/v1');
+  expect(container.querySelector('#provider-api-key-input')).toBeInTheDocument();
+  expect(container.querySelector('.chatgpt-subscription')).toBeNull();
+});
+
+test('subscription login stops offering a callback after the browser returns', async () => {
+  const user = userEvent.setup();
+  const provider: ModelProvider = {
+    ...existingProvider, provider_type: 'chatgpt_subscription', masked_api_keys: [], has_api_key: false,
+  };
+  const pending = { signed_in: false, pending: true, exchanging: false, email: null, error: null };
+  vi.mocked(chatGpt.status).mockResolvedValue(pending);
+  render(panelTree({ activeProviderId: provider.id, providers: [provider] }));
+  await user.click(await screen.findByText('浏览器无法打开本机回调页？'));
+  const input = screen.getByLabelText('本次登录的回调地址');
+  const sample = 'http://127.0.0.1:43321/auth/callback?state=example&code=example';
+  await user.click(input);
+  await user.paste(sample);
+  vi.mocked(chatGpt.callback).mockResolvedValue(undefined);
+  vi.mocked(chatGpt.status).mockResolvedValue({ ...pending, exchanging: true });
+  await user.click(screen.getByRole('button', { name: '提交回调' }));
+  expect(chatGpt.callback).toHaveBeenCalledWith(provider.id, sample);
+  expect(await screen.findByText('正在验证')).toBeInTheDocument();
+  expect(screen.queryByLabelText('本次登录的回调地址')).toBeNull();
+  expect(screen.getByText(/无需复制链接/)).toBeInTheDocument();
+});
+
+test('subscription shows connection failure separately from callback timeout', async () => {
+  const provider: ModelProvider = { ...existingProvider, provider_type: 'chatgpt_subscription' };
+  vi.mocked(chatGpt.status).mockResolvedValue({
+    signed_in: false, pending: false, email: null, error: 'invalid request: Could not connect to ChatGPT',
+  });
+  render(panelTree({ activeProviderId: provider.id, providers: [provider] }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('未能连接 OpenAI 授权服务');
+  expect(screen.getByRole('button', { name: '默认网络' })).toBeEnabled();
+  expect(screen.queryByText('等待授权')).toBeNull();
+});
+
+test('the subscription proxy can be cleared independently of its models', async () => {
+  const user = userEvent.setup();
+  const provider: ModelProvider = {
+    ...existingProvider, provider_type: 'chatgpt_subscription', proxy_url: 'http://127.0.0.1:8765',
+  };
+  vi.mocked(chatGpt.status).mockResolvedValue({ signed_in: false, pending: false, email: null, error: null });
+  const onProviderEdit = vi.fn().mockResolvedValue(provider);
+  render(panelTree({ activeProviderId: provider.id, providers: [provider], onProviderEdit }));
+  expect(screen.getByText('订阅代理')).toBeInTheDocument();
+  await user.click(await screen.findByRole('button', { name: /当前代理不在 IP 代理列表中/ }));
+  const picker = await screen.findByRole('dialog');
+  expect(picker).toHaveTextContent('此账号的所有订阅请求');
+  await user.click(within(picker).getByRole('option', { name: /不使用代理/ }));
+  expect(onProviderEdit).toHaveBeenCalledWith(provider.id, { proxy_url: null });
+});
+
+test('a signed-in subscription only fetches its initial catalog on click and can sign out', async () => {
+  const user = userEvent.setup();
+  const provider: ModelProvider = {
+    ...existingProvider, provider_type: 'chatgpt_subscription', base_url: 'https://api.openai.com/v1',
+    has_api_key: false, masked_api_keys: [], models: [],
+  };
+  const session = { signed_in: true, pending: false, email: 'example@example.org', error: null };
+  vi.mocked(chatGpt.status).mockResolvedValue(session);
+  vi.mocked(chatGpt.catalog).mockClear().mockResolvedValue([
+    { slug: 'model-id', display_name: 'Example Model', context_size: 18000, multimodal: true, thinking: true },
+  ]);
+  const onProviderEdit = vi.fn().mockResolvedValue(provider);
+  render(panelTree({ activeProviderId: provider.id, providers: [provider], onProviderEdit }));
+  await user.click(await screen.findByRole('button', { name: '知道了' }));
+  expect(await screen.findByText('example@example.org')).toBeInTheDocument();
+  expect(chatGpt.catalog).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '获取模型' }));
+  expect(chatGpt.catalog).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith(provider.id, {
+    models: ['model-id'],
+    model_configs: [{ model_id: 'model-id', context_size: 18000, multimodal: true, thinking: true }],
+  }));
+  expect(screen.getByRole('link', { name: '管理用量' })).toHaveAttribute('href', 'https://chatgpt.com/settings/usage');
+  vi.mocked(chatGpt.status).mockResolvedValue({ ...session, signed_in: false });
+  vi.mocked(chatGpt.logout).mockResolvedValue({ revoked: true });
+  await user.click(screen.getByRole('button', { name: '退出登录' }));
+  expect(chatGpt.logout).toHaveBeenCalledWith(provider.id);
+  await waitFor(() => expect(screen.getByRole('button', { name: '使用 ChatGPT 继续' })).toBeEnabled());
+});
+
+test('subscription selection persists across sync, including when all models are disabled', async () => {
+  const user = userEvent.setup();
+  const configs = ['alpha', 'beta'].map((model_id) => ({
+    model_id, context_size: 32000, multimodal: true, thinking: false,
+  }));
+  const provider: ModelProvider = {
+    ...existingProvider, id: 'subscription', provider_type: 'chatgpt_subscription',
+    models: ['alpha', 'beta'], model_configs: configs,
+  };
+  localStorage.setItem('weiagent:chatgpt:welcome:' + provider.id, 'seen');
+  vi.mocked(chatGpt.status).mockResolvedValue({ signed_in: true, pending: false, email: null, error: null });
+  vi.mocked(chatGpt.catalog).mockClear().mockResolvedValue(['alpha', 'beta', 'gamma'].map((slug) => ({
+    slug, display_name: slug, context_size: 64000, multimodal: true, thinking: true,
+  })));
+  const onProviderEdit = vi.fn().mockResolvedValue(provider);
+  const tree = (models: string[]) => panelTree({
+    providers: [{ ...provider, models }], activeProviderId: provider.id, onProviderEdit,
+  });
+  const initial = render(tree(provider.models));
+  await screen.findByRole('button', { name: '重新获取模型' });
+  initial.unmount();
+  const view = render(tree(provider.models));
+  const all = await screen.findByRole('checkbox', { name: '全选模型' });
+  expect(all).toBeChecked();
+  expect(chatGpt.catalog).not.toHaveBeenCalled();
+  expect(screen.getAllByText('alpha')).toHaveLength(1);
+  await user.click(screen.getByRole('checkbox', { name: 'alpha' }));
+  expect(onProviderEdit).toHaveBeenLastCalledWith(provider.id, { models: ['beta'] });
+  view.rerender(tree(['beta']));
+  expect(all).toBePartiallyChecked();
+  expect(screen.getByRole('switch', { name: 'alpha 思考' })).toBeDisabled();
+  await user.click(screen.getByRole('switch', { name: 'beta 思考' }));
+  expect(onProviderEdit).toHaveBeenLastCalledWith(provider.id, {
+    model_configs: [configs[0], { ...configs[1], thinking: true }],
+  });
+  await user.click(all);
+  expect(onProviderEdit).toHaveBeenLastCalledWith(provider.id, { models: ['alpha', 'beta'] });
+  view.rerender(tree(provider.models));
+  await user.click(all);
+  expect(onProviderEdit).toHaveBeenLastCalledWith(provider.id, { models: [] });
+  view.rerender(tree([]));
+  expect(all).not.toBeChecked();
+  expect(chatGpt.catalog).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '重新获取模型' }));
+  expect(chatGpt.catalog).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(onProviderEdit).toHaveBeenLastCalledWith(provider.id, {
+    models: [],
+    model_configs: [...configs, { model_id: 'gamma', context_size: 64000, multimodal: true, thinking: true }],
+  }));
+  await user.click(screen.getByRole('checkbox', { name: 'alpha' }));
+  expect(onProviderEdit).toHaveBeenLastCalledWith(provider.id, { models: ['alpha'] });
+  onProviderEdit.mockRejectedValueOnce(new Error('Save failed'));
+  const beta = screen.getByRole('checkbox', { name: 'beta' });
+  await user.click(beta);
+  await waitFor(() => expect(beta).toBeEnabled());
+  expect(beta).not.toBeChecked();
 });
 
 test('unsaved new-provider draft is restored after the panel unmounts and remounts', async () => {

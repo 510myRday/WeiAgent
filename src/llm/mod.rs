@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod chatgpt;
 pub mod client;
 pub mod http;
 pub mod image;

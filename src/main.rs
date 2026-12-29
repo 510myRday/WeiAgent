@@ -92,7 +92,8 @@ async fn main() -> AppResult<()> {
         database.clone(),
         config.settings.llm_log_enabled,
     )?);
-    let llm_registry = Arc::new(DefaultLlmRegistry::new(llm_logger.clone()));
+    let llm_registry =
+        Arc::new(DefaultLlmRegistry::new(llm_logger.clone()).with_chatgpt(store.chatgpt.clone()));
     let approval_manager = Arc::new(tools::approval::ApprovalManager::new());
     let environment_runtime = Arc::new(tools::runtime::EnvironmentRuntimeManager::new(
         &config.data_dir,
