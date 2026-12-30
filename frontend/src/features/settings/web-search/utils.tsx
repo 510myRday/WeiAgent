@@ -167,6 +167,10 @@ export function mergeToolsConfig(defaults: AgentToolsConfig, overrides: AgentToo
           && overrides.coding_agent.provider_instance_id !== defaults.coding_agent.provider_instance_id
           ? null : defaults.coding_agent.model
         : overrides.coding_agent.model,
+      model_options: overrides.coding_agent?.model_options ?? (
+        (overrides.coding_agent?.model !== undefined && overrides.coding_agent.model !== defaults.coding_agent.model)
+        || (overrides.coding_agent?.provider_instance_id !== undefined && overrides.coding_agent.provider_instance_id !== defaults.coding_agent.provider_instance_id)
+          ? {} : defaults.coding_agent.model_options),
       runtime_mode: overrides.coding_agent?.runtime_mode ?? defaults.coding_agent.runtime_mode,
       allow_full_access: overrides.coding_agent?.allow_full_access ?? defaults.coding_agent.allow_full_access,
       timeout_seconds: overrides.coding_agent?.timeout_seconds ?? defaults.coding_agent.timeout_seconds,

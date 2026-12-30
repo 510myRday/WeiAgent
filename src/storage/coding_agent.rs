@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::{
     domain::{
         CodingAgentRuntimeMode, CodingAgentThreadBinding, CodingAgentToolConfig,
-        CodingAgentToolOverrides,
+        CodingAgentToolOverrides, coding_agent::CodingDelegation,
     },
     error::{AppError, AppResult},
 };
@@ -227,5 +227,121 @@ impl Store {
                 Ok(changed > 0)
             })
             .await
+    }
+}
+
+impl Store {
+    pub(crate) async fn delegation_attachments(
+        &self,
+        conversation: Uuid,
+        message: Uuid,
+    ) -> AppResult<Vec<crate::domain::ImageAttachment>> {
+        self.database.read(move |conn| {
+            let raw: String = conn.query_row(
+                "SELECT attachments_json FROM conversation_messages WHERE conversation_id=?1 AND id=?2 AND role='user'",
+                params![conversation.to_string(), message.to_string()], |row| row.get(0),
+            ).optional()?.ok_or(AppError::NotFound)?;
+            Ok(serde_json::from_str(&raw)?)
+        }).await
+    }
+
+    pub async fn enqueue_delegation(&self, job: CodingDelegation) -> AppResult<CodingDelegation> {
+        self.database.call(move |conn| {
+            let message = job.message_id.to_string();
+            let previous: Option<String> = conn.query_row(
+                "SELECT data FROM coding_delegations WHERE message_id=?1 AND conversation_id=?2",
+                params![message,job.conversation_id.to_string()], |row| row.get(0),
+            ).optional()?;
+            if let Some(value) = previous {
+                return Ok(serde_json::from_str(&value)?);
+            }
+            if let Some(thread) = &job.thread_id && !job.queued_turn {
+                let busy: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coding_delegations WHERE pending=1
+                     AND json_extract(data,'$.server_id')=?1 AND json_extract(data,'$.thread_id')=?2)",
+                    params![job.server_id.to_string(), thread], |row| row.get(0),
+                )?;
+                if busy {
+                    return Err(AppError::Conflict("Wait for the previous task on this thread".into()));
+                }
+            }
+            conn.execute(
+                "INSERT INTO coding_delegations(id,conversation_id,message_id,pending,data,created_at)
+                 VALUES(?1,?2,?3,1,?4,?5)",
+                params![job.id.to_string(), job.conversation_id.to_string(), message,
+                    serde_json::to_string(&job)?,job.created_at.to_rfc3339()],
+            )?;
+            Ok(job)
+        }).await
+    }
+
+    pub async fn delegation(&self, conversation: Uuid, id: Uuid) -> AppResult<CodingDelegation> {
+        self.database
+            .call(move |conn| {
+                let data: String = conn
+                    .query_row(
+                        "SELECT data FROM coding_delegations WHERE conversation_id=?1 AND id=?2",
+                        params![conversation.to_string(), id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or(AppError::NotFound)?;
+                Ok(serde_json::from_str(&data)?)
+            })
+            .await
+    }
+
+    pub async fn delegations(
+        &self,
+        conversation: Option<Uuid>,
+        pending: bool,
+    ) -> AppResult<Vec<CodingDelegation>> {
+        self.database.call(move |conn| {
+            let sql = if pending {
+                "SELECT data FROM coding_delegations WHERE pending=1 ORDER BY created_at"
+            } else if conversation.is_some() {
+                "SELECT data FROM coding_delegations WHERE conversation_id=?1 ORDER BY created_at DESC LIMIT 100"
+            } else {
+                "SELECT data FROM coding_delegations ORDER BY created_at DESC LIMIT 20"
+            };
+            let mut stmt = conn.prepare(sql)?;
+            let filter = conversation.filter(|_| !pending).map(|id| id.to_string());
+            let mut rows = stmt.query(rusqlite::params_from_iter(filter))?;
+            let mut jobs = Vec::new();
+            while let Some(row) = rows.next()? {
+                jobs.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+            }
+            Ok(jobs)
+        }).await
+    }
+
+    // A late poll must never overwrite an answer or cancellation.
+    pub async fn save_delegation(&self, job: &mut CodingDelegation) -> AppResult<()> {
+        let rev = job.revision;
+        let mut next = job.clone();
+        next.revision += 1;
+        next.updated_at = Utc::now();
+        *job = self
+            .database
+            .call(move |conn| {
+                let changed = conn.execute(
+                    "UPDATE coding_delegations SET data=?1,pending=?2
+                 WHERE id=?3 AND json_extract(data,'$.revision')=?4",
+                    params![
+                        serde_json::to_string(&next)?,
+                        !next.notified,
+                        next.id.to_string(),
+                        rev
+                    ],
+                )?;
+                if changed != 1 {
+                    return Err(AppError::Conflict(
+                        "Delegation has changed. Refresh to continue.".into(),
+                    ));
+                }
+                Ok(next)
+            })
+            .await?;
+        Ok(())
     }
 }

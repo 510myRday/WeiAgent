@@ -1,5 +1,7 @@
 import {
   forwardRef,
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useEffect,
@@ -29,6 +31,9 @@ import type {
 } from '../../types';
 import type { PlanModeEvent } from './planModeProtocol';
 import type { McpServer } from '../../toolTypes';
+import type { useDelegations } from './useDelegations';
+const DelegationCard = lazy(() => import('./CodingDelegation').then(module => ({ default: module.DelegationCard })));
+import type { CodingDelegation } from '../../toolTypes';
 import { GroupTaskCard } from './GroupChat';
 import { Button, EmptyState } from '../../components/ui';
 import { useI18n } from '../../i18n';
@@ -50,6 +55,8 @@ interface MessageListProps {
   emptyDescription?: ReactNode;
   emptyIcon?: ReactNode;
   emptyAction?: ReactNode;
+  coding?: ReturnType<typeof useDelegations>;
+  onContinueCoding?: (job: CodingDelegation) => void;
   groupTasks?: GroupDispatch[];
   onInspectGroupTask?: (task: GroupDispatch) => void;
   onCancelGroupTask?: (task: GroupDispatch) => void;
@@ -127,6 +134,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   emptyDescription,
   emptyIcon,
   emptyAction,
+  coding, onContinueCoding,
   groupTasks,
   onInspectGroupTask,
   onCancelGroupTask,
@@ -172,6 +180,16 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const timelineIndexSet = useMemo(() => new Set(timelineMessageIndexes), [timelineMessageIndexes]);
   const agentsById = useMemo(() => new Map(agents?.map((agent) => [agent.id, agent])), [agents]);
   const tasksById = useMemo(() => new Map(groupTasks?.map((task) => [task.id, task])), [groupTasks]);
+
+  function trailing(item: UiMessageItem) {
+    const group = renderGroupTasks(item);
+    const job = coding?.jobs.find(j => {
+      const anchor = j.notified ? j.id : j.notice_id;
+      return (anchor && messages.some(m => m.id === anchor) ? anchor : j.message_id) === item.id;
+    });
+    if (!job || !coding) return group;
+    return <>{group}<Suspense fallback={null}><DelegationCard job={job} update={coding.update} onContinue={onContinueCoding} /></Suspense></>;
+  }
 
   function renderGroupTasks(item: UiMessageItem) {
     if (!tasksById.size || !item.blocks) return null;
@@ -599,7 +617,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
                     onApproveToolCall={onApproveToolCall}
                     mcpServers={mcpServers}
                     formatTimelineTime={formatTimelineTime}
-                    trailingContent={renderGroupTasks(row.item)}
+                    trailingContent={trailing(row.item)}
                   />
                 )}
               </div>

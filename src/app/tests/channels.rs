@@ -1706,6 +1706,7 @@ async fn english_tool_shortcut_selection_produces_web_shortcut_metadata() {
     assert_eq!(
         request.shortcut_actions,
         vec![crate::domain::ChatShortcutAction {
+            coding: None,
             kind: crate::domain::ChatShortcutKind::BuiltinTool,
             id: "web_search".into(),
             name: "网络搜索".into(),

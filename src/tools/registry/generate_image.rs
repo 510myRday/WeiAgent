@@ -848,6 +848,7 @@ mod tests {
             bytes: expected_bytes.clone(),
         });
         let context = ToolExecutionContext {
+            coding_message_id: None,
             agent_id: agent.id,
             conversation_id: conversation.id,
             call_id: "generate-image-call".to_string(),

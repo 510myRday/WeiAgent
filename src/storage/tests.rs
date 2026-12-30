@@ -1152,6 +1152,7 @@ async fn validates_agent_provider_and_stores_conversations() {
         attachments: Vec::new(),
         usage: None,
         shortcut_actions: vec![ChatShortcutAction {
+            coding: None,
             kind: ChatShortcutKind::Skill,
             id: "research".to_string(),
             name: "research".to_string(),

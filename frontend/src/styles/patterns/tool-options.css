@@ -64,11 +64,6 @@
   padding: var(--space-3) 0;
 }
 
-.tool-options .setting-row.coding-agent-connect-row {
-  grid-template-columns: minmax(0, 1fr) minmax(180px, 300px) auto auto;
-  align-items: center;
-}
-
 .tool-options .coding-agent-connect-row .coding-agent-url-input { width: 100%; }
 
 .tool-options .setting-row:first-child { padding-top: 0; }
@@ -302,12 +297,6 @@
 }
 
 @media (max-width: 1100px) {
-  .tool-options .setting-row.coding-agent-connect-row {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-  }
-  .tool-options .coding-agent-connect-row .setting-info { grid-column: 1; }
-  .tool-options .coding-agent-connect-row > button { justify-self: start; }
   .tool-options.is-agent-scope .setting-row { grid-template-columns: minmax(0, 1fr) auto; }
   .tool-options.is-agent-scope .setting-row .setting-info { grid-column: 1 / -1; }
   .tool-options.is-agent-scope .setting-row .inherit-control { justify-self: start; }

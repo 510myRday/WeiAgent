@@ -33,6 +33,7 @@ import { GroupEditor, GroupAvatar, GroupCollaborationPanel, GroupTaskDialog } fr
 import { approveToolCall, compressConversationContext } from '../../api';
 import { useGroupSync } from './useGroupSync';
 import { ConversationIllustration, PromptStarters } from './ChatStart';
+import { useDelegations } from './useDelegations';
 import { useChatTools } from './useChatTools';
 import { readPlanMode, writePlanMode } from './planModeStorage';
 import { createTimelineSelector } from './messageTimelineItems';
@@ -633,6 +634,31 @@ export function ChatPanel({
     loadMessages,
     resumeActiveRun,
   });
+
+  const codingTrigger = useMemo(() => {
+    let submitted = false;
+    for (let i = visibleMessages.length - 1; i >= 0; --i) {
+      const message = visibleMessages[i];
+      if (message.role === 'user' && (submitted || message.shortcut_actions?.some(a => a.id === 't3_code_delegate'))) return message.id;
+      if (message.blocks?.some(b => b.type === 'tool' && b.tool.name === 't3_code_delegate')) submitted = true;
+    }
+    return '';
+  }, [visibleMessages]);
+  const codingVisible = Boolean(groupVisible && activeConversationId && (codingTrigger || agentTools?.effective.coding_agent?.enabled) && conversationBelongsToActiveScope);
+  const coding = useDelegations(activeConversationId, codingVisible, codingTrigger, isSending);
+  const syncedResults = useRef(new Set<string>());
+  useEffect(() => {
+    if (!codingVisible || isSending || isLoadingChat) return;
+    const returned = coding.jobs.map(job => job.notified ? job.id : job.notice_id)
+      .filter((id): id is string => Boolean(id && !syncedResults.current.has(id)));
+    if (!returned.length) return;
+    returned.forEach(id => syncedResults.current.add(id));
+    if (returned.every(id => visibleMessages.some(m => m.id === id))) return;
+    void loadMessages(activeConversationId, true).then(loaded => {
+      if (loaded) return resumeActiveRun(activeConversationId, activeScopeId);
+      return undefined;
+    }).catch(cause => toast.error(conversationActionError(cause)));
+  }, [coding.jobs, codingVisible, visibleMessages, isSending, isLoadingChat, activeConversationId, activeScopeId, loadMessages, resumeActiveRun, toast, conversationActionError]);
 
   const loadTranscript = conversationBelongsToActiveScope && (!hasActiveGroup || groupVisible);
   useEffect(() => {
@@ -1430,6 +1456,8 @@ export function ChatPanel({
         <HtmlPreviewProvider>
           <MessageList
             ref={messageListRef}
+            coding={coding}
+            onContinueCoding={agentTools?.effective.coding_agent?.enabled ? job => composerRef.current?.continueCoding(job) : undefined}
             conversationId={activeConversationId}
             messages={visibleMessages}
             activeAgent={activeAgent}
@@ -1551,6 +1579,7 @@ export function ChatPanel({
             onSteer={handleSteerMessage}
             onStop={activeGroup ? () => void handleStopGroup() : cancelActiveSend}
             shortcutItems={shortcutItems}
+            codingConfig={agentTools?.effective.coding_agent}
             planMode={planMode}
             onPlanModeChange={handlePlanModeChange}
             goalMode={goalMode}

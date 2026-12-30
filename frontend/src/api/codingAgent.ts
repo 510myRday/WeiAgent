@@ -1,5 +1,5 @@
 import type {
-  CodingAgentCapabilities,
+  CodingAgentCapabilities, CodingDelegation, CodingReadiness,
   CodingAgentConnection,
   CodingAgentLogTail,
   CodingAgentRuntimeStatus,
@@ -24,17 +24,17 @@ export function readCodingAgentConnection(mcpServerId?: string | null): Promise<
   return request<CodingAgentConnection | null>(`/api/tools/coding-agent/connection${query}`, undefined, undefined, 60000);
 }
 
-export function readCodingAgentCapabilities(mcpServerId: string): Promise<CodingAgentCapabilities> {
+export function readCodingAgentCapabilities(mcpServerId: string, model?: string): Promise<CodingAgentCapabilities> {
   return request<CodingAgentCapabilities>(
-    `/api/tools/coding-agent/capabilities?mcp_server_id=${encodeURIComponent(mcpServerId)}`,
+    `/api/tools/coding-agent/capabilities?mcp_server_id=${encodeURIComponent(mcpServerId)}${model ? `&model=${encodeURIComponent(model)}` : ''}`,
     undefined,
     undefined,
     60000,
   );
 }
 
-export function readCodingAgentRuntime(): Promise<CodingAgentRuntimeStatus> {
-  return request<CodingAgentRuntimeStatus>('/api/tools/coding-agent/runtime', undefined, undefined, 60000);
+export function readCodingAgentRuntime(includePairing = false): Promise<CodingAgentRuntimeStatus> {
+  return request<CodingAgentRuntimeStatus>('/api/tools/coding-agent/runtime' + (includePairing ? '?include_pairing=true' : ''), undefined, undefined, 60000);
 }
 
 export function refreshCodingAgentRuntime(): Promise<CodingAgentRuntimeStatus> {
@@ -140,4 +140,25 @@ export function interruptCodingAgentThread(
     undefined,
     60000,
   );
+}
+
+export function readCodingReadiness(agentId?: string) {
+  const suffix = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : '';
+  return request<CodingReadiness>(`/api/tools/coding-agent/readiness${suffix}`, undefined, undefined, 60000);
+}
+
+const jobPath = (id: string) => `/api/conversations/${encodeURIComponent(id)}/delegations`;
+
+export function readDelegations(id?: string) {
+  return request<CodingDelegation[]>(id ? jobPath(id) : '/api/tools/coding-agent/delegations');
+}
+
+export function stopDelegation(job: CodingDelegation) {
+  return request<CodingDelegation>(`${jobPath(job.conversation_id)}/${job.id}/stop`, { method: 'POST' });
+}
+
+export function answerDelegation(job: CodingDelegation, requestId: string, answers: Record<string, string | string[]>) {
+  return request<CodingDelegation>(`${jobPath(job.conversation_id)}/${job.id}/answer`, {
+    method: 'POST', body: JSON.stringify({ request_id: requestId, answers }),
+  }, undefined, 60000);
 }

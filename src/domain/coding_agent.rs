@@ -43,6 +43,8 @@ pub struct CodingAgentToolConfig {
     pub provider_instance_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_options: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     pub runtime_mode: CodingAgentRuntimeMode,
     /// A second, explicit opt-in is required before WeiAgent may ask T3 for
@@ -61,6 +63,7 @@ impl Default for CodingAgentToolConfig {
             project_id: None,
             provider_instance_id: None,
             model: None,
+            model_options: Default::default(),
             runtime_mode: CodingAgentRuntimeMode::ApprovalRequired,
             allow_full_access: false,
             timeout_seconds: DEFAULT_CODING_AGENT_TIMEOUT_SECONDS,
@@ -97,6 +100,8 @@ pub struct CodingAgentToolOverrides {
     )]
     pub model: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_options: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_mode: Option<CodingAgentRuntimeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_full_access: Option<bool>,
@@ -120,6 +125,7 @@ impl CodingAgentToolOverrides {
             && self.project_id.is_none()
             && self.provider_instance_id.is_none()
             && self.model.is_none()
+            && self.model_options.is_none()
             && self.runtime_mode.is_none()
             && self.allow_full_access.is_none()
             && self.timeout_seconds.is_none()
@@ -139,6 +145,10 @@ pub struct CodingAgentModel {
     pub id: String,
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub options: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +160,10 @@ pub struct CodingAgentProvider {
     #[serde(default)]
     pub models: Vec<CodingAgentModel>,
     #[serde(default)]
+    pub omitted_models: u64,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    #[serde(default)]
     pub runtime_modes: Vec<String>,
     #[serde(default)]
     pub can_run_child_task: bool,
@@ -159,6 +173,8 @@ pub struct CodingAgentProvider {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CodingAgentCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers_url: Option<String>,
     #[serde(default)]
     pub projects: Vec<CodingAgentProject>,
     #[serde(default)]
@@ -214,9 +230,11 @@ pub struct T3CodeRuntimeStatus {
     pub update_available: bool,
     /// One-time browser pairing URL printed by T3 Code when it starts.
     #[serde(default)]
+    pub pairing_available: bool,
+    #[serde(default, skip_serializing)]
     pub pairing_url: Option<String>,
     /// One-time browser pairing token printed by T3 Code when it starts.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub pairing_token: Option<String>,
     pub install_supported: bool,
     pub install_hint: String,
@@ -352,5 +370,46 @@ mod tests {
         let explicit: CodingAgentToolOverrides =
             serde_json::from_value(json!({"project_id": "local"})).unwrap();
         assert_eq!(explicit.project_id, Some(Some("local".into())));
+    }
+}
+
+/// Durable work, distinct from the conversation's most recently selected thread.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CodingDelegation {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub agent_id: Uuid,
+    pub message_id: Uuid,
+    #[serde(default)]
+    pub queued_turn: bool,
+    #[serde(default)]
+    pub attachments: Vec<String>,
+    #[serde(default)]
+    pub notice_id: Option<Uuid>,
+    pub server_id: Uuid,
+    pub project: CodingAgentProject,
+    pub title: String,
+    pub task: String,
+    pub selection: serde_json::Value,
+    pub runtime_mode: String,
+    pub thread_id: Option<String>,
+    pub run_id: Option<String>,
+    pub link: Option<String>,
+    pub status: String,
+    pub requests: Vec<serde_json::Value>,
+    pub progress: Option<String>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub notified: bool,
+    pub revision: u64,
+}
+impl CodingDelegation {
+    pub fn terminal(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
+        )
     }
 }

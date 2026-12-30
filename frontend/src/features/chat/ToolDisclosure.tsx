@@ -57,6 +57,10 @@ function statusLabel(
     return t('toolCard.executionError');
   }
   if (tool.status === 'completed') {
+    const result = tool.result?.structured_content;
+    if (tool.name === 't3_code_delegate' && result && typeof result === 'object' && 'status' in result && result.status === 'queued') {
+      return t('tools.codingAgent.threadStatuses.queued');
+    }
     if (tool.result?.exit_code !== undefined && tool.result?.exit_code !== null) {
       return t('toolCard.completed', { code: tool.result.exit_code });
     }
@@ -183,7 +187,9 @@ export function ToolDisclosure({
     : statusLabel(displayTool, t);
   const tone = statusTone(displayTool);
   const toneClass = tone === 'default' ? '' : ` is-${tone}`;
-  const toolNameLabel = tool.name === 'multi_file_operation' || tool.name === 'multi_edit_file'
+  const toolNameLabel = tool.name === 't3_code_delegate' ? t('tools.codingAgent.delegate')
+    : tool.name === 't3_code_config' ? t('tools.codingAgent.agentConfigTitle')
+    : tool.name === 'multi_file_operation' || tool.name === 'multi_edit_file'
     ? t('toolCard.toolNames.multiFileOperation')
     : tool.name;
   const canStopProcess = tool.status === 'running' && process?.status === 'running' && Boolean(processId);
@@ -261,7 +267,7 @@ export function ToolDisclosure({
             >
               {approvalDecision === 'approve' ? t('toolCard.approvalSubmitting') : t('toolCard.allow')}
             </button>
-            <button
+            {tool.name !== 't3_code_config' && tool.name !== 't3_code_delegate' && <button
               type="button"
               className="message-tool__action message-tool__action--always"
               disabled={approvalDecision !== null}
@@ -274,7 +280,7 @@ export function ToolDisclosure({
               }}
             >
               {approvalDecision === 'always_approve' ? t('toolCard.approvalSubmitting') : t('toolCard.alwaysAllow')}
-            </button>
+            </button>}
             <button
               type="button"
               className="message-tool__action message-tool__action--reject"

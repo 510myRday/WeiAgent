@@ -8,12 +8,12 @@ mod web_search_keys;
 
 pub use approvals::approve_tool_call;
 pub use coding_agent::{
-    connect_coding_agent, create_coding_agent_project, install_coding_agent_provider,
-    install_coding_agent_runtime, interrupt_coding_agent_thread, list_coding_agent_threads,
-    login_coding_agent_provider, logout_coding_agent_provider, read_coding_agent_capabilities,
-    read_coding_agent_connection, read_coding_agent_logs, read_coding_agent_runtime,
-    refresh_coding_agent_runtime, start_coding_agent_runtime, stop_coding_agent_runtime,
-    update_coding_agent_runtime,
+    coding_readiness, connect_coding_agent, create_coding_agent_project,
+    install_coding_agent_provider, install_coding_agent_runtime, interrupt_coding_agent_thread,
+    list_coding_agent_threads, login_coding_agent_provider, logout_coding_agent_provider,
+    read_coding_agent_capabilities, read_coding_agent_connection, read_coding_agent_logs,
+    read_coding_agent_runtime, refresh_coding_agent_runtime, start_coding_agent_runtime,
+    stop_coding_agent_runtime, update_coding_agent_runtime,
 };
 pub use config::{
     read_agent_tools_config, read_tool_defaults, update_agent_tools_config, update_tool_defaults,

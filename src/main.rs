@@ -142,6 +142,7 @@ async fn main() -> AppResult<()> {
         run_manager: Arc::new(app::RunManager::new()),
     };
     let scheduler = app::scheduler::start(state.clone());
+    let coding_worker = app::delegations::start(state.clone());
     let group_worker = app::groups::start(state.clone());
     let channel_worker = app::channels::start(state.clone());
     let app = if is_dev {
@@ -167,6 +168,8 @@ async fn main() -> AppResult<()> {
     app::channels::notify_shutdown(&state).await;
     scheduler.abort();
     group_worker.abort();
+    coding_worker.abort();
+    let _ = coding_worker.await;
     channel_worker.abort();
     skill_monitor.abort();
     mcp_cleanup.abort();

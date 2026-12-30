@@ -11,6 +11,7 @@ import {
   readCodingAgentCapabilities,
   readCodingAgentConnection,
   readCodingAgentLogs,
+  readCodingReadiness,
   readCodingAgentRuntime,
   readToolDefaults,
   reauthorizeMcpServer,
@@ -43,6 +44,7 @@ vi.mock('../../api', () => ({
   readCodingAgentCapabilities: vi.fn(),
   readCodingAgentConnection: vi.fn(),
   readCodingAgentLogs: vi.fn(),
+  readCodingReadiness: vi.fn(),
   readCodingAgentRuntime: vi.fn(),
   readToolDefaults: vi.fn(),
   reauthorizeMcpServer: vi.fn(),
@@ -180,6 +182,9 @@ beforeEach(() => {
   vi.mocked(readToolDefaults).mockResolvedValue(structuredClone(baseConfig));
   vi.mocked(readCodingAgentConnection).mockResolvedValue(null);
   vi.mocked(getMcpAuthState).mockResolvedValue({ status: 'idle', browser_opened: false });
+  vi.mocked(readCodingReadiness).mockResolvedValue({ ready: true, next: 'ready', capabilities, resolved: {
+    project: capabilities.projects[0], selection: { instanceId: 'codex', model: 'gpt-5' },
+  } });
   vi.mocked(readCodingAgentCapabilities).mockResolvedValue(capabilities);
   vi.mocked(readCodingAgentRuntime).mockResolvedValue(structuredClone(runtimeStatus));
   vi.mocked(listCodingAgentThreads).mockResolvedValue([]);
@@ -209,7 +214,7 @@ test('connects to a local T3 Code endpoint and enables the built-in tool', async
   const enabled = screen.getByRole('checkbox', { name: '启用 T3 Code' });
   await waitFor(() => expect(enabled).toBeEnabled());
   expect(enabled).toBeChecked();
-  expect(screen.getByText('Alpha App')).toBeInTheDocument();
+  expect(await screen.findByText('Alpha App')).toBeInTheDocument();
 });
 
 test('disables the T3 Code update action when the installed version is current', async () => {
@@ -235,6 +240,12 @@ test('enables the T3 Code update action when a newer release exists', async () =
 test('shows the T3 browser pairing token with copy and open actions', async () => {
   renderDefaults();
 
+  const user = userEvent.setup();
+  await user.click(await screen.findByText('T3 Code 运行环境'));
+  await user.click(await screen.findByText('浏览器配对'));
+  expect(screen.queryByText('PAIR123')).toBeNull();
+  await user.click(await screen.findByText('显示配对码'));
+  expect(readCodingAgentRuntime).toHaveBeenLastCalledWith(true);
   expect(await screen.findByText('PAIR123')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '复制配对码' })).toBeEnabled();
   expect(screen.getByRole('button', { name: '打开配对链接' })).toBeEnabled();
@@ -381,6 +392,39 @@ test('failed save restores the previously persisted enabled state', async () => 
 });
 
 
+test('localizes Codex effort and preserves the provider values when choosing and resetting a level', async () => {
+  const user = userEvent.setup();
+  vi.mocked(readToolDefaults).mockResolvedValue({
+    ...baseConfig,
+    coding_agent: { ...baseConfig.coding_agent, mcp_server_id: t3Server.id, model_options: { serviceTier: 'priority' } },
+  });
+  vi.mocked(readCodingReadiness).mockResolvedValue({
+    ready: true, next: 'ready', capabilities: {
+      ...capabilities,
+      providers: [{ ...capabilities.providers[0], models: [{ id: 'gpt-5', options: [
+        { id: 'serviceTier', values: ['default', 'priority'] },
+        { id: 'reasoningEffort', values: ['medium', 'high', 'xhigh', 'custom'], default: 'medium' },
+      ] }] }],
+    },
+  });
+  renderDefaults();
+  const effort = await screen.findByLabelText('思考等级');
+  expect(effort).toBeVisible();
+  expect(effort).toHaveDisplayValue('模型默认 · 中');
+  expect(effort).toHaveTextContent('超高');
+  expect(effort).toHaveTextContent('custom');
+  expect(screen.getByLabelText('服务等级').closest('details')).not.toHaveAttribute('open');
+  await user.selectOptions(effort, '高');
+  await waitFor(() => expect(updateToolDefaults).toHaveBeenCalledWith(expect.objectContaining({
+    coding_agent: expect.objectContaining({ model_options: { serviceTier: 'priority', reasoningEffort: 'high' } }),
+  })));
+  await waitFor(() => expect(effort).toBeEnabled());
+  await user.selectOptions(effort, '');
+  await waitFor(() => expect(updateToolDefaults).toHaveBeenLastCalledWith(expect.objectContaining({
+    coding_agent: expect.objectContaining({ model_options: { serviceTier: 'priority' } }),
+  })));
+});
+
 test('connecting preserves settings saved while the connection was pending', async () => {
   let finishConnect!: (value: { server: McpServer; auth: { status: 'connected'; browser_opened: boolean } }) => void;
   vi.mocked(connectCodingAgent).mockReturnValue(new Promise((resolve) => { finishConnect = resolve; }));
@@ -397,6 +441,7 @@ test('connecting preserves settings saved while the connection was pending', asy
 test('opening runtime logs starts just one request', async () => {
   vi.mocked(readCodingAgentLogs).mockResolvedValue({ path: 'runtime.log', lines: ['ready for requests'] });
   renderDefaults();
+  fireEvent.click(await screen.findByText('T3 Code 运行环境'));
   fireEvent.click(await screen.findByText('查看日志'));
   expect(await screen.findByText('ready for requests')).toBeVisible();
   expect(readCodingAgentLogs).toHaveBeenCalledOnce();

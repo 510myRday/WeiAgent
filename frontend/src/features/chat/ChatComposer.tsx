@@ -1,5 +1,7 @@
 import {
   forwardRef,
+  lazy,
+  Suspense,
   memo,
   useEffect,
   useImperativeHandle,
@@ -47,6 +49,8 @@ import {
   removeAttachment,
 } from './imageAttachments';
 import { useImageAttachments } from './useImageAttachments';
+const CodingPicker = lazy(() => import('./CodingDelegation').then(module => ({ default: module.CodingPicker })));
+import type { CodingAgentToolConfig, CodingDelegation } from '../../toolTypes';
 import { AttachmentImage } from './AttachmentImage';
 
 export type QueuedChatMessage = {
@@ -99,6 +103,7 @@ interface ChatComposerProps {
   ) => void;
   onSteer: (content: string, attachments: ImageAttachment[]) => void;
   onStop: () => void;
+  codingConfig?: CodingAgentToolConfig;
   shortcutItems?: ComposerShortcutItem[];
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
@@ -114,6 +119,7 @@ interface ChatComposerProps {
 }
 
 export type ChatComposerHandle = {
+  continueCoding: (job: CodingDelegation) => void;
   insertPrompt: (text: string) => void;
   addImageAttachment: (attachment: ImageAttachment) => void;
   restoreQueuedMessage: (message: QueuedChatMessage) => void;
@@ -135,6 +141,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   onSend,
   onSteer,
   onStop,
+  codingConfig,
   shortcutItems = [],
   planMode = false,
   onPlanModeChange,
@@ -204,6 +211,14 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   }
 
   useImperativeHandle(ref, () => ({
+    continueCoding(job) {
+      setShortcutActions(actions => [...actions.filter(a => a.id !== 't3_code_delegate'), {
+        kind: 'builtin_tool', id: 't3_code_delegate', name: t('tools.codingAgent.delegate'),
+        coding: { project: job.project.id, thread: job.thread_id },
+      }]);
+      onPlanModeChange?.(false);
+      inputRef.current?.focus();
+    },
     insertPrompt(text) {
       setDraft((draft) => draft ? `${draft}\n${text}` : text);
       inputRef.current?.focus();
@@ -298,6 +313,10 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
 
   function submitMessage(mode: 'send' | 'steer') {
     if (isModelSavePending || isSavingModel) return;
+    if (planMode && shortcutActions.some(item => item.id === 't3_code_delegate')) {
+      toast.error(t('tools.codingAgent.planBlocked'));
+      return;
+    }
     const content = draft.trim();
     if ((!content && attachments.length === 0) || disabled) return;
     if (attachments.length && !canAttachImages) { onUnsupportedImage(); return; }
@@ -437,6 +456,9 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
             ))}
           </div>
         ) : null}
+        {codingConfig && shortcutActions.map(action => action.id === 't3_code_delegate' && action.kind === 'builtin_tool'
+          ? <Suspense key={action.id} fallback={null}><CodingPicker config={codingConfig} selection={action.coding ?? {}} change={coding => setShortcutActions(actions => actions.map(a => a === action ? { ...a, coding } : a))} /></Suspense>
+          : null)}
         <div className="composer-input-line">
           {goalMode || shortcutActions.length > 0 ? (
             <div ref={shortcutStripRef} className="composer-shortcut-strip" aria-label={t('chat.selectedShortcuts')}>
@@ -562,7 +584,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                           role="menuitem"
                           className={selected ? 'is-selected' : undefined}
                           onClick={() => addShortcut(item)}
-                          disabled={selected}
+                          disabled={selected || (planMode && item.id === 't3_code_delegate')}
                         >
                           <span className="shortcut-menu-kind">{item.kind === 'mcp' ? 'MCP' : item.kind === 'skill' ? 'Skill' : t('chat.tool')}</span>
                           <span>{item.label}</span>

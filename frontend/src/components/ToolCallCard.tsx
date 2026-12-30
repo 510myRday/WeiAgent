@@ -412,6 +412,13 @@ export function ToolCallCard({
   const commandCwd = process?.cwd ?? result?.cwd ?? (typeof args.cwd === 'string' ? args.cwd : undefined);
 
   if (status === 'pending_approval' && onApprove) {
+    if (toolName === 't3_code_config' || toolName === 't3_code_delegate') {
+      return <ToolCardSection className="tool-card--approval tool-card--config">
+        <strong>{t(toolName === 't3_code_config' ? 'tools.codingAgent.agentConfigTitle' : 'tools.codingAgent.delegate')}</strong>
+        <p>{String(args.justification ?? '')}</p>
+        <pre>{String(args.command ?? formatToolArguments(args))}</pre>
+      </ToolCardSection>;
+    }
     return (
       <ToolCardSection className="tool-card--approval tool-card--config">
         <ToolPayload args={args} argumentsText={argumentsText} phase={phase} toolName={toolName} cwd={commandCwd} t={t} />

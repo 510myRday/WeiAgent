@@ -154,6 +154,8 @@ pub enum ChatShortcutKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatShortcutAction {
     pub kind: ChatShortcutKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding: Option<serde_json::Value>,
     pub id: String,
     pub name: String,
 }

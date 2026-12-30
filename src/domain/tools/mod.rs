@@ -501,6 +501,24 @@ impl AgentToolsOverrides {
                         defaults.coding_agent.model.clone()
                     }
                 }),
+                model_options: self.coding_agent.model_options.clone().unwrap_or_else(|| {
+                    let base = &defaults.coding_agent;
+                    if self
+                        .coding_agent
+                        .provider_instance_id
+                        .as_ref()
+                        .is_some_and(|p| p != &base.provider_instance_id)
+                        || self
+                            .coding_agent
+                            .model
+                            .as_ref()
+                            .is_some_and(|m| m != &base.model)
+                    {
+                        Default::default()
+                    } else {
+                        base.model_options.clone()
+                    }
+                }),
                 runtime_mode: self
                     .coding_agent
                     .runtime_mode
@@ -566,6 +584,7 @@ impl AgentToolsOverrides {
                 project_id: Some(config.coding_agent.project_id.clone()),
                 provider_instance_id: Some(config.coding_agent.provider_instance_id.clone()),
                 model: Some(config.coding_agent.model.clone()),
+                model_options: Some(config.coding_agent.model_options.clone()),
                 runtime_mode: Some(config.coding_agent.runtime_mode.clone()),
                 allow_full_access: Some(config.coding_agent.allow_full_access),
                 timeout_seconds: Some(config.coding_agent.timeout_seconds),
@@ -676,6 +695,7 @@ mod tests {
                 project_id: Some(Some("project-a".to_string())),
                 provider_instance_id: Some(Some("codex".to_string())),
                 model: Some(Some("gpt-5".to_string())),
+                model_options: Some(Default::default()),
                 runtime_mode: Some(crate::domain::CodingAgentRuntimeMode::FullAccess),
                 allow_full_access: Some(true),
                 timeout_seconds: Some(180),

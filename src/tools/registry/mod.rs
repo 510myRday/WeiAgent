@@ -37,6 +37,7 @@ pub enum ToolExecutionEvent {
 
 #[derive(Clone)]
 pub struct ToolExecutionContext {
+    pub coding_message_id: Option<Uuid>,
     pub agent_id: Uuid,
     pub conversation_id: Uuid,
     pub call_id: String,
@@ -128,7 +129,9 @@ impl ToolRegistry {
             return ToolResult::Error {
                 // Correct the spelling for the next call without registering or executing an alias.
                 message: if context.tools_config.task_planning.enabled && name == "task_planing" {
-                    format!("Unknown tool. Retry with the exact function name `{TASK_PLANNING_TOOL_NAME}`.")
+                    format!(
+                        "Unknown tool. Retry with the exact function name `{TASK_PLANNING_TOOL_NAME}`."
+                    )
                 } else {
                     format!("Unknown tool: {name}")
                 },
@@ -191,7 +194,11 @@ impl ToolRegistry {
                         ),
                     ),
                     None => (
-                        if has_provided_id { "PlanningIdInvalid" } else { "PlanningRequired" },
+                        if has_provided_id {
+                            "PlanningIdInvalid"
+                        } else {
+                            "PlanningRequired"
+                        },
                         format!(
                             "当前会话没有进行中的计划。请先调用 {TASK_PLANNING_TOOL_NAME}，使用 action=create 创建计划，省略 planning_id。拿到返回的 planning_id 后再重试本次调用。"
                         ),
@@ -430,6 +437,11 @@ pub(super) async fn run_with_approval(
         wait_for_approval_decision(context, &approval_id, decision_rx, &event_sender).await;
     match decision {
         Some(ApprovalDecision::Approve) => {}
+        Some(ApprovalDecision::AlwaysApprove) if runtime == "builtin_t3_code" => {
+            return ToolResult::Rejected {
+                reason: "A one-time confirmation is required for T3 actions".into(),
+            };
+        }
         Some(ApprovalDecision::AlwaysApprove) => {
             if let Err(error) = context
                 .store
@@ -546,7 +558,10 @@ mod tests {
         );
         assert_eq!(
             delegate.function.parameters["properties"]["action"]["enum"],
-            json!(["auto", "new", "continue", "wait", "cancel"])
+            json!([
+                "auto", "new", "continue", "list", "search", "read", "status", "steer", "queue",
+                "wait", "cancel", "fork", "archive"
+            ])
         );
         assert_eq!(
             delegate.function.parameters["properties"]["timeout_seconds"]["maximum"],
@@ -560,7 +575,17 @@ mod tests {
         assert!(config_tool.function.description.contains("T3 Code"));
         assert_eq!(
             config_tool.function.parameters["properties"]["action"]["enum"],
-            json!(["get", "update"])
+            json!([
+                "get",
+                "update",
+                "providers",
+                "models",
+                "projects",
+                "project_read",
+                "project_create",
+                "worktrees",
+                "environment"
+            ])
         );
         assert!(
             config_tool.function.parameters["required"]
@@ -1070,6 +1095,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let store = Arc::new(crate::storage::Store::new(temp_dir.path()).await.unwrap());
         let context = |conversation_id| super::ToolExecutionContext {
+            coding_message_id: None,
             agent_id: Uuid::new_v4(),
             conversation_id,
             call_id: "test-call".to_string(),

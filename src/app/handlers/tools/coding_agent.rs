@@ -15,7 +15,7 @@ use crate::{
     },
     error::{AppError, AppResult},
     tools::registry::coding_agent::{
-        T3_PROVIDER, call_t3_tool, interrupt_status, is_t3_provider, load_capabilities,
+        T3_PROVIDER, call_t3_tool, catalog, interrupt_status, is_t3_provider, resolve_defaults,
     },
 };
 
@@ -46,6 +46,8 @@ pub struct CodingAgentConnection {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodingAgentCapabilitiesQuery {
+    #[serde(alias = "search")]
+    pub model: Option<String>,
     pub mcp_server_id: Uuid,
 }
 
@@ -165,6 +167,60 @@ pub async fn read_coding_agent_connection(
     Ok(Json(Some(CodingAgentConnection { server, auth })))
 }
 
+#[derive(Deserialize)]
+pub struct ReadinessQuery {
+    agent_id: Option<Uuid>,
+}
+pub async fn coding_readiness(
+    State(state): State<AppState>,
+    Query(q): Query<ReadinessQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    use serde_json::json;
+    let config = match q.agent_id {
+        Some(id) => state.store.read_agent_tools_config(id).await?,
+        None => state.store.read_tool_defaults().await?,
+    }
+    .coding_agent;
+    let Some(server) = config.mcp_server_id else {
+        return Ok(Json(json!({"ready":false,"next":"connect"})));
+    };
+    let server = match require_t3_server(&state, server).await {
+        Ok(server) => server,
+        Err(error) => {
+            return Ok(Json(
+                json!({"ready":false,"next":"connect","error":error.to_string()}),
+            ));
+        }
+    };
+    let caps = match catalog::load(&state.mcp_manager, &server, config.model.as_deref()).await {
+        Ok(caps) => caps,
+        Err(error) => {
+            return Ok(Json(
+                json!({"ready":false,"next":"refresh","error":error.to_string()}),
+            ));
+        }
+    };
+    let result = resolve_defaults(&config, &caps);
+    let next = if caps.projects.is_empty() {
+        "project"
+    } else if !caps
+        .providers
+        .iter()
+        .any(|p| p.constraints.is_empty() && !p.models.is_empty())
+    {
+        "provider"
+    } else if result.is_err() {
+        "selection"
+    } else if !config.enabled {
+        "enable"
+    } else {
+        "ready"
+    };
+    Ok(Json(
+        json!({"ready":next=="ready","next":next,"error":result.as_ref().err().map(ToString::to_string),"resolved":result.ok(),"capabilities":caps}),
+    ))
+}
+
 pub async fn read_coding_agent_capabilities(
     State(state): State<AppState>,
     Query(query): Query<CodingAgentCapabilitiesQuery>,
@@ -181,14 +237,30 @@ pub async fn read_coding_agent_capabilities(
         ));
     }
     Ok(Json(
-        load_capabilities(state.mcp_manager.as_ref(), server.id).await?,
+        catalog::load(&state.mcp_manager, &server, query.model.as_deref()).await?,
     ))
+}
+
+#[derive(Deserialize)]
+pub struct RuntimeQuery {
+    #[serde(default)]
+    include_pairing: bool,
 }
 
 pub async fn read_coding_agent_runtime(
     State(state): State<AppState>,
-) -> AppResult<Json<CodingAgentRuntimeStatus>> {
-    Ok(Json(state.coding_agent_runtime.status().await?))
+    Query(query): Query<RuntimeQuery>,
+) -> AppResult<impl axum::response::IntoResponse> {
+    let status = state.coding_agent_runtime.status().await?;
+    let mut response = serde_json::to_value(&status)?;
+    if query.include_pairing {
+        response["t3_code"]["pairing_url"] = serde_json::json!(status.t3_code.pairing_url);
+        response["t3_code"]["pairing_token"] = serde_json::json!(status.t3_code.pairing_token);
+    }
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(response),
+    ))
 }
 
 pub async fn refresh_coding_agent_runtime(
@@ -277,7 +349,7 @@ pub async fn create_coding_agent_project(
             "project workspace root must be an absolute path".to_string(),
         ));
     }
-    call_t3_tool(
+    let created = call_t3_tool(
         state.mcp_manager.as_ref(),
         server.id,
         "t3_project_create",
@@ -289,9 +361,12 @@ pub async fn create_coding_agent_project(
     )
     .await
     .map_err(|error| AppError::Process(format!("failed to create T3 project: {error}")))?;
-    Ok(Json(
-        load_capabilities(state.mcp_manager.as_ref(), server.id).await?,
-    ))
+    let mut caps = catalog::load(&state.mcp_manager, &server, None).await?;
+    // Identify the result by the returned id even if T3 normalizes its path.
+    if let Some(project) = caps.projects.iter_mut().find(|p| p.id == created["id"]) {
+        project.workspace_root = Some(workspace_root.to_owned());
+    }
+    Ok(Json(caps))
 }
 
 pub async fn list_coding_agent_threads(
@@ -362,10 +437,13 @@ pub async fn list_coding_agent_threads(
                         .get("runtimeMode")
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_string),
-                    link: item
-                        .get("link")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string),
+                    link: item["link"].as_str().and_then(|raw| {
+                        crate::app::delegations::thread_link(
+                            &server,
+                            raw,
+                            item["threadId"].as_str()?,
+                        )
+                    }),
                     updated_at: item
                         .get("updatedAt")
                         .and_then(serde_json::Value::as_str)

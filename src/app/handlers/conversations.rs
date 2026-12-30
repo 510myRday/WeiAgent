@@ -563,6 +563,16 @@ pub(crate) async fn start_agent_run(
     start_agent_run_inner(state, conversation_id, request, trigger, false).await
 }
 
+pub(crate) async fn start_coding_summary(
+    state: AppState,
+    note: ChatMessage,
+    prompt: String,
+) -> AppResult<AgentRun> {
+    let mut request = crate::app::groups::request(prompt);
+    request.stream = true;
+    start_agent_run_inner(state, note.conversation_id, request, Some(note), true).await
+}
+
 pub(crate) async fn start_text_chat(
     state: AppState,
     conversation_id: Uuid,

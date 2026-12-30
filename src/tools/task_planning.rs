@@ -570,6 +570,7 @@ mod tests {
     fn context(store: Arc<Store>, conversation_id: Uuid) -> ToolExecutionContext {
         let logger = Arc::new(crate::storage::LlmLogger::new(&store.data_dir, false).unwrap());
         ToolExecutionContext {
+            coding_message_id: None,
             agent_id: Uuid::new_v4(),
             conversation_id,
             call_id: "task-planning-test".to_string(),

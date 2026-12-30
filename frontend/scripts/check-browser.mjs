@@ -882,6 +882,219 @@ async function checkTypography(browser, url, language) {
   }
 }
 
+async function checkCodingDelegation(browser, url, language) {
+  const data = fixtures(language);
+  const base = '/api/tools/coding-agent/';
+  const server = {
+    id: 'server-t3', name: 'T3 Code', enabled: true, provider: 't3code', status: 'ready', last_synced_at: time,
+    tools: ['orchestrator_capabilities', 't3_thread_transfer', 't3_attachment_prepare_upload', 'pull_request_merge'].map(name => ({ name })),
+    transport: { type: 'streamable_http', url: 'http://127.0.0.1:3773/mcp' },
+  };
+  const auth = { status: 'connected' };
+  const project = { id: 'repo', title: 'Alpha', workspace_root: '/work/alpha' };
+  const capabilities = {
+    projects: [project], runtime_mode: 'approval-required',
+    providers_url: 'http://127.0.0.1:3773/settings/providers',
+    providers: [{
+      provider_instance_id: 'codex', driver_kind: 'codex', display_name: 'Codex',
+      runtime_modes: ['approval-required'], models: [
+        { id: 'standard', options: [{ id: 'effort', values: ['low', 'high'] }] }, { id: 'fast' },
+        ...Array.from({ length: 7 }, (_, i) => ({ id: 'legacy-' + i })),
+      ],
+    }, {
+      provider_instance_id: 'work + team', driver_kind: 'codex', display_name: 'Work',
+      runtime_modes: ['approval-required'], models: [{ id: 'work-model' }],
+    }],
+  };
+  const selection = { instanceId: 'codex', model: 'standard' };
+  const config = structuredClone(tools);
+  Object.assign(config.coding_agent, {
+    enabled: true, mcp_server_id: server.id, project_id: project.id, provider_instance_id: 'codex', model: 'standard',
+  });
+  const enabled = language === 'en';
+  data.set('/api/tools/defaults', { ...config, coding_agent: { ...config.coding_agent, enabled } });
+  data.set('/api/agents/a/tools-config', { ...data.get('/api/agents/a/tools-config'), effective: config, defaults: config });
+  data.set('/api/agents', [{ ...agent, model_provider_id: 'local', model_id: 'demo' }]);
+  data.set('/api/model-providers', [{
+    id: 'local', name: 'Example', provider_type: 'openai_compatible',
+    models: ['demo'], model_configs: [], base_url: 'https://example.invalid',
+  }]);
+  data.set('/api/tools/mcp/server-t3/auth', auth);
+  data.set(base + 'connection', { server, auth });
+  data.set(base + 'capabilities', capabilities);
+  data.set(base + 'readiness', { ready: enabled, next: enabled ? 'ready' : 'enable', capabilities, resolved: { project, selection } });
+  data.set(base + 'runtime', {
+    supported: true,
+    providers: [
+      {
+        display_name: 'Codex', driver_kind: 'codex', installed: true, version: 'codex-cli 0.177.1',
+        executable: '/Users/example/.local/bin/codex', source: 'path', login_state: 'signed_in',
+        login_supported: true, logout_supported: true, install_supported: true,
+      },
+      ...['Claude Code', 'OpenCode', 'Gemini CLI', 'Kiro', 'Cursor', 'Muse'].map(name => ({
+        display_name: name, driver_kind: name.split(' ')[0].toLowerCase(), installed: false,
+        login_state: 'not_installed', install_supported: true, install_hint: 'npm install -g example',
+      })),
+    ],
+    t3_code: {
+      installed: true, running: true, managed: false, pid: null, version: 't3 v0.1.15',
+      latest_version: 'v0.1.18', update_available: true, executable: '/Users/example/.local/bin/t3',
+      mcp_url: server.transport.url, web_url: 'http://127.0.0.1:3773', log_path: '/tmp/t3.log',
+    },
+  });
+  data.set(base + 'logs', { path: '/tmp/t3.log', lines: ['T3 Code server is ready.'] });
+  const task = {
+    id: 'job', message_id: '78', conversation_id: 'example', title: 'Test login', project, selection,
+    runtime_mode: 'approval-required', status: 'needs_input', thread_id: 'thread', updated_at: time, revision: 1,
+    requests: [{ requestId: 'r', questions: [{ id: 'q', question: 'Which login?', options: [{ label: 'Email' }] }] }],
+  };
+  const jobs = '/api/conversations/example/delegations';
+  data.set(jobs, [task]);
+  data.set(base + 'delegations', [task]);
+  const transcript = structuredClone(messages);
+  Object.assign(transcript.at(-2), { role: 'user', content: 'Delegate to Codex' });
+  data.set('/api/conversations/example/messages/page', { messages: transcript, has_more: false });
+  const answers = [];
+  const { page, errors } = await mockPage(browser, url, 1440, data, (method, path, body) => {
+    if (method === 'POST' && path === jobs + '/job/answer') {
+      answers.push(body);
+      Object.assign(task, { requests: [], status: 'running', revision: 2 });
+      return task;
+    }
+  });
+  try {
+    await page.addInitScript((theme) => localStorage.setItem('weiagent-theme', theme), language === 'en' ? 'light' : 'dark');
+    await page.goto(url + '#page=tools&view=main');
+    await page.locator('.tools-nav button').filter({ hasText: 'T3 Code' }).first().click();
+    const effort = page.locator('#model-option-effort');
+    const effortName = language === 'zh' ? '思考等级' : 'Reasoning effort';
+    await effort.waitFor();
+    assert.equal(await effort.evaluate(el => el.labels[0].textContent), effortName);
+    assert.equal(await effort.locator('option').last().textContent(), language === 'zh' ? '高' : 'High');
+    const advanced = page.locator('.coding-agent-technical-details > summary');
+    assert(await advanced.locator('.show-advanced').isVisible());
+    assert(!await page.locator('#coding-agent-timeout').isVisible());
+    await advanced.press('Enter');
+    assert(await advanced.locator('.hide-advanced').isVisible());
+    await advanced.press('Space');
+    assert(await effort.isVisible());
+    const assertModelLink = async (instance) => {
+      await page.evaluate(() => { globalThis.open = (url) => { globalThis.lastModelSettings = url; }; });
+      await page.locator('.coding-model button').click();
+      const link = new URL(await page.evaluate(() => globalThis.lastModelSettings));
+      assert.equal(link.origin + link.pathname, capabilities.providers_url);
+      assert.equal(link.searchParams.get('instanceId'), instance);
+    };
+    await assertModelLink('codex');
+    assert.equal(await page.locator('.coding-agent-settings-form input[type=search]').count(), 0);
+    assert.equal(await page.locator('#coding-agent-model option').count(), 10);
+    if (enabled) await page.locator('.coding-status .is-ready').waitFor();
+    for (const summary of await page.locator('.coding-agent-settings-form > details > summary, .coding-agent-execution-card details > summary').all()) {
+      await summary.click();
+    }
+    const runtime = page.locator('.coding-agent-runtime-card');
+    await runtime.locator('[aria-controls="coding-runtime-details"]').click();
+    await runtime.locator('.coding-agent-checklist summary').click();
+    const done = enabled ? 7 : 6;
+    await runtime.locator('.coding-agent-checklist-progress').filter({ hasText: done + '/7' }).waitFor();
+    assert.equal(await runtime.locator('.coding-agent-checklist-item.is-done').count(), done);
+    assert.equal(await runtime.locator('.coding-runtime-details dt:visible').count(), 2);
+    assert((await runtime.boundingBox()).height < 350, 'Expanded runtime details and checklist should fit in 350px on desktop');
+    const logs = runtime.locator('.coding-runtime-toolbar .coding-agent-action-group button[aria-expanded]');
+    await logs.click();
+    await runtime.locator('.coding-agent-log-panel pre').filter({ hasText: 'server is ready' }).waitFor();
+    await logs.click();
+    await runtime.locator('.coding-agent-log-panel').waitFor({ state: 'hidden' });
+    const mcp = page.locator('.coding-agent-tool-details');
+    await mcp.locator('summary').click();
+    const filters = mcp.locator('button');
+    for (const [index, count] of [4, 2, 1, 1].entries()) {
+      await filters.nth(index).click();
+      assert.equal(await mcp.locator('li').count(), count);
+    }
+    await filters.first().click();
+    const functions = page.locator('.coding-agent-function-details');
+    await functions.locator(':scope > summary').click();
+    assert.equal(await functions.locator('.coding-agent-function-item').count(), 2);
+    for (const params of await functions.locator('.coding-function-arguments summary').all()) await params.click();
+    const clients = page.locator('.coding-agent-providers-card');
+    const rows = clients.locator('.coding-agent-provider-row');
+    const toggleClients = clients.locator('.coding-agent-provider-filter button');
+    const details = rows.first().locator('button[aria-controls]');
+    assert.equal(await rows.count(), 1);
+    const layout = await clients.evaluate(card => {
+      const rect = selector => card.querySelector('.coding-agent-provider-' + selector).getBoundingClientRect();
+      const main = rect('main');
+      const actions = rect('actions');
+      return {
+        introGap: rect('row').y - rect('intro').bottom,
+        alignment: Math.abs((main.y + main.height / 2) - (actions.y + actions.height / 2)),
+        footerGap: rect('filter').y - rect('row').bottom,
+      };
+    });
+    assert(Object.values(layout).every(n => Math.abs(n) < 2), JSON.stringify(layout));
+    await details.click();
+    await clients.locator('.coding-agent-provider-path-row').waitFor();
+    await toggleClients.click();
+    assert.equal(await rows.count(), 7);
+    await page.locator('.delegation-card form').waitFor();
+    assert.equal(await page.locator('#model-option-effort option').count(), 3);
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 900 });
+      const [modelBox, effortBox, modeBox, timeoutBox, unitBox] = await Promise.all([
+        page.locator('#coding-agent-model'), effort, page.locator('#coding-agent-runtime-mode'),
+        page.locator('.coding-agent-execution-card .timeout-input'), page.locator('#coding-agent-seconds'),
+      ].map(field => field.boundingBox()));
+      assert(modelBox.y < effortBox.y && effortBox.y < modeBox.y, 'Reasoning effort should follow the model at ' + width);
+      const header = await advanced.boundingBox();
+      const rows = await page.locator('.coding-agent-technical-details > .setting-row').all();
+      for (const row of rows) {
+        const box = await row.boundingBox();
+        const left = box.x - header.x;
+        const right = header.x + header.width - box.x - box.width;
+        assert(left >= 8 && Math.abs(left - right) < 1, 'Advanced rows should be inset evenly at ' + width);
+      }
+      const unitInset = timeoutBox.x + timeoutBox.width - unitBox.x - unitBox.width;
+      assert(unitInset >= 0 && unitInset <= 16, 'Timeout unit should align to the right at ' + width);
+      const recent = page.locator('.coding-agent-runtime-card + .coding-agent-projects-card');
+      const [runtimeBox, recentBox] = await Promise.all([runtime.boundingBox(), recent.boundingBox()]);
+      assert(runtimeBox.y + runtimeBox.height <= recentBox.y, 'Runtime should precede recent tasks at ' + width);
+      const overflow = await page.locator('.coding-agent-settings-form').evaluate((form) =>
+        [...form.querySelectorAll('div,button,summary,select,input,fieldset')].filter(node => {
+          const box = node.getBoundingClientRect();
+          return box.width && (box.left < -1 || box.right > globalThis.innerWidth + 1 || node.scrollWidth > node.clientWidth + 2);
+        }).map(node => node.className || node.id || node.tagName));
+      assert.deepEqual(overflow, [], 'Coding agent settings at ' + width + ' ' + language);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await toggleClients.click();
+    assert.equal(await rows.count(), 1);
+    await details.click();
+    assert.equal(await clients.locator('.coding-agent-provider-path-row').isVisible(), false);
+    await page.goto(url + '?delegation#page=chat&agent=a&view=main');
+    await page.locator('.delegation-card input[type=radio]').check();
+    await page.locator('.delegation-card button[type=submit]').click();
+    await page.locator('.delegation-card form').waitFor({ state: 'detached' });
+    assert.deepEqual(answers, [{ request_id: 'r', answers: { q: 'Email' } }]);
+    await page.locator('.shortcut-control button:visible').first().click();
+    await page.locator('.shortcut-menu button').first().click();
+    const chatEffort = page.locator('.coding-picker').getByLabel(effortName);
+    await chatEffort.waitFor();
+    await page.locator('.coding-picker select').nth(2).selectOption('fast');
+    assert.equal(await chatEffort.count(), 0);
+    assert.equal(await page.locator('.coding-picker input[type=search]').count(), 0);
+    assert.equal(await page.locator('.coding-picker .coding-model option').count(), 10);
+    await page.locator('.coding-picker select').nth(1).selectOption('work + team');
+    await assertModelLink('work + team');
+    assert.equal(await page.locator('.coding-picker .coding-model option').count(), 2);
+    assert.equal(config.coding_agent.model, 'standard');
+    assert.deepEqual(errors, []);
+    console.log('Coding delegation, questions and layout passed (' + language + ')');
+  } finally {
+    await page.close();
+  }
+}
+
 // Do not start the development proxy or read local application settings.
 const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } });
 try {
@@ -900,6 +1113,8 @@ try {
       checkSubscriptionPlan(browser, url, 1360),
       checkSubscriptionPlan(browser, url, 390),
       checkShortcuts(browser, url),
+      checkCodingDelegation(browser, url, 'zh'),
+      checkCodingDelegation(browser, url, 'en'),
     ]);
   } finally {
     await browser.close();

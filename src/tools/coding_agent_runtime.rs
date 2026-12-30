@@ -498,7 +498,16 @@ impl CodingAgentRuntimeManager {
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
-            .map(|line| line.replace('\r', ""))
+            .map(|line| {
+                if line.contains("#token=")
+                    || line.contains("Token:")
+                    || line.contains("Pairing URL:")
+                {
+                    "[redacted]".into()
+                } else {
+                    line.replace('\r', "")
+                }
+            })
             .collect();
         Ok(CodingAgentLogTail {
             path: path_display,
@@ -632,6 +641,7 @@ impl CodingAgentRuntimeManager {
             last_error,
             latest_version,
             update_available,
+            pairing_available: pairing_url.is_some() || pairing_token.is_some(),
             pairing_url,
             pairing_token,
             install_supported: matches!(std::env::consts::OS, "macos" | "linux" | "windows"),

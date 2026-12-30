@@ -511,6 +511,16 @@ fn migrate_coding_agent_settings(conn: &Connection) -> AppResult<()> {
             PRIMARY KEY (scope_type, scope_id)
         ) WITHOUT ROWID;
 
+        CREATE TABLE IF NOT EXISTS coding_delegations (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            message_id TEXT NOT NULL UNIQUE,
+            pending INTEGER NOT NULL,
+            data TEXT NOT NULL CHECK(json_valid(data)),
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS coding_jobs_pending ON coding_delegations(pending,created_at);
+        CREATE INDEX IF NOT EXISTS coding_jobs_conversation ON coding_delegations(conversation_id,created_at DESC);
         CREATE TABLE IF NOT EXISTS coding_agent_threads (
             conversation_id TEXT NOT NULL CHECK (length(conversation_id) = 36),
             mcp_server_id TEXT NOT NULL CHECK (length(mcp_server_id) = 36),

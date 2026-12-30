@@ -30,6 +30,7 @@
 @import './features/chat/messages.css' layer(features);
 @import './features/chat/markdown.css' layer(features);
 @import './features/chat/composer.css' layer(features);
+@import './features/chat/delegation.css' layer(features);
 @import './features/chat/shell.css' layer(features);
 @import './features/chat/shortcuts.css' layer(features);
 @import './features/chat/plan-mode.css' layer(features);

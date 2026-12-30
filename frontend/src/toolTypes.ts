@@ -122,7 +122,33 @@ export type WebSearchKeyDeleteResponse = {
 
 export type CodingAgentRuntimeMode = 'approval-required' | 'full-access';
 
+export type ModelOptions = Record<string, string | number | boolean>;
+export type CodingSelection = {
+  project?: string;
+  provider?: string;
+  model?: string;
+  thread?: string;
+  runtime_mode?: CodingAgentRuntimeMode;
+  model_options?: ModelOptions;
+};
+export type CodingQuestion = {
+  id: string; header: string; question: string; multiSelect?: boolean; allowCustomAnswer?: boolean;
+  required?: boolean; initialAnswer?: string; minSelections?: number;
+  options: { label: string; value?: string; description: string; preview?: string }[];
+};
+export type CodingDelegation = {
+  id: string; conversation_id: string; agent_id: string; message_id: string; notice_id?: string; title: string; task: string;
+  project: CodingAgentProject; selection: { instanceId: string; model: string }; runtime_mode: string;
+  thread_id?: string; run_id?: string; link?: string; status: string; progress?: string; result?: string;
+  error?: string; created_at: string; updated_at: string; notified: boolean; revision: number;
+  requests: { requestId: string; questions: CodingQuestion[] }[];
+};
+export type CodingReadiness = {
+  ready: boolean; next: string; error?: string; capabilities?: CodingAgentCapabilities;
+  resolved?: { project: CodingAgentProject; selection: { instanceId: string; model: string } };
+};
 export type CodingAgentToolConfig = {
+  model_options?: ModelOptions;
   enabled: boolean;
   mcp_server_id?: string | null;
   project_id?: string | null;
@@ -134,6 +160,7 @@ export type CodingAgentToolConfig = {
 };
 
 export type CodingAgentToolOverrides = {
+  model_options?: ModelOptions;
   enabled?: boolean;
   mcp_server_id?: string | null;
   project_id?: string | null;
@@ -151,11 +178,15 @@ export type CodingAgentProject = {
 };
 
 export type CodingAgentModel = {
+  favorite?: boolean;
+  options?: { id: string; values: (string | number | boolean)[]; default?: string | number | boolean }[];
   id: string;
   label?: string | null;
 };
 
 export type CodingAgentProvider = {
+  constraints?: string[];
+  omitted_models?: number;
   provider_instance_id: string;
   driver_kind: string;
   display_name?: string | null;
@@ -166,6 +197,7 @@ export type CodingAgentProvider = {
 };
 
 export type CodingAgentCapabilities = {
+  providers_url?: string | null;
   projects: CodingAgentProject[];
   providers: CodingAgentProvider[];
   inherited_provider_instance_id?: string | null;
@@ -197,6 +229,7 @@ export type T3CodeRuntimeStatus = {
   /** True when the installed version is older than the latest release. */
   update_available?: boolean;
   /** One-time browser pairing URL printed by T3 Code when it starts. */
+  pairing_available?: boolean;
   pairing_url?: string | null;
   /** One-time browser pairing token printed by T3 Code when it starts. */
   pairing_token?: string | null;

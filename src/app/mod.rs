@@ -3,6 +3,7 @@ mod attachments;
 pub(crate) mod channels;
 mod chat;
 pub(crate) mod context_compress;
+pub(crate) mod delegations;
 pub(crate) mod groups;
 pub mod handlers;
 mod router;

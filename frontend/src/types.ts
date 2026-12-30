@@ -282,6 +282,7 @@ export type ChatToolCall = {
 export type ChatShortcutKind = 'mcp' | 'skill' | 'builtin_tool';
 
 export type ChatShortcutAction = {
+  coding?: import('./toolTypes').CodingSelection;
   kind: ChatShortcutKind;
   id: string;
   name: string;

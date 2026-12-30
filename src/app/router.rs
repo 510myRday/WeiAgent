@@ -1,3 +1,4 @@
+use crate::app::delegations;
 use axum::{
     Router,
     extract::DefaultBodyLimit,
@@ -396,6 +397,30 @@ fn api_router(security: std::sync::Arc<crate::app::ApiSecurity>) -> Router<AppSt
         .route(
             "/api/tools/defaults",
             get(tools::read_tool_defaults).put(tools::update_tool_defaults),
+        )
+        .route(
+            "/api/tools/coding-agent/readiness",
+            get(tools::coding_readiness),
+        )
+        .route(
+            "/api/tools/coding-agent/delegations",
+            get(delegations::recent),
+        )
+        .route(
+            "/api/conversations/{id}/delegations",
+            get(delegations::list),
+        )
+        .route(
+            "/api/conversations/{id}/delegations/{job}",
+            get(delegations::detail),
+        )
+        .route(
+            "/api/conversations/{id}/delegations/{job}/answer",
+            post(delegations::answer),
+        )
+        .route(
+            "/api/conversations/{id}/delegations/{job}/stop",
+            post(delegations::stop),
         )
         .route(
             "/api/tools/coding-agent/connect",

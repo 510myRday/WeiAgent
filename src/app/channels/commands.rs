@@ -542,6 +542,7 @@ pub async fn request(
                 }
             };
             request.shortcut_actions = vec![ChatShortcutAction {
+                coding: None,
                 kind,
                 id,
                 name: label,

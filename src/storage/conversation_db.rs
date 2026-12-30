@@ -306,6 +306,7 @@ fn parse_legacy_shortcut_line(line: &str) -> Option<ChatShortcutAction> {
     PREFIXES.iter().find_map(|(prefix, suffix, kind)| {
         let name = line.strip_prefix(prefix)?.strip_suffix(suffix)?.trim();
         (!name.is_empty()).then(|| ChatShortcutAction {
+            coding: None,
             kind: kind.clone(),
             id: name.to_string(),
             name: name.to_string(),

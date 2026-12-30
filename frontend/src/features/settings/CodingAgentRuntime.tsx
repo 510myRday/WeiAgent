@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AlertCircle, Check, CircleCheck, CircleOff, Copy, Cpu, Download, ExternalLink, FolderOpen, KeyRound, Link2, ListChecks, LogOut, Package, Play, RefreshCw, ShieldCheck, Square, Terminal } from 'lucide-react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { AlertCircle, Check, ChevronDown, ChevronUp, CircleCheck, CircleOff, Copy, Cpu, Download, ExternalLink, FolderOpen, KeyRound, ListChecks, LogOut, Package, Play, RefreshCw, ShieldCheck, Square, Terminal } from 'lucide-react';
 import { Button, IconButton } from '../../components/ui';
 import { useClipboard } from '../../hooks/useClipboard';
 import { pollWhileVisible } from '../../hooks/usePolling';
@@ -44,24 +44,61 @@ const providerActions = {
 };
 
 type Props = {
+  children: ReactNode;
   enabled: boolean;
+  onStatus: (value: CodingAgentRuntimeStatus) => void;
+  onRefresh: () => void;
+  setupRef: Ref<() => void>;
+  onStarted: () => void;
   activeServer?: McpServer;
   capabilities: CodingAgentCapabilities | null;
   authState: McpAuthState | null;
 };
 
-export function CodingAgentRuntime({ enabled, activeServer, capabilities, authState }: Props) {
+export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, onRefresh, enabled, activeServer, capabilities, authState }: Props) {
   const { t } = useI18n();
   const pairingTokenClipboard = useClipboard();
   const pairingUrlClipboard = useClipboard();
   const [runtime, setRuntime] = useState<CodingAgentRuntimeStatus | null>(null);
+  const [pairing, setPairing] = useState<CodingAgentRuntimeStatus['t3_code']>();
+  const revealId = useRef(0);
+  function hidePairing() {
+    ++revealId.current;
+    setPairing(undefined);
+  }
+  async function revealPairing() {
+    const id = ++revealId.current;
+    try {
+      const response = await readCodingAgentRuntime(true);
+      if (id === revealId.current) setPairing(response.t3_code);
+    } catch (cause) {
+      setRuntimeError(String(cause));
+    }
+  }
+  useEffect(() => hidePairing(), [runtime?.t3_code.pid, runtime?.t3_code.running]);
+  const prev = useRef<CodingAgentRuntimeStatus | null>(null);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  useEffect(() => {
+    if (!runtime) return;
+    onStatus(runtime);
+    const last = prev.current;
+    prev.current = runtime;
+    if (last && (last.t3_code.running !== runtime.t3_code.running
+      || (last.operation?.in_progress && !runtime.operation?.in_progress)
+      || last.providers.map(p => p.login_state).join() !== runtime.providers.map(p => p.login_state).join())) {
+      onRefreshRef.current();
+    }
+  }, [runtime, onStatus]);
   const [runtimeLoading, setRuntimeLoading] = useState(true);
   const [runtimeAction, setRuntimeAction] = useState('');
   const [actionError, setRuntimeError] = useState('');
   const [runtimeLogs, setRuntimeLogs] = useState<CodingAgentLogTail | null>(null);
+  const [detailsVisible, setDetailsVisible] = useState(false);
   const [logsVisible, setLogsVisible] = useState(false);
   const [providerAction, setProviderAction] = useState('');
   const [showAllProviders, setShowAllProviders] = useState(false);
+  const [expandedProvider, setExpandedProvider] = useState('');
   const visibleProviders = runtime?.providers.filter((provider) => (
     showAllProviders || provider.installed || provider.login_state === 'signed_in'
   )) ?? [];
@@ -105,7 +142,7 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
     return () => { disposed = true; stop(); };
   }, [logInterval, logPath, logsVisible, t]);
 
-  async function runAction(request: () => Promise<CodingAgentRuntimeStatus>) {
+  const runAction = useCallback(async (request: () => Promise<CodingAgentRuntimeStatus>) => {
     setRuntimeError('');
     try {
       setRuntime(await request());
@@ -116,7 +153,7 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
       setRuntimeAction('');
       setProviderAction('');
     }
-  }
+  }, [t]);
 
   function handleRuntimeAction(action: keyof typeof runtimeActions) {
     if (operationBusy) return;
@@ -126,6 +163,30 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
     setRuntimeAction(action);
     return runAction(runtimeActions[action]);
   }
+
+  const setupPending = useRef(false);
+  const started = useRef(onStarted);
+  started.current = onStarted;
+  useImperativeHandle(setupRef, () => () => {
+    if (operationBusy || !runtime) return;
+    if (!runtime.t3_code.installed && !window.confirm(t('tools.codingAgent.runtimeInstallConfirm'))) return;
+    setupPending.current = true;
+    const action = runtime.t3_code.installed ? 'start' : 'install';
+    setRuntimeAction(action);
+    void runAction(runtimeActions[action]);
+  });
+  useEffect(() => {
+    if (!setupPending.current || runtimeAction || !runtime || runtime.operation?.in_progress) return;
+    if (actionError || runtime.operation?.error || !runtime.t3_code.installed) {
+      setupPending.current = false;
+    } else if (runtime.t3_code.running) {
+      setupPending.current = false;
+      started.current();
+    } else {
+      setRuntimeAction('start');
+      void runAction(runtimeActions.start);
+    }
+  }, [runtime, runtimeAction, actionError, runAction]);
 
   function handleProviderAction(action: keyof typeof providerActions, provider: CodingAgentVendorStatus) {
     if (operationBusy) return;
@@ -196,221 +257,167 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
     },
     {
       label: t('tools.codingAgent.runtimeStepProvider'),
-      done: (capabilities?.providers.length ?? 0) > 0
-        || (runtime?.providers ?? []).some((provider) => provider.login_state === 'signed_in'),
+      done: Boolean(capabilities?.providers.some(p => !p.constraints?.length && p.models.length)),
     },
     { label: t('tools.codingAgent.runtimeStepProject'), done: (capabilities?.projects.length ?? 0) > 0 },
     { label: t('tools.codingAgent.runtimeStepEnabled'), done: enabled },
   ];
-  const completedStepCount = onboardingSteps.filter((step) => step.done).length;
+  const pendingSteps = onboardingSteps.filter(step => !step.done);
+  const completedStepCount = onboardingSteps.length - pendingSteps.length;
+  const owner = t3?.running ? t(t3.managed ? 'tools.codingAgent.runtimeManaged' : 'tools.codingAgent.runtimeExternal') : null;
+  const version = t3?.version?.replace(/^t3\s+/i, '');
+  const latest = t3?.latest_version?.replace(/^t3\s+/i, '');
 
   return (
     <>
-      <section className="settings-card basic-settings-card coding-agent-runtime-card">
-        <div className="card-header">
-          <div className="settings-section-title">
-            <h3><span className="mcp-auth-heading"><Cpu size={17} />{t('tools.codingAgent.runtimeTitle')}</span></h3>
-            <p>{t('tools.codingAgent.runtimeDesc')}</p>
-          </div>
-          <strong className={`mcp-status mcp-status-${t3?.running ? 'ready' : t3?.installed ? 'offline' : 'unknown'}`}>
-            {t3?.running ? <CircleCheck size={15} /> : <CircleOff size={15} />}
-            {runtimeState}
-          </strong>
-        </div>
+      <details className="settings-card basic-settings-card coding-agent-runtime-card coding-agent-collapsible-card" onToggle={event => { if (!event.currentTarget.open) { hidePairing(); setLogsVisible(false); } }}>
+        <summary className="coding-agent-card-summary">
+          <Cpu size={17} /><strong>{t('tools.codingAgent.runtimeTitle')}</strong>
+          <span className={`coding-agent-chip ${t3?.running ? 'is-ok' : 'is-muted'}`}>{runtimeState}</span>
+          {owner && <span className="coding-runtime-owner">{owner}</span>}
+        </summary>
         <div className="card-body">
-          {runtimeLoading && !runtime ? (
-            <p className="muted"><RefreshCw size={14} className="is-spinning" /> {t('tools.codingAgent.runtimeRefreshing')}</p>
-          ) : null}
-          {runtime && !runtime.supported ? <p className="mcp-error-line"><AlertCircle size={15} />{t('tools.codingAgent.runtimeUnsupported')}</p> : null}
-          {t3 ? (
-            <>
-            <div className="mcp-summary-grid coding-agent-runtime-summary">
-              <div className="mcp-summary-item">
-                <span>{t('tools.codingAgent.runtimeStatus')}</span>
-                <strong>
-                  {runtimeState}
-                  {t3.running ? ` · ${t3.managed ? t('tools.codingAgent.runtimeManaged') : t('tools.codingAgent.runtimeExternal')}` : ''}
-                </strong>
+          {runtime && !runtime.supported && <p className="mcp-error-line"><AlertCircle size={15} />{t('tools.codingAgent.runtimeUnsupported')}</p>}
+          {t3 && (
+            <div className="coding-agent-runtime-summary">
+              <div className="coding-runtime-versions">
+                {version && <span>{t('tools.codingAgent.runtimeVersion')} <strong>{version}</strong></span>}
+                {latest && latest !== version && <span>{t('tools.codingAgent.runtimeAvailableVersion')} <strong>{latest}</strong></span>}
               </div>
-              <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimeVersion')}</span><strong>{t3.version || '—'}</strong></div>
-              <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimeAvailableVersion')}</span><strong>{t3.latest_version || '—'}</strong></div>
-            </div>
-            <details className="coding-agent-technical-details">
-              <summary>{t('tools.codingAgent.runtimeTechnicalDetails')}</summary>
-              <div className="coding-agent-technical-grid">
-                <div className="mcp-summary-item coding-agent-runtime-summary__path">
-                  <span>{t('tools.codingAgent.runtimePath')}</span>
-                  <strong className="coding-agent-path" title={t3.executable || undefined}>{t3.executable || '—'}</strong>
-                </div>
-                <div className="mcp-summary-item"><span>{t('tools.codingAgent.runtimePid')}</span><strong>{t3.pid ?? '—'}</strong></div>
-                <div className="mcp-summary-item"><span>{t('tools.codingAgent.mcpUrl')}</span><strong className="coding-agent-path">{t3.mcp_url}</strong></div>
-              </div>
-            </details>
-            </>
-          ) : null}
-          {t3?.pairing_token || t3?.pairing_url ? (
-            <details className="coding-agent-pairing" open>
-              <summary className="coding-agent-pairing__summary">
-                <KeyRound size={15} />
-                <strong>{t('tools.codingAgent.pairingTitle')}</strong>
-                <span>{t('tools.codingAgent.pairingDesc')}</span>
-              </summary>
-              <div className="coding-agent-pairing__body">
-                <code className="coding-agent-pairing__token" title={t3.pairing_token ?? undefined}>
-                  {t3.pairing_token || '—'}
-                </code>
-                <div className="coding-agent-pairing__actions">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={!t3.pairing_token}
-                    onClick={() => void pairingTokenClipboard.copy(t3.pairing_token ?? '')}
-                    icon={pairingTokenClipboard.copied ? <Check size={14} /> : <Copy size={14} />}
-                  >
-                    {pairingTokenClipboard.copied
-                      ? t('tools.codingAgent.pairingCopied')
-                      : t('tools.codingAgent.pairingCopyToken')}
-                  </Button>
-                  {t3.pairing_url ? (
+              <div className="coding-agent-action-group">
+                {!t3?.installed ? (
+                  <>
                     <Button
-                      type="button"
                       size="sm"
-                      onClick={() => openT3(t3.pairing_url ?? '')}
-                      icon={<ExternalLink size={14} />}
+                      variant="primary"
+                      onClick={() => void handleRuntimeAction('install')}
+                      disabled={operationBusy || !runtime?.supported || runtime?.t3_code.install_supported === false}
+                      icon={operationBusy ? <RefreshCw size={15} className="is-spinning" /> : <Download size={15} />}
                     >
-                      {t('tools.codingAgent.pairingOpen')}
+                      {runtimeAction === 'install' ? t('tools.codingAgent.runtimeInstalling') : t('tools.codingAgent.runtimeInstall')}
                     </Button>
-                  ) : null}
-                  {t3.pairing_url ? (
-                    <IconButton
-                      type="button"
-                      variant="ghost"
+                    <Button
                       size="sm"
-                      onClick={() => void pairingUrlClipboard.copy(t3.pairing_url ?? '')}
-                      label={pairingUrlClipboard.copied
-                        ? t('tools.codingAgent.pairingCopied')
-                        : t('tools.codingAgent.pairingCopyUrl')}
+                      variant="secondary"
+                      onClick={() => openT3('https://t3.codes/download')}
+                      icon={<ExternalLink size={15} />}
                     >
-                      {pairingUrlClipboard.copied ? <Check size={15} /> : <Copy size={15} />}
-                    </IconButton>
-                  ) : null}
-                </div>
+                      {t('tools.codingAgent.runtimeDownloadApp')}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    {t3.running && t3.managed ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => void handleRuntimeAction('stop')}
+                        disabled={operationBusy}
+                        icon={runtimeAction === 'stop' ? <RefreshCw size={15} className="is-spinning" /> : <Square size={14} />}
+                      >
+                        {runtimeAction === 'stop' ? t('tools.codingAgent.runtimeStopping') : t('tools.codingAgent.runtimeStop')}
+                      </Button>
+                    ) : !t3.running ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => void handleRuntimeAction('start')}
+                        disabled={operationBusy}
+                        icon={runtimeAction === 'start' ? <RefreshCw size={15} className="is-spinning" /> : <Play size={15} />}
+                      >
+                        {runtimeAction === 'start' ? t('tools.codingAgent.runtimeStarting') : t('tools.codingAgent.runtimeStart')}
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void handleRuntimeAction('update')}
+                      disabled={operationBusy || !t3UpdateAvailable}
+                      title={!t3UpdateAvailable && t3.latest_version
+                        ? t('tools.codingAgent.runtimeLatestVersion', { version: t3.latest_version })
+                        : undefined}
+                      icon={runtimeAction === 'update'
+                        ? <RefreshCw size={15} className="is-spinning" />
+                        : t3UpdateAvailable
+                          ? <Download size={15} />
+                          : <CircleCheck size={15} />}
+                    >
+                      {runtimeAction === 'update'
+                        ? t('tools.codingAgent.runtimeUpdating')
+                        : t3UpdateAvailable
+                          ? t('tools.codingAgent.runtimeUpdate')
+                          : t('tools.codingAgent.runtimeUpToDate')}
+                    </Button>
+                    {t3.running && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => openT3(t3.web_url)}
+                        title={t('tools.codingAgent.runtimeOpenHint')}
+                        icon={<ExternalLink size={15} />}
+                      >
+                        {t('tools.codingAgent.runtimeOpen')}
+                      </Button>
+                    )}
+                  </>
+                )}
               </div>
-              <p className="coding-agent-pairing__note">{t('tools.codingAgent.pairingNote')}</p>
-            </details>
-          ) : null}
-          <div className="coding-agent-action-row coding-agent-runtime-actions">
-            <div className="coding-agent-action-group">
-              {!t3?.installed ? (
-                <>
-                  <Button
-                    type="button"
-                    onClick={() => void handleRuntimeAction('install')}
-                    disabled={operationBusy || !runtime?.supported || runtime?.t3_code.install_supported === false}
-                    icon={operationBusy ? <RefreshCw size={15} className="is-spinning" /> : <Download size={15} />}
-                  >
-                    {runtimeAction === 'install' ? t('tools.codingAgent.runtimeInstalling') : t('tools.codingAgent.runtimeInstall')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => openT3('https://t3.codes/download')}
-                    icon={<ExternalLink size={15} />}
-                  >
-                    {t('tools.codingAgent.runtimeDownloadApp')}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  {t3.running && t3.managed ? (
-                    <Button
-                      type="button"
-                      variant="danger"
-                      onClick={() => void handleRuntimeAction('stop')}
-                      disabled={operationBusy || !t3.managed}
-                      title={!t3.managed ? t('tools.codingAgent.runtimeExternal') : undefined}
-                      icon={runtimeAction === 'stop' ? <RefreshCw size={15} className="is-spinning" /> : <Square size={14} />}
-                    >
-                      {runtimeAction === 'stop' ? t('tools.codingAgent.runtimeStopping') : t('tools.codingAgent.runtimeStop')}
-                    </Button>
-                  ) : !t3.running ? (
-                    <Button
-                      type="button"
-                      onClick={() => void handleRuntimeAction('start')}
-                      disabled={operationBusy}
-                      icon={runtimeAction === 'start' ? <RefreshCw size={15} className="is-spinning" /> : <Play size={15} />}
-                    >
-                      {runtimeAction === 'start' ? t('tools.codingAgent.runtimeStarting') : t('tools.codingAgent.runtimeStart')}
-                    </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => void handleRuntimeAction('update')}
-                    disabled={operationBusy || !t3UpdateAvailable}
-                    title={!t3UpdateAvailable && t3.latest_version
-                      ? t('tools.codingAgent.runtimeLatestVersion', { version: t3.latest_version })
-                      : undefined}
-                    icon={runtimeAction === 'update'
-                      ? <RefreshCw size={15} className="is-spinning" />
-                      : t3UpdateAvailable
-                        ? <Download size={15} />
-                        : <CircleCheck size={15} />}
-                  >
-                    {runtimeAction === 'update'
-                      ? t('tools.codingAgent.runtimeUpdating')
-                      : t3UpdateAvailable
-                        ? t('tools.codingAgent.runtimeUpdate')
-                        : t('tools.codingAgent.runtimeUpToDate')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={t3.running ? 'primary' : 'secondary'}
-                    onClick={() => openT3(t3.web_url)}
-                    disabled={!t3.running}
-                    title={t('tools.codingAgent.runtimeOpenHint')}
-                    icon={<ExternalLink size={15} />}
-                  >
-                    {t('tools.codingAgent.runtimeOpen')}
-                  </Button>
-                </>
-              )}
             </div>
-          </div>
-          <details className="coding-agent-runtime-secondary">
-            <summary>{t('tools.codingAgent.runtimeMoreActions')}</summary>
+          )}
+          <div className="coding-runtime-toolbar">
+            {t3?.installed && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-expanded={detailsVisible}
+                aria-controls="coding-runtime-details"
+                onClick={() => setDetailsVisible(value => !value)}
+                icon={detailsVisible ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              >
+                {t('tools.codingAgent.runtimeTechnicalDetails')}
+              </Button>
+            )}
             <div className="coding-agent-action-group">
               <Button
-                type="button"
+                size="sm"
                 variant="ghost"
                 onClick={() => void handleRuntimeAction('refresh')}
                 disabled={operationBusy}
-                icon={<RefreshCw size={15} className={runtimeAction === 'refresh' ? 'is-spinning' : undefined} />}
+                icon={<RefreshCw size={14} className={runtimeAction === 'refresh' ? 'is-spinning' : undefined} />}
               >
                 {t('tools.codingAgent.runtimeRefresh')}
               </Button>
+              {t3?.running && (
+                <Button size="sm" variant="ghost" onClick={() => openT3(t3.access_url)}
+                  title={t('tools.codingAgent.runtimeAccessHint')} icon={<ShieldCheck size={14} />}>
+                  {t('tools.codingAgent.runtimeAccess')}
+                </Button>
+              )}
               <Button
-                type="button"
+                size="sm"
                 variant="ghost"
-                onClick={() => openT3(t3?.access_url ?? '')}
-                disabled={!t3?.running}
-                title={t('tools.codingAgent.runtimeAccessHint')}
-                icon={<ShieldCheck size={15} />}
+                aria-expanded={logsVisible}
+                onClick={() => setLogsVisible(value => !value)}
+                icon={<Terminal size={14} />}
               >
-                {t('tools.codingAgent.runtimeAccess')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => setLogsVisible((visible) => !visible)}
-                icon={<Terminal size={15} />}
-              >
-                {logsVisible ? t('tools.codingAgent.runtimeHideLogs') : t('tools.codingAgent.runtimeShowLogs')}
+                {t(logsVisible ? 'tools.codingAgent.runtimeHideLogs' : 'tools.codingAgent.runtimeShowLogs')}
               </Button>
             </div>
-          </details>
-          {!t3?.installed ? (
+          </div>
+          {t3?.installed && (
+            <dl id="coding-runtime-details" className="coding-runtime-details" hidden={!detailsVisible}>
+              {owner && (
+                <>
+                  <dt className="coding-runtime-process">{t('tools.codingAgent.runtimeProcess')}</dt>
+                  <dd className="coding-runtime-process">{owner}</dd>
+                </>
+              )}
+              {t3.executable && <><dt>{t('tools.codingAgent.runtimePath')}</dt><dd><code>{t3.executable}</code></dd></>}
+              {t3.pid != null && <><dt>{t('tools.codingAgent.runtimePid')}</dt><dd><code>{t3.pid}</code></dd></>}
+              {t3.mcp_url && <><dt>{t('tools.codingAgent.mcpUrl')}</dt><dd><code>{t3.mcp_url}</code></dd></>}
+            </dl>
+          )}
+          {t3 && !t3.installed ? (
             <p className="coding-agent-install-hint">
               {t('tools.codingAgent.runtimeInstallHint', { command: runtime?.t3_code.install_hint || 'curl -fsSL https://t3.codes/install.sh | sh' })}
             </p>
@@ -429,38 +436,98 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
               <div className="coding-agent-log-header">
                 <span>{t('tools.codingAgent.runtimeLogs')}</span>
                 <code>{runtimeLogs?.path || t3?.log_path || ''}</code>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setLogsVisible(false)}>{t('tools.codingAgent.runtimeHideLogs')}</Button>
               </div>
               <pre>{runtimeLogs?.lines.length ? runtimeLogs.lines.join('\n') : t('tools.codingAgent.runtimeNoLogs')}</pre>
             </div>
           ) : null}
-          <details className="coding-agent-checklist">
-            <summary className="coding-agent-checklist-title">
-              <ListChecks size={15} />
-              <span>{t('tools.codingAgent.runtimeFirstRun')}</span>
-              <span className="coding-agent-checklist-progress">{completedStepCount}/{onboardingSteps.length}</span>
-            </summary>
-            <div className="coding-agent-checklist-grid">
-              {onboardingSteps.map((step) => (
-                <div key={step.label} className={`coding-agent-checklist-item${step.done ? ' is-done' : ''}`}>
-                  {step.done ? <CircleCheck size={15} /> : <CircleOff size={15} />}
-                  <span>{step.label}</span>
-                  <small>{step.done ? t('tools.codingAgent.runtimeStepDone') : t('tools.codingAgent.runtimeStepTodo')}</small>
+          {t3?.pairing_available || t3?.pairing_token || t3?.pairing_url ? (
+            <details className="coding-agent-pairing" onToggle={event => { if (!event.currentTarget.open) hidePairing(); }}>
+              <summary className="coding-agent-pairing__summary">
+                <KeyRound size={15} />
+                <strong>{t('tools.codingAgent.pairingTitle')}</strong>
+                <span>{t('tools.codingAgent.pairingDesc')}</span>
+              </summary>
+              <div className="coding-agent-pairing__body">
+                <code className="coding-agent-pairing__token">
+                  {pairing ? pairing.pairing_token : '••••••'}
+                </code>
+                <div className="coding-agent-pairing__actions">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => pairing ? hidePairing() : void revealPairing()}>{t(pairing ? 'tools.codingAgent.hide' : 'tools.codingAgent.reveal')}</Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={!pairing?.pairing_token}
+                    onClick={() => void pairingTokenClipboard.copy(pairing?.pairing_token ?? '')}
+                    icon={pairingTokenClipboard.copied ? <Check size={14} /> : <Copy size={14} />}
+                  >
+                    {pairingTokenClipboard.copied
+                      ? t('tools.codingAgent.pairingCopied')
+                      : t('tools.codingAgent.pairingCopyToken')}
+                  </Button>
+                  {pairing?.pairing_url ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => openT3(pairing?.pairing_url ?? '')}
+                      icon={<ExternalLink size={14} />}
+                    >
+                      {t('tools.codingAgent.pairingOpen')}
+                    </Button>
+                  ) : null}
+                  {pairing?.pairing_url ? (
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void pairingUrlClipboard.copy(pairing?.pairing_url ?? '')}
+                      label={pairingUrlClipboard.copied
+                        ? t('tools.codingAgent.pairingCopied')
+                        : t('tools.codingAgent.pairingCopyUrl')}
+                    >
+                      {pairingUrlClipboard.copied ? <Check size={15} /> : <Copy size={15} />}
+                    </IconButton>
+                  ) : null}
                 </div>
-              ))}
-            </div>
-          </details>
+              </div>
+              <p className="coding-agent-pairing__note">{t('tools.codingAgent.pairingNote')}</p>
+            </details>
+          ) : null}
+          {runtime && (
+            <details className="coding-agent-checklist">
+              <summary className="coding-agent-checklist-title">
+                <ListChecks size={15} />
+                <span>{t('tools.codingAgent.runtimeFirstRun')}</span>
+                <span className="coding-agent-checklist-progress">{completedStepCount}/{onboardingSteps.length}</span>
+                {pendingSteps.length > 0 && (
+                  <span className="coding-check-next">{t('tools.codingAgent.runtimeStepTodo')} · {pendingSteps[0].label}</span>
+                )}
+              </summary>
+              <ul className="coding-agent-checklist-grid">
+                {onboardingSteps.map(step => (
+                  <li key={step.label} className={`coding-agent-checklist-item${step.done ? ' is-done' : ''}`}>
+                    {step.done ? <CircleCheck size={14} aria-label={t('tools.codingAgent.runtimeStepDone')} />
+                      : <CircleOff size={14} aria-label={t('tools.codingAgent.runtimeStepTodo')} />}
+                    {step.label}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
-      </section>
-
-      <section className="settings-card basic-settings-card coding-agent-providers-card">
-        <div className="card-header">
-          <div className="settings-section-title">
-            <h3><span className="mcp-auth-heading"><Package size={17} />{t('tools.codingAgent.providersTitle')}</span></h3>
-            <p>{t('tools.codingAgent.providersDesc')}</p>
-          </div>
-        </div>
+      </details>
+      {children}
+      <details className="settings-card basic-settings-card coding-agent-providers-card coding-agent-collapsible-card">
+        <summary className="coding-agent-card-summary"><Package size={17} /><strong>{t('tools.codingAgent.providersTitle')}</strong></summary>
         <div className="card-body">
+          <div className="coding-agent-provider-intro">
+            <p className="coding-agent-provider-note">{t('tools.codingAgent.providersDesc')}</p>
+            {t3?.running && (
+              <Button size="sm" variant="ghost" icon={<ExternalLink size={14} />} onClick={() => openT3(t3.providers_url)}>
+                {t('tools.codingAgent.providerSettings')}
+              </Button>
+            )}
+          </div>
           {runtimeLoading && !runtime ? (
             <p className="muted"><RefreshCw size={14} className="is-spinning" /> {t('tools.codingAgent.runtimeRefreshing')}</p>
           ) : null}
@@ -478,128 +545,96 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
                 && operation.kind === 'logout_provider'
                 && operation.provider === provider.driver_kind);
             const providerBusy = installingProvider || signingInProvider || signingOutProvider;
-            const loginLabel = provider.login_state === 'signed_in'
-              ? t('tools.codingAgent.providerSignedIn')
-              : provider.login_state === 'signed_out'
-                ? t('tools.codingAgent.providerSignedOut')
-                : provider.login_state === 'not_installed'
-                  ? t('tools.codingAgent.providerNotInstalled')
-                  : t('tools.codingAgent.providerLoginUnknown');
+            const expanded = expandedProvider === provider.driver_kind;
+            const detailsId = `coding-provider-${provider.driver_kind}`;
+            const signedIn = provider.login_state === 'signed_in';
+            const canLogin = provider.installed && provider.login_supported && !signedIn;
+            const status = !provider.installed ? t('tools.codingAgent.providerNotInstalled')
+              : signedIn ? t('tools.codingAgent.providerSignedIn')
+              : provider.login_state === 'signed_out' ? t('tools.codingAgent.providerSignedOut')
+              : t('tools.codingAgent.providerInstalled');
             const sourceLabel = provider.source === 't3_managed'
               ? t('tools.codingAgent.providerSourceT3')
               : provider.source === 'vscode'
                 ? t('tools.codingAgent.providerSourceVscode')
                 : t('tools.codingAgent.providerSourcePath');
             return (
-              <div className="coding-agent-provider-row" key={provider.driver_kind}>
+              <div className="coding-agent-provider-row" role="group" aria-label={provider.display_name} key={provider.driver_kind}>
                 <div className="coding-agent-provider-main">
                   <div className="coding-agent-provider-title">
                     <strong>{provider.display_name}</strong>
-                    <span className={`coding-agent-chip${provider.installed ? ' is-ok' : ' is-muted'}`}>
-                      {provider.installed ? t('tools.codingAgent.providerInstalled') : t('tools.codingAgent.providerNotInstalled')}
-                    </span>
-                    <span className={`coding-agent-chip${provider.login_state === 'signed_in' ? ' is-ok' : provider.login_state === 'signed_out' ? ' is-warn' : ' is-muted'}`}>
-                      {loginLabel}
+                    <span className={`coding-agent-chip ${signedIn ? 'is-ok' : canLogin ? 'is-warn' : 'is-muted'}`}>
+                      {status}
                     </span>
                   </div>
-                  <div className="coding-agent-provider-meta">
-                    {provider.version ? (
-                      <span className="coding-agent-provider-fact">
-                        <span className="coding-agent-provider-fact-label">{t('tools.codingAgent.providerVersion')}</span>
-                        {provider.version}
-                      </span>
-                    ) : null}
-                    {provider.source ? (
-                      <span className="coding-agent-provider-fact">
-                        <span className="coding-agent-provider-fact-label">{t('tools.codingAgent.providerSource')}</span>
-                        {sourceLabel}
-                      </span>
-                    ) : null}
-                  </div>
-                  {provider.executable ? (
-                    <div className="coding-agent-provider-path-row" title={provider.executable}>
-                      <FolderOpen size={13} />
-                      <code className="coding-agent-path">{provider.executable}</code>
-                    </div>
-                  ) : null}
-                  {provider.login_detail ? <p className="coding-agent-provider-note">{provider.login_detail}</p> : null}
-                  {!provider.install_supported ? (
-                    <p className="coding-agent-provider-note">
-                      {t('tools.codingAgent.providerInstallUnsupported')}
-                      {provider.install_hint ? <> <code className="coding-agent-path">{provider.install_hint}</code></> : null}
-                    </p>
-                  ) : null}
-                  {provider.installed && !provider.login_supported && provider.login_command ? (
-                    <p className="coding-agent-provider-note">
-                      {t('tools.codingAgent.providerLoginHint', { command: provider.login_command })}
-                    </p>
-                  ) : null}
+                  {provider.version && <span className="coding-agent-provider-note">{provider.version}</span>}
+                  {provider.login_detail && <p className="coding-agent-provider-note">{provider.login_detail}</p>}
                 </div>
                 <div className="coding-agent-provider-actions">
-                  <div className="coding-agent-provider-actions-main">
+                  <Button
+                    variant={provider.installed ? 'secondary' : 'primary'}
+                    size="sm"
+                    onClick={() => void handleProviderAction('install', provider)}
+                    disabled={providerBusy || operationBusy || !provider.install_supported}
+                    icon={installingProvider ? <RefreshCw size={14} className="is-spinning" /> : <Download size={14} />}
+                  >
+                    {installingProvider ? t('tools.codingAgent.providerInstallRunning')
+                      : provider.installed ? t('tools.codingAgent.providerUpdate') : t('tools.codingAgent.providerInstall')}
+                  </Button>
+                  {canLogin && (
                     <Button
-                      type="button"
-                      variant={provider.installed ? 'secondary' : 'primary'}
+                      variant="primary"
                       size="sm"
-                      onClick={() => void handleProviderAction('install', provider)}
-                      disabled={providerBusy || operationBusy || !provider.install_supported}
-                      icon={installingProvider ? <RefreshCw size={14} className="is-spinning" /> : <Download size={14} />}
+                      onClick={() => void handleProviderAction('login', provider)}
+                      disabled={providerBusy || operationBusy}
+                      icon={signingInProvider ? <RefreshCw size={14} className="is-spinning" /> : <KeyRound size={14} />}
                     >
-                      {installingProvider
-                        ? t('tools.codingAgent.providerInstallRunning')
-                        : provider.installed
-                          ? t('tools.codingAgent.providerUpdate')
-                          : t('tools.codingAgent.providerInstall')}
+                      {signingInProvider ? t('tools.codingAgent.providerSigningIn') : t('tools.codingAgent.providerLogin')}
                     </Button>
-                    {provider.installed && provider.login_supported ? (
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={expanded}
+                    aria-controls={detailsId}
+                    onClick={() => setExpandedProvider(expanded ? '' : provider.driver_kind)}
+                    icon={expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  >
+                    {t('tools.codingAgent.providerDetails')}
+                  </Button>
+                </div>
+                <div className="coding-agent-provider-details" id={detailsId} hidden={!expanded}>
+                  <div className="coding-agent-provider-main">
+                    {provider.source && <span className="coding-agent-provider-note">{t('tools.codingAgent.providerSource')} · {sourceLabel}</span>}
+                    {provider.executable && (
+                      <div className="coding-agent-provider-path-row">
+                        <FolderOpen size={13} />
+                        <code className="coding-agent-path">{provider.executable}</code>
+                      </div>
+                    )}
+                    {!provider.install_supported && <p className="coding-agent-provider-note">{t('tools.codingAgent.providerInstallUnsupported')}</p>}
+                    {!provider.installed && provider.install_hint && (
+                      <code className="coding-agent-path">{t('tools.codingAgent.runtimeInstallHint', { command: provider.install_hint })}</code>
+                    )}
+                    {provider.installed && !provider.login_supported && provider.login_command && (
+                      <p className="coding-agent-provider-note">{t('tools.codingAgent.providerLoginHint', { command: provider.login_command })}</p>
+                    )}
+                  </div>
+                  <div className="coding-agent-provider-actions">
+                    <Button size="sm" variant="ghost" icon={<ExternalLink size={14} />} onClick={() => openT3(provider.docs_url)}>
+                      {t('tools.codingAgent.providerOpenDocs')}
+                    </Button>
+                    {provider.installed && provider.logout_supported && signedIn && (
                       <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void handleProviderAction('login', provider)}
-                        disabled={providerBusy || operationBusy}
-                        icon={signingInProvider ? <RefreshCw size={14} className="is-spinning" /> : <KeyRound size={14} />}
-                      >
-                        {signingInProvider
-                          ? t('tools.codingAgent.providerSigningIn')
-                          : t('tools.codingAgent.providerLogin')}
-                      </Button>
-                    ) : null}
-                    {provider.installed && provider.logout_supported && provider.login_state === 'signed_in' ? (
-                      <Button
-                        type="button"
                         variant="ghost"
                         size="sm"
                         onClick={() => void handleProviderAction('logout', provider)}
                         disabled={providerBusy || operationBusy}
                         icon={signingOutProvider ? <RefreshCw size={14} className="is-spinning" /> : <LogOut size={14} />}
                       >
-                        {signingOutProvider
-                          ? t('tools.codingAgent.providerSigningOut')
-                          : t('tools.codingAgent.providerLogout')}
+                        {signingOutProvider ? t('tools.codingAgent.providerSigningOut') : t('tools.codingAgent.providerLogout')}
                       </Button>
-                    ) : null}
-                  </div>
-                  <div className="coding-agent-provider-actions-links">
-                    <IconButton
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => openT3(t3?.providers_url ?? '')}
-                      disabled={!t3?.running}
-                      label={t('tools.codingAgent.providerOpenLogin')}
-                    >
-                      <Link2 size={15} />
-                    </IconButton>
-                    <IconButton
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => openT3(provider.docs_url)}
-                      label={t('tools.codingAgent.providerOpenDocs')}
-                    >
-                      <ExternalLink size={15} />
-                    </IconButton>
+                    )}
                   </div>
                 </div>
               </div>
@@ -613,6 +648,8 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
                 type="button"
                 variant="ghost"
                 size="sm"
+                aria-expanded={showAllProviders}
+                icon={showAllProviders ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 onClick={() => setShowAllProviders((value) => !value)}
               >
                 {showAllProviders
@@ -622,7 +659,7 @@ export function CodingAgentRuntime({ enabled, activeServer, capabilities, authSt
             </div>
           ) : null}
         </div>
-      </section>
+      </details>
     </>
   );
 }

@@ -89,6 +89,10 @@ export function useChatTools(agentId: string, group: boolean) {
     for (const skill of skills?.effective ?? []) {
       if (skill.enabled) items.push({ kind: 'skill', id: skill.name, name: skill.name, label: skill.name });
     }
+    if (agentTools?.effective.coding_agent?.enabled && agentTools.effective.coding_agent.mcp_server_id) {
+      const label = t('tools.codingAgent.delegate');
+      items.unshift({ kind: 'builtin_tool', id: 't3_code_delegate', name: label, label });
+    }
     if (agentTools?.effective.web_search.enabled) {
       const label = t('tools.webSearch.name');
       items.push({ kind: 'builtin_tool', id: 'web_search', name: label, label });
