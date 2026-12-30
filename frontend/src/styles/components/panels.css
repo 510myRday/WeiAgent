@@ -130,6 +130,11 @@
   font-size: var(--font-size-ui);
 }
 
+.pane-title-block p.pane-description-wide {
+  max-width: none;
+  text-wrap: pretty;
+}
+
 .form-card,
 .entity-form,
 .form-grid {

@@ -32,6 +32,9 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 scraper = "0.23"
 rust-embed = "8"
 semver = "1"
+similar = "2.7"
+strsim = "0.11"
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -57,9 +60,6 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
-
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 opt-level = 3

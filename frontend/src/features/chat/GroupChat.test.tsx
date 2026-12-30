@@ -52,6 +52,38 @@ test('requires a lead agent and at least one separate subagent, including the bu
   expect(saveGroup).toHaveBeenCalledWith(payload, undefined);
 });
 
+test('creating a group starts empty even after a saved session draft or a cancelled creation', () => {
+  sessionStorage.setItem('weiagent:session:group-drafts', JSON.stringify({
+    new: { name: 'Previous team', coordinatorId: 'main', members: ['member'] },
+  }));
+  const editor = (open: boolean) => (
+    <I18nProvider><FeedbackProvider>
+      <GroupEditor open={open} agents={agents} onSaved={vi.fn()} onClose={vi.fn()} />
+    </FeedbackProvider></I18nProvider>
+  );
+  const { rerender } = render(editor(true));
+  function expectEmptyGroup() {
+    expect(screen.getByRole('textbox', { name: 'Group name' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Choose lead agent' })).toBeVisible();
+    expect(screen.getByText('Subagents · 0 selected')).toBeVisible();
+    expect(screen.queryByRole('listitem')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Create group' })).toBeDisabled();
+  }
+  expectEmptyGroup();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Team' } });
+  clickButton('Choose lead agent');
+  fireEvent.click(screen.getByRole('radio', { name: 'Coordinator' }));
+  clickButton('Confirm');
+  clickButton('Choose subagents');
+  fireEvent.click(screen.getByRole('checkbox', { name: /Researcher/ }));
+  clickButton('Confirm');
+  expect(screen.getByRole('button', { name: 'Create group' })).toBeEnabled();
+  clickButton('Cancel');
+  rerender(editor(false));
+  rerender(editor(true));
+  expectEmptyGroup();
+});
+
 test('changes the lead in settings and retains other subagents across draft restoration', async () => {
   const allAgents = [...agents, { ...agents[1], id: 'writer', name: 'Writer' }];
   const group: ChatGroup = { id: 'team', name: 'Team', coordinator_agent_id: 'member', member_ids: ['main', 'writer'], created_at: '', updated_at: '' };

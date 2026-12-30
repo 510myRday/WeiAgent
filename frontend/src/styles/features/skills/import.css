@@ -198,33 +198,6 @@
   border-color: color-mix(in srgb, var(--color-danger) 35%, var(--border-subtle));
 }
 
-.skills-group-order {
-  display: inline-flex;
-  margin-left: auto;
-}
-
-.skills-group-order button {
-  width: 32px;
-  min-height: 32px;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-soft);
-}
-
-@media (max-width: 920px) {
-  .skills-group-order button {
-    min-width: 44px;
-    min-height: var(--control-height-touch);
-  }
-}
-
-@media (hover: none) {
-  .skills-select-button {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
 .skills-start {
   display: grid;
   place-items: center;

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 
 import { stopToolProcess } from '../../api';
-import { ToolCallCard } from '../../components/ToolCallCard';
+import { ToolCallCard } from '../../components/LazyToolCallCard';
 import { useI18n } from '../../i18n';
 import type { McpServer } from '../../toolTypes';
 import type { ToolCallState } from '../../types';

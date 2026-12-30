@@ -34,7 +34,9 @@ export function TaskRow({ task, agents, groups, notificationChannel, onOpen }: {
   const ended = kind === 'scheduled' && task.status === 'done';
   const active = activeTaskSchedule(task);
   const run = task.last_run;
-  const running = run?.status === 'running';
+  const oneTimeSuccess = task.schedule?.rule.kind === 'once' && run?.status === 'completed';
+  const showRunStatus = kind === 'manual' || run?.status === 'running' || run?.status === 'failed'
+    || (ended && !oneTimeSuccess);
   const group = task.executor_group_id && groups.find((item) => item.id === task.executor_group_id);
   const agent = task.executor_agent_id && agents.find((item) => item.id === task.executor_agent_id);
   const executorName = group ? group.name : agent ? agentDisplayName(agent, t) : '';
@@ -55,10 +57,12 @@ export function TaskRow({ task, agents, groups, notificationChannel, onOpen }: {
               <Bell size={13} /><span>{notificationChannel}</span>
             </span>}
             {kind === 'manual' && !run && <span>{t('tasks.never')}</span>}
-            {run && (kind === 'manual' || running || ended || run.status === 'failed') && <>
+            {run && (
               <span><Clock3 size={13} />{t('tasks.latest', { time: formatTaskTime(run.started_at, locale) })}</span>
+            )}
+            {run && showRunStatus && (
               <StatusBadge className="task-status" status={run.status}>{run.status === 'completed' ? t('tasks.success') : t(`tasks.runStatus.${run.status}`, undefined, run.status)}</StatusBadge>
-            </>}
+            )}
           </span>
           {kind === 'scheduled' && (active?.next_at && active.rule.kind !== 'once'
             ? <span className="task-next-run">{t('tasks.plan.next', { time: formatTaskTime(active.next_at, locale, active.rule.kind === 'interval') })}</span>

@@ -6,7 +6,7 @@ import { agentDisplayName } from '../../components/AgentListItem';
 import { Button, Dialog, FormField, useFeedback } from '../../components/ui';
 import { saveGroup, readConversationMessages } from '../../api';
 import { listTools, toUiMessageItems } from '../../hooks/conversationMessages';
-import { ToolCallCard } from '../../components/ToolCallCard';
+import { ToolCallCard } from '../../components/LazyToolCallCard';
 import { GroupAgentField } from './GroupAgentField';
 import { AttachmentImage } from './AttachmentImage';
 import { useSessionState } from '../../hooks/useSessionState';
@@ -25,8 +25,9 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, o
   const { toast } = useFeedback();
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useSessionState<Record<string, GroupDraft>>('group-drafts', {});
-  const groupKey = group?.id ?? 'new';
-  const draft = drafts[groupKey];
+  const [newDraft, setNewDraft] = useState<GroupDraft>();
+  if (!open && newDraft) setNewDraft(undefined);
+  const draft = group ? drafts[group.id] : newDraft;
   const name = draft?.name ?? group?.name ?? '';
   const savedCoordinatorId = draft?.coordinatorId ?? group?.coordinator_agent_id;
   const coordinatorId = agents.find((agent) => agent.id === savedCoordinatorId)?.id ?? '';
@@ -38,7 +39,9 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, o
   const canSave = name.trim() && coordinatorId && members.length > 0;
 
   function updateDraft(change: Partial<GroupDraft>) {
-    setDrafts((current) => ({ ...current, [groupKey]: { name, coordinatorId, members, ...change } }));
+    const next = { name, coordinatorId, members, ...change };
+    if (group) setDrafts((current) => ({ ...current, [group.id]: next }));
+    else setNewDraft(next);
   }
 
   async function submit() {
@@ -46,11 +49,13 @@ export function GroupEditor({ open, group, agents, onClose, onSaved, onDelete, o
     setBusy(true);
     try {
       const saved = await saveGroup({ name: name.trim(), coordinator_agent_id: coordinatorId, member_ids: members }, group?.id);
-      setDrafts((current) => {
-        const next = { ...current };
-        delete next[groupKey];
-        return next;
-      });
+      if (group) {
+        setDrafts((current) => {
+          const next = { ...current };
+          delete next[group.id];
+          return next;
+        });
+      }
       onSaved(saved);
       onClose();
     } catch (error) {

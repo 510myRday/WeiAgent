@@ -15,6 +15,7 @@ import { useI18n } from '../i18n';
 import { useClipboard } from '../hooks';
 import { TOOL_PROCESS_REFRESH_FAILED } from '../hooks/useToolProcess';
 import { AttachmentImage } from '../features/chat/AttachmentImage';
+import FileEditDiff from './FileEditDiff';
 import { Dialog, IconButton } from './ui';
 
 /**
@@ -399,6 +400,7 @@ export function ToolCallCard({
   onApprove,
 }: ToolCallCardProps) {
   const { t } = useI18n();
+  const isFileEdit = toolName === 'multi_file_operation' || toolName === 'multi_edit_file';
   const processId = result?.process_id;
   const process = processSnapshot?.process ?? null;
 
@@ -413,6 +415,7 @@ export function ToolCallCard({
     return (
       <ToolCardSection className="tool-card--approval tool-card--config">
         <ToolPayload args={args} argumentsText={argumentsText} phase={phase} toolName={toolName} cwd={commandCwd} t={t} />
+        {isFileEdit && <FileEditDiff args={args} />}
         <dl className="tool-card__approval-context">
           <div><dt>{t('toolCard.cwd')}</dt><dd>{String(args.cwd || t('toolCard.defaultCwd'))}</dd></div>
           <div><dt>{t('toolCard.runtime')}</dt><dd>{String(args.runtime || t('toolCard.runtimeUnknown'))}</dd></div>
@@ -511,10 +514,11 @@ export function ToolCallCard({
           t={t}
         />
         <ToolCardSection className={`${failed ? 'tool-card--error' : 'tool-card--done'} tool-card--execution`}>
+          {isFileEdit && <FileEditDiff result={result.structured_content} />}
           <TerminalOutputs
             stdout={result.stdout}
             stderr={result.stderr}
-            structuredContent={result.structured_content}
+            structuredContent={isFileEdit ? undefined : result.structured_content}
             attachments={result.attachments}
             failed={failed}
             t={t}

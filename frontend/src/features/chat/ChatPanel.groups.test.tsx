@@ -355,6 +355,22 @@ test('opens the requested group conversation when navigated from a group task ru
   expect(api.readConversationMessages).toHaveBeenCalledWith('topic-b', undefined, expect.any(Number));
 });
 
+test('shows chat mode tabs only on the list and labels each conversation history', async () => {
+  localStorage.clear();
+  localStorage.setItem('weiagent-locale', 'en');
+  const onModeChange = vi.fn();
+  const { rerender } = render(panel({ mode: 'agents', activeAgentId: 'member', onModeChange }));
+  expect(screen.getByRole('heading', { name: 'Direct chat history' })).toBeVisible();
+  expect(screen.queryByRole('tablist', { name: 'Chats' })).toBeNull();
+
+  rerender(panel({ mode: 'groups', onModeChange }));
+  fireEvent.click(await screen.findByRole('button', { name: /Product team/ }));
+  expect(screen.getByRole('heading', { name: 'Group chat history' })).toBeVisible();
+  expect(screen.queryByRole('tablist', { name: 'Chats' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Select a group' }));
+  expect(screen.getByRole('tablist', { name: 'Chats' })).toBeVisible();
+});
+
 test('switches direct and group conversations with separate unread counts', async () => {
   localStorage.clear();
   localStorage.setItem('weiagent-locale', 'en');

@@ -1197,7 +1197,7 @@ export function ChatPanel({
   return (
     <>
       <section hidden={!isVisible} className="context-pane chat-list-pane" aria-label={t(isGroupMode ? 'group.selectGroup' : 'chat.selectAgent')}>
-        {onModeChange && (
+        {!activeAgent && onModeChange && (
           <Tabs<'chat' | 'groups'>
             className="conversation-mode-tabs"
             label={t('nav.sessions')}
@@ -1211,12 +1211,16 @@ export function ChatPanel({
         )}
         {!activeAgent ? (
           <>
-            <PaneHeader
-              className="mobile-pane-header"
-              title={t(isGroupMode ? 'nav.groups' : 'nav.chat')}
-              actions={isGroupMode && hasTargets ? <IconButton variant="ghost" label={t('group.create')} onClick={openGroupEditor}><Plus size={17} /></IconButton> : undefined}
-            />
-            {hasTargets && <SearchInput value={targetFilter} onChange={setTargetFilter} placeholder={t(isGroupMode ? 'ux.searchGroups' : 'ux.searchAgents')} />}
+            {hasTargets && (
+              <div className="chat-list-search">
+                <SearchInput value={targetFilter} onChange={setTargetFilter} placeholder={t(isGroupMode ? 'ux.searchGroups' : 'ux.searchAgents')} />
+                {isGroupMode && (
+                  <IconButton variant="ghost" label={t('group.create')} onClick={openGroupEditor}>
+                    <Plus size={17} />
+                  </IconButton>
+                )}
+              </div>
+            )}
             <div className="list-stack">
               {isGroupMode && groupsError ? <div className="page-recovery" role="alert"><span>{groupsError}</span><Button onClick={() => setGroupsReload((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
               {hasTargets && targetFilter.trim() && !(isGroupMode ? filteredGroups : filteredAgents).length && (
@@ -1270,7 +1274,7 @@ export function ChatPanel({
           <>
             <PaneHeader
               className="conversation-pane-header"
-              title={t('workspace.history')}
+              title={t(isGroupMode ? 'workspace.groupHistory' : 'workspace.directHistory')}
               description={activeGroup?.name ?? (activeAgent && agentDisplayName(activeAgent, t))}
               descriptionLines={1}
               leading={(

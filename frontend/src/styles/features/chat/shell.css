@@ -5,6 +5,18 @@
 
 .chat-model-toggle { display: none; }
 
+.chat-list-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--pane-inset) var(--space-2);
+}
+
+.chat-list-search .search-input {
+  flex: 1;
+  margin: 0;
+}
+
 .conversation-launch {
   display: grid;
   padding: var(--space-3) var(--pane-inset) 0;

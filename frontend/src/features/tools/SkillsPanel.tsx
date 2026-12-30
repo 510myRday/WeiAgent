@@ -1,7 +1,7 @@
 import '../../styles/configuration.css';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Copy, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Copy, Download, FolderOpen, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Sparkles, Trash2, FolderPlus, Check, CheckSquare, X, ArrowUp, ArrowDown } from 'lucide-react';
 
 import type { SkillContent, SkillGroupState, SkillImportTask, SkillManifest, SkillSettings } from '../../toolTypes';
 import { assignSkillGroup, cleanupSkillOrphans, createSkillGroup, deleteSkill, deleteSkillGroup, importSkill, listIpProxies, listSkillImportTasks, listSkills, pickDirectory, readAgentSkillsConfig, readSkillChanges, readSkillContent, renameSkillGroup, reorderSkillGroupItems, reorderSkillGroups, retrySkillImportTask, updateAgentSkillsConfig, updateSkill, updateSkillSettings } from '../../api';
@@ -12,7 +12,7 @@ import { pollWhileVisible } from '../../hooks/usePolling';
 import { useSessionState } from '../../hooks/useSessionState';
 import { useI18n } from '../../i18n';
 import { PanelShell } from '../../components/layout';
-import { Button, Dialog, EmptyState, FormField, IconButton, ListItem, PaneHeader, SearchInput, useFeedback, Tabs } from '../../components/ui';
+import { Button, Dialog, EmptyState, FormField, IconButton, ListItem, PaneHeader, SearchInput, useDismissiblePopover, useFeedback, Tabs } from '../../components/ui';
 import { ProxyPickerDialog } from '../settings/web-search/ProxyPickerDialog';
 import { displayProxyUrl } from '../../utils/proxy';
 import { formatBytes } from '../../utils/format';
@@ -80,6 +80,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
   const [groupMenuPosition, setGroupMenuPosition] = useState<{ top: number; left: number } | null>(null);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
+  const moveMenuRef = useDismissiblePopover<HTMLDivElement>(moveMenuOpen, () => setMoveMenuOpen(false));
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem('weiagent-skills-collapsed-groups') ?? '{}') as Record<string, boolean>; } catch { return {}; }
   });
@@ -143,7 +144,7 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
     if (!groupMenu) return undefined;
     const closeOnOutsidePointer = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
-      if (!target?.closest('.skills-group-menu, .skills-group-menu-wrap')) {
+      if (!target?.closest('.skills-group-menu, .skills-group-menu-trigger')) {
         setGroupMenu(null);
         setGroupMenuPosition(null);
       }
@@ -656,42 +657,44 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                   </span>
                 </IconButton> : null}
                 {!embedded ? (
-                  <div className="skills-add-actions">
-                    <button type="button" className="skills-add-group-button" onClick={openCreateGroup} disabled={busy} title={t('skills.newGroup')} aria-label={t('skills.newGroup')}>
-                      <FolderPlus size={15} />
-                    </button>
-                    <IconButton variant="ghost" type="button" label={t('skills.add')} onClick={() => void openImportDialog()} disabled={busy || importing}>
+                  <>
+                    <IconButton variant="ghost" label={t('skills.newGroup')} onClick={openCreateGroup} disabled={busy}>
+                      <FolderPlus size={17} />
+                    </IconButton>
+                    <IconButton variant="ghost" label={t('skills.add')} onClick={() => void openImportDialog()} disabled={busy || importing}>
                       <Plus size={18} />
                     </IconButton>
-                  </div>
+                  </>
                 ) : null}
               </>
             )}
           />
-          <div className="skills-list-tools">
-            <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchSkills')} />
-          </div>
+          <SearchInput value={filter} onChange={setFilter} placeholder={t('ux.searchSkills')} />
           {loadError ? <div className="page-recovery" role="alert"><span>{loadError}</span><Button onClick={() => setLoadRetry((value) => value + 1)}>{t('common.retry')}</Button></div> : null}
           {selectedSkills.length > 0 && !embedded ? (
             <div className="skills-selection-toolbar">
-              <span>{t('skills.selectedCount', { count: selectedSkills.length })}</span>
-              <div className="skills-selection-toolbar__actions">
-                <div className="skills-move-menu-wrap">
-                  <Button size="sm" variant="secondary" type="button" onClick={() => setMoveMenuOpen((value) => !value)} disabled={busy} icon={<FolderOpen size={15} />}>
-                    {t('skills.moveToGroup')}
-                  </Button>
-                  {moveMenuOpen ? (
-                    <Menu className="skills-group-menu skills-move-menu" onClose={() => setMoveMenuOpen(false)}>
-                      <button type="button" onClick={() => void moveSkills(null)}>{t('skills.ungrouped')}</button>
-                      {(settings?.groups ?? []).filter((group) => !isBuiltinGroup(group)).map((group) => <button key={group.id} type="button" onClick={() => void moveSkills(group.id)}><FolderOpen size={14} />{group.name}</button>)}
-                    </Menu>
-                  ) : null}
-                </div>
-                <IconButton variant="ghost" type="button" label={t('skills.clearSelection')} onClick={() => setSelectedSkills([])}><X size={16} /></IconButton>
+              <span role="status">{t('skills.selectedCount', { count: selectedSkills.length })}</span>
+              <div ref={moveMenuRef} className="skills-move-menu-wrap" onBlur={(event) => {
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setMoveMenuOpen(false);
+              }}>
+                <Button size="sm" variant="ghost" aria-haspopup="menu" aria-expanded={moveMenuOpen} onClick={() => setMoveMenuOpen((value) => !value)} disabled={busy}>
+                  {t('skills.moveToGroup')} <ChevronDown size={14} />
+                </Button>
+                {moveMenuOpen ? (
+                  <Menu className="skills-group-menu skills-move-menu" aria-label={t('skills.moveToGroup')} onClose={() => setMoveMenuOpen(false)}>
+                    <button type="button" onClick={() => void moveSkills(null)}><FolderOpen size={14} />{t('skills.ungrouped')}</button>
+                    {(settings?.groups ?? []).filter((group) => !isBuiltinGroup(group)).map((group) => (
+                      <button key={group.id} type="button" onClick={() => void moveSkills(group.id)}>
+                        <FolderOpen size={14} /><span title={group.name}>{group.name}</span>
+                      </button>
+                    ))}
+                  </Menu>
+                ) : null}
               </div>
+              <IconButton size="sm" variant="ghost" label={t('skills.clearSelection')} onClick={() => setSelectedSkills([])}><X size={15} /></IconButton>
             </div>
           ) : null}
-          <div className="list-stack">
+          <div className={`list-stack${selectedSkills.length ? ' is-selecting' : ''}`}>
             {filter.trim() && groupedSkills.every(({ items }) => !items.length) ? <div className="list-empty-action"><p>{t('ux.noMatches')}</p><Button onClick={() => setFilter('')}>{t('ux.clearFilters')}</Button></div> : null}
             {groupedSkills.filter(({ items }) => !filter.trim() || items.length > 0).map(({ group, items }) => {
               const key = collapseKey(group);
@@ -704,32 +707,56 @@ export function SkillsPanel({ onOpenMain, onBackToList, embedded = false, embedd
                   <button type="button" className="skills-group-toggle" onClick={() => toggleCollapsed(group)} aria-expanded={!collapsed} aria-label={`${collapsed ? t('skills.expandGroup') : t('skills.collapseGroup')}: ${groupName}`}>
                     {collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
                     <FolderOpen size={15} />
-                    <span>{groupName}</span>
-                  </button>
-                  {!embedded && group && !builtinGroup ? <span className="skills-group-order"><button type="button" disabled={busy} aria-label={t('ux.moveUp', { name: group.name })} onClick={() => void moveGroup(group, -1)}><ArrowUp size={14} /></button><button type="button" disabled={busy} aria-label={t('ux.moveDown', { name: group.name })} onClick={() => void moveGroup(group, 1)}><ArrowDown size={14} /></button></span> : null}
-                  <span className="skills-group-heading-actions">
+                    <span className="skills-group-name" title={groupName}>{groupName}</span>
                     <span className="skills-group-count">{items.length}</span>
-                  {!embedded && group && !builtinGroup ? <div className="skills-group-menu-wrap"><IconButton size="sm" variant="ghost" type="button" label={t('skills.groupActions')} onClick={(event) => openGroupMenu(event, group.id)}><MoreHorizontal size={16} /></IconButton></div> : null}
-                  </span>
+                  </button>
+                  {!embedded && group && !builtinGroup ? (
+                    <>
+                      <span className="skills-group-order">
+                        <IconButton size="sm" variant="ghost" disabled={busy} label={t('ux.moveUp', { name: group.name })} onClick={() => void moveGroup(group, -1)}><ArrowUp size={14} /></IconButton>
+                        <IconButton size="sm" variant="ghost" disabled={busy} label={t('ux.moveDown', { name: group.name })} onClick={() => void moveGroup(group, 1)}><ArrowDown size={14} /></IconButton>
+                      </span>
+                      <IconButton className="skills-group-menu-trigger" size="sm" variant="ghost" label={t('skills.groupActions')} aria-haspopup="menu" aria-expanded={groupMenu === group.id} onClick={(event) => openGroupMenu(event, group.id)}><MoreHorizontal size={16} /></IconButton>
+                    </>
+                  ) : null}
                 </div>
-                {!collapsed ? items.map((skill) => (
-                  <div key={skill.name} className={`skills-item-wrap${selectedSkills.includes(skill.name) ? ' is-selected' : ''}`} draggable={!embedded && !skill.is_builtin} onDragStart={() => { if (!skill.is_builtin) setDraggedSkillName(skill.name); }} onDragEnd={() => setDraggedSkillName(null)} onDragOver={(event) => { if (!skill.is_builtin && draggedSkillName && draggedSkillName !== skill.name) event.preventDefault(); }} onDrop={() => void dropSkill(group?.id ?? null, skill.name)}>
-                    {!embedded ? <button type="button" className="skills-select-button" disabled={skill.is_builtin} aria-label={selectedSkills.includes(skill.name) ? t('skills.deselectSkill', { name: skill.name }) : t('skills.selectSkill', { name: skill.name })} onClick={() => toggleSkillSelection(skill.name)}>{selectedSkills.includes(skill.name) ? <CheckSquare size={15} /> : <span />}</button> : null}
-                    <div className="skills-list-item-row">
-                      <ListItem className="skills-list-item" type="button" active={active?.kind === 'skill' && active.name === skill.name} title={<span className="tool-list-title"><span>{skill.name}</span></span>} subtitle={<span className="skills-list-description" title={skill.description}><SkillSourceBadge sourceSkill={skill.source_skill} />{skill.description}</span>} leading={<SkillIcon skillName={skill.name} iconUrl={skill.icon_url} iconProxyUrl={skill.icon_proxy_url} size={19} />} onClick={() => selectSkill(skill.name)} />
+                {!collapsed ? items.map((skill) => {
+                  const selected = selectedSkills.includes(skill.name);
+                  return (
+                    <div key={skill.name} className={`skills-list-item-row${selected ? ' is-selected' : ''}`}
+                      draggable={!embedded && !skill.is_builtin}
+                      onDragStart={() => { if (!skill.is_builtin) setDraggedSkillName(skill.name); }}
+                      onDragEnd={() => setDraggedSkillName(null)}
+                      onDragOver={(event) => { if (!skill.is_builtin && draggedSkillName && draggedSkillName !== skill.name) event.preventDefault(); }}
+                      onDrop={() => void dropSkill(group?.id ?? null, skill.name)}
+                    >
+                      {!embedded && !skill.is_builtin ? (
+                        <button type="button" className="skills-select-button" aria-pressed={selected}
+                          aria-label={t(selected ? 'skills.deselectSkill' : 'skills.selectSkill', { name: skill.name })}
+                          onClick={() => toggleSkillSelection(skill.name)}
+                        >
+                          <span>{selected && <Check size={12} strokeWidth={3} />}</span>
+                        </button>
+                      ) : null}
+                      <ListItem className="skills-list-item" active={active?.kind === 'skill' && active.name === skill.name}
+                        title={skill.name}
+                        subtitle={<span className="skills-list-description" title={skill.description}><SkillSourceBadge sourceSkill={skill.source_skill} />{skill.description}</span>}
+                        leading={<SkillIcon skillName={skill.name} iconUrl={skill.icon_url} iconProxyUrl={skill.icon_proxy_url} size={18} />}
+                        onClick={() => selectSkill(skill.name)}
+                      />
                       {!embedded ? (
                         <span className="skills-list-item-actions">
                           <IconButton size="sm" variant="ghost" label={t('skills.moveSkill')} onClick={() => openMoveSkillDialog(skill)} disabled={busy || skill.is_builtin}>
-                            <FolderInput size={16} />
+                            <FolderInput size={15} />
                           </IconButton>
                           <IconButton size="sm" variant="ghost" label={t('skills.copyFilePath', { name: skill.name })} onClick={() => void copy(skill.skill_md, t('skills.localPathCopied'))}>
-                            <Copy size={16} />
+                            <Copy size={15} />
                           </IconButton>
                         </span>
                       ) : null}
                     </div>
-                  </div>
-                )) : null}
+                  );
+                }) : null}
               </div>
               );
             })}

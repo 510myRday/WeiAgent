@@ -789,6 +789,57 @@ test('a blank title cannot be saved automatically', async () => {
 });
 
 
+test('one-time tasks keep the last run time and flag failures without a success badge', async () => {
+  const once: AssistantTask = {
+    ...task, status: 'done',
+    schedule: { rule: { kind: 'once', at: task.created_at }, enabled: false, conversation_id: null, notify_channel_id: null },
+  };
+  vi.mocked(api.listTasks).mockResolvedValue([
+    { ...once, last_run: { ...run, status: 'completed' } },
+    { ...once, seq: 2, title: 'Another reminder', last_run: { ...run, status: 'failed' } },
+  ]);
+  mount();
+  const row = await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
+  expect(row).toHaveTextContent('Ended');
+  expect(row).toHaveTextContent(`Last run ${formatTaskTime(run.started_at, 'en')}`);
+  expect(row).not.toHaveTextContent('Succeeded');
+  expect(screen.getByRole('button', { name: 'Open task: Another reminder' })).toHaveTextContent('Failed');
+});
+
+test('active recurring schedules show both the last and next run times', async () => {
+  const nextAt = '2026-12-15T01:05:00Z';
+  vi.mocked(api.listTasks).mockResolvedValue([{
+    ...task, last_run: { ...run, status: 'completed' },
+    schedule: {
+      rule: { kind: 'interval', seconds: 300 }, enabled: true, next_at: nextAt,
+      conversation_id: null, notify_channel_id: null,
+    },
+  }]);
+  mount();
+  const row = await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
+  expect(row).toHaveTextContent(`Last run ${formatTaskTime(run.started_at, 'en')}`);
+  expect(row).toHaveTextContent(`Next run ${formatTaskTime(nextAt, 'en', true)}`);
+  expect(row).not.toHaveTextContent('Succeeded');
+});
+
+test('paused schedules show the last run time only when a run exists', async () => {
+  const paused: AssistantTask = {
+    ...task,
+    schedule: { rule: { kind: 'interval', seconds: 300 }, enabled: false, conversation_id: null, notify_channel_id: null },
+  };
+  const started_at = '2026-12-16T03:35:00Z';
+  vi.mocked(api.listTasks).mockResolvedValue([
+    { ...paused, last_run: { started_at, status: 'completed' } },
+    { ...paused, seq: 2, title: 'Never started' },
+  ]);
+  mount();
+  const row = await screen.findByRole('button', { name: 'Open task: Prepare the lesson' });
+  expect(row).toHaveTextContent('Paused');
+  expect(row).toHaveTextContent(`Last run ${formatTaskTime(started_at, 'en')}`);
+  expect(row).not.toHaveTextContent('Succeeded');
+  expect(screen.getByRole('button', { name: 'Open task: Never started' })).not.toHaveTextContent('Last run');
+});
+
 test('a completed manual run can be repeated from details without duplicate submissions', async () => {
   const started = deferred<AssistantTaskRun>();
   vi.mocked(api.runTask).mockReturnValue(started.promise);

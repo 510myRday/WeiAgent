@@ -303,6 +303,31 @@ async function checkViewport(browser, url, width) {
         assert.equal(await page.locator('.skills-list-item.is-active strong').innerText(), 'weiagentcli', label);
         assert.equal(await page.getByRole('dialog').count(), 0, label);
       }
+      if (nav === 'skills') {
+        if (mobile) await page.goto(`${url}#page=skills&agent=a&view=list`, { waitUntil: 'networkidle' });
+        const row = page.locator('.skills-list-item-row').filter({ hasText: 'design' });
+        const select = row.locator('.skills-select-button');
+        await select.click();
+        assert.equal(await select.getAttribute('aria-pressed'), 'true', label);
+        const checkbox = await select.boundingBox();
+        const icon = await row.locator('.list-item-leading').boundingBox();
+        assert(checkbox.x + checkbox.width <= icon.x, `${label} selection overlaps skill icon`);
+        const toolbar = page.locator('.skills-selection-toolbar');
+        assert(await toolbar.evaluate((bar) => {
+          const count = bar.querySelector('[role="status"]');
+          const move = bar.querySelector('.button > span');
+          return bar.scrollWidth <= bar.clientWidth && [count, move].every((node) =>
+            node.scrollWidth <= node.clientWidth && node.offsetHeight <= parseFloat(globalThis.getComputedStyle(node).lineHeight) + 1);
+        }), `${label} selection count and action must fit on one line`);
+        const moveButton = toolbar.locator('[aria-haspopup="menu"]');
+        await moveButton.click();
+        const menu = await toolbar.getByRole('menu').boundingBox();
+        const trigger = await moveButton.boundingBox();
+        assert(menu.y >= trigger.y + trigger.height, `${label} move menu opens below the toolbar action`);
+        await page.keyboard.press('Escape');
+        await toolbar.locator('.icon-button').click();
+        assert.equal(await toolbar.count(), 0, label);
+      }
       if (nav === 'tasks' || nav === 'scheduling') {
         const categories = page.locator('.task-categories');
         assert.equal(await page.locator('.main-pane .task-categories, .main-pane .search-input').count(), 0, label);

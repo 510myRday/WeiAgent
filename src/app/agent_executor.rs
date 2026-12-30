@@ -1809,6 +1809,11 @@ async fn store_tool_result(
     }
     let event = tool_event_result(&tool_message, result);
     let mut message_for_llm = tool_message;
+    if matches!(result, ToolResult::Completed { runtime: Some(runtime), .. } if runtime == "builtin_multi_edit")
+    {
+        message_for_llm.content =
+            super::tool_result::sanitize_stored_tool_content(&message_for_llm.content);
+    }
     // Persisted tool attachments remain file-backed, but the next chat
     // completion needs self-contained raster image data. Normalize only the
     // transient copy so history and frontend rendering keep using the compact

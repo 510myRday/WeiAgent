@@ -158,7 +158,13 @@ pub(super) fn sanitize_stored_tool_content(content: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(content) else {
         return content.to_string();
     };
-    if let Some(structured_content) = value.get_mut("structured_content") {
+    // The file diff is for the local review card only. Keep replaced or
+    // deleted text out of the model context on both live and replayed turns.
+    if value["runtime"] == "builtin_multi_edit" {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("structured_content");
+        }
+    } else if let Some(structured_content) = value.get_mut("structured_content") {
         *structured_content = sanitize_structured_content(structured_content);
     }
     serde_json::to_string(&value).unwrap_or_else(|_| content.to_string())
@@ -302,4 +308,16 @@ fn compact_web_extract_value(value: &mut Value) -> bool {
 
 pub(super) fn trim_chars(input: &str, max_chars: usize) -> String {
     crate::textutil::truncate_with_omission_notice(input, max_chars)
+}
+
+#[cfg(test)]
+mod multi_edit_tests {
+    #[test]
+    fn model_receives_summary_without_review_diff() {
+        let stored = r#"{"runtime":"builtin_multi_edit","stdout":"updated","structured_content":{"diffs":[{"diff":"-private"}]}}"#;
+        let content = super::sanitize_stored_tool_content(stored);
+        assert!(content.contains("updated"));
+        assert!(!content.contains("private"));
+        assert!(!content.contains("structured_content"));
+    }
 }

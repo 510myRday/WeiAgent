@@ -248,3 +248,32 @@
   border-top-color: var(--border-subtle);
   background: var(--surface-subtle);
 }
+
+.tool-card__output-shell .tool-card__diff {
+  max-height: 360px;
+  padding-inline: 0;
+}
+
+.tool-card__diff strong,
+.tool-card__diff span {
+  display: block;
+  padding-inline: var(--space-2-half);
+}
+
+.tool-card__diff strong {
+  padding-block: var(--space-1);
+  color: var(--color-text);
+  background: var(--surface-subtle);
+}
+
+.tool-card__diff-add {
+  color: var(--color-success);
+  background: var(--color-success-soft);
+}
+
+.tool-card__diff-remove {
+  color: var(--color-danger-text);
+  background: var(--color-danger-soft);
+}
+
+.tool-card__diff-hunk { color: var(--color-muted); }

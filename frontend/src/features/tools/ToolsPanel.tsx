@@ -279,8 +279,8 @@ export function ToolsPanel({ agents, providers, onOpenMain, onBackToList, onOpen
               <>
                 <PaneHeader
                   variant="page"
+                  fullWidthDescription
                   leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
-
                   title={builtin?.name ?? t('tools.title')}
                   description={builtin?.description ?? t('tools.description')}
                 />

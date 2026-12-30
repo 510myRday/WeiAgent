@@ -1,3 +1,7 @@
+mod commit;
+mod matching;
+mod preview;
+
 use std::{
     collections::{BTreeSet, HashMap},
     ffi::OsStr,
@@ -182,6 +186,7 @@ pub struct MultiEditSummary {
 
 #[derive(Debug)]
 struct FileEditOutcome {
+    diffs: serde_json::Value,
     summary: MultiEditSummary,
     changes: Vec<FileEditChange>,
     warnings: Vec<String>,
@@ -274,7 +279,6 @@ enum StagedFileOperation {
     Create {
         path: PathBuf,
         content: Vec<u8>,
-        overwritten: bool,
         previous_content: Option<Vec<u8>>,
     },
     Delete {
@@ -445,10 +449,11 @@ pub async fn execute_multi_edit(
     // Hold the per-path locks for the whole stage+commit window, and move the
     // synchronous filesystem work off the async runtime so a large batch does
     // not stall unrelated tasks on the shared worker threads.
-    let _file_locks = acquire_file_locks(&affected).await;
+    let file_locks = acquire_file_locks(&affected).await;
     let cwd_for_apply = workspace.cwd.clone();
     let operations_for_apply = operations.clone();
     let outcome = match tokio::task::spawn_blocking(move || {
+        let _locks = file_locks;
         apply_multi_edit_file(&cwd_for_apply, &operations_for_apply)
     })
     .await
@@ -487,7 +492,7 @@ pub async fn execute_multi_edit(
         runtime: Some("builtin_multi_edit".to_string()),
         cwd: None,
         output_cursor: 0,
-        structured_content: None,
+        structured_content: Some(outcome.diffs),
         is_error: false,
     }
 }
@@ -770,36 +775,8 @@ fn apply_multi_edit_file(
         })?;
     }
 
-    let mut changes = Vec::new();
-    let mut committed: Vec<StagedFileOperation> = Vec::with_capacity(staged.len());
-    for operation in staged {
-        match commit_operation(&operation) {
-            Ok(change) => {
-                changes.push(change);
-                committed.push(operation);
-            }
-            Err(error) => {
-                let rollback_warnings = rollback_committed(&committed);
-                // Only claim a clean rollback when every undo step succeeded;
-                // otherwise say exactly how many steps failed and surface the
-                // per-step details through the warnings.
-                let message = if committed.is_empty() {
-                    error
-                } else if rollback_warnings.is_empty() {
-                    format!("{error}; rolled back {} earlier change(s)", committed.len())
-                } else {
-                    format!(
-                        "{error}; attempted rollback of {} earlier change(s) but {} rollback step(s) failed, files may be partially modified",
-                        committed.len(),
-                        rollback_warnings.len()
-                    )
-                };
-                warnings.extend(rollback_warnings);
-                return Err(FileEditFailure { message, warnings });
-            }
-        }
-    }
-
+    let diffs = preview::build(cwd, &staged);
+    let changes = commit::commit(&staged, &mut warnings)?;
     if changes.is_empty() {
         return Err(FileEditFailure {
             message: "multi_file_operation produced no changes".to_string(),
@@ -808,6 +785,7 @@ fn apply_multi_edit_file(
     }
 
     Ok(FileEditOutcome {
+        diffs,
         summary: summarize_changes(&changes),
         changes,
         warnings,
@@ -836,7 +814,8 @@ fn stage_operation(
             }
             let endings = detect_line_endings(&original.content);
             let original_lf = normalize_to_lf(&original.content);
-            let (updated_lf, replacements) = apply_edits_to_lf(&original_lf, edits, path, index)?;
+            let (updated_lf, replacements) =
+                apply_edits_to_lf(&original_lf, edits, path, index, warnings)?;
             if updated_lf == original_lf {
                 return Err(format!(
                     "operation {index} edit for {path} produced no changes"
@@ -907,7 +886,6 @@ fn stage_operation(
             staged.push(StagedFileOperation::Create {
                 path: target,
                 content: content_bytes,
-                overwritten: previous.is_some(),
                 previous_content: previous.map(|existing| existing.bytes),
             });
         }
@@ -985,139 +963,6 @@ fn ensure_unique(touched: &mut BTreeSet<String>, path: &Path) -> Result<(), Stri
         ));
     }
     Ok(())
-}
-
-fn commit_operation(operation: &StagedFileOperation) -> Result<FileEditChange, String> {
-    match operation {
-        StagedFileOperation::Update {
-            path,
-            new_content,
-            replacements,
-            ..
-        } => {
-            write_file_bytes(path, new_content)?;
-            Ok(FileEditChange::Update {
-                path: fsutil::display_path(path),
-                move_path: None,
-                replacements: *replacements,
-            })
-        }
-        StagedFileOperation::Create {
-            path,
-            content,
-            overwritten,
-            ..
-        } => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    format!("failed to create parent for {}: {error}", path.display())
-                })?;
-            }
-            write_file_bytes(path, content)?;
-            Ok(FileEditChange::Add {
-                path: fsutil::display_path(path),
-                overwritten: Some(*overwritten),
-            })
-        }
-        StagedFileOperation::Delete { path, .. } => {
-            std::fs::remove_file(path)
-                .map_err(|error| format!("failed to delete {}: {error}", path.display()))?;
-            Ok(FileEditChange::Delete {
-                path: fsutil::display_path(path),
-            })
-        }
-        StagedFileOperation::Move {
-            from, to, content, ..
-        } => {
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    format!("failed to create parent for {}: {error}", to.display())
-                })?;
-            }
-            write_file_bytes(to, content)?;
-            std::fs::remove_file(from).map_err(|error| {
-                format!("failed to remove move source {}: {error}", from.display())
-            })?;
-            Ok(FileEditChange::Update {
-                path: fsutil::display_path(from),
-                move_path: Some(fsutil::display_path(to)),
-                replacements: 0,
-            })
-        }
-    }
-}
-
-/// Best-effort rollback of operations that already reached disk before a
-/// later stage failed. Iterates in reverse order; every failed undo step is
-/// reported individually and never aborts the remaining undo attempts.
-fn rollback_committed(committed: &[StagedFileOperation]) -> Vec<String> {
-    let mut warnings = Vec::new();
-    for operation in committed.iter().rev() {
-        match operation {
-            StagedFileOperation::Update {
-                path, old_content, ..
-            } => {
-                if let Err(error) = write_file_bytes(path, old_content) {
-                    warnings.push(error);
-                }
-            }
-            StagedFileOperation::Create {
-                path,
-                overwritten,
-                previous_content,
-                ..
-            } => {
-                let result = if *overwritten {
-                    if let Some(previous) = previous_content {
-                        write_file_bytes(path, previous)
-                    } else {
-                        Ok(())
-                    }
-                } else {
-                    remove_file_tolerant(path)
-                };
-                if let Err(error) = result {
-                    warnings.push(error);
-                }
-            }
-            StagedFileOperation::Delete { path, content } => {
-                if let Err(error) = write_file_bytes(path, content) {
-                    warnings.push(error);
-                }
-            }
-            StagedFileOperation::Move {
-                from,
-                to,
-                content,
-                overwritten_content,
-            } => {
-                if let Err(error) = write_file_bytes(from, content) {
-                    warnings.push(error);
-                }
-                let restore_to = if let Some(previous) = overwritten_content {
-                    write_file_bytes(to, previous)
-                } else {
-                    remove_file_tolerant(to)
-                };
-                if let Err(error) = restore_to {
-                    warnings.push(error);
-                }
-            }
-        }
-    }
-    warnings
-}
-
-/// Removing a file that is already gone is a successful undo, not a failure.
-fn remove_file_tolerant(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "rollback failed to remove {}: {error}",
-            path.display()
-        )),
-    }
 }
 
 /// Returns true if the IO error indicates the path (or a component of it)
@@ -1220,42 +1065,12 @@ fn encode_text(content: &str, encoding: TextEncoding) -> Result<Vec<u8>, String>
     }
 }
 
-fn write_file_bytes(path: &Path, content: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create parent for {}: {error}", path.display()))?;
-    }
-    let temp_name = format!(
-        ".{}.tmp-{}",
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "edit".to_string()),
-        Uuid::new_v4().simple()
-    );
-    let temp_path = match path.parent() {
-        Some(parent) => parent.join(&temp_name),
-        None => PathBuf::from(&temp_name),
-    };
-    let write_result = (|| {
-        std::fs::write(&temp_path, content)?;
-        // Windows rename does not replace an existing destination.
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        std::fs::rename(&temp_path, path)?;
-        Ok::<(), std::io::Error>(())
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    write_result.map_err(|error| format!("failed to write {}: {error}", path.display()))
-}
-
 fn apply_edits_to_lf(
     content: &str,
     edits: &[MultiEditFileEdit],
     path: &str,
     operation_index: usize,
+    warnings: &mut Vec<String>,
 ) -> Result<(String, usize), String> {
     let mut current = content.to_string();
     let mut total = 0usize;
@@ -1289,12 +1104,55 @@ fn apply_edits_to_lf(
         }
         let matches: Vec<_> = current.match_indices(&old).map(|(idx, _)| idx).collect();
         if matches.is_empty() {
-            return Err(format!(
+            let error = format!(
                 "operation {operation_index} edit {} old_string not found in {path}",
                 edit_index + 1
-            ));
+            );
+            if !edit.replace_all {
+                match matching::whitespace_match(&current, &old, &new) {
+                    Ok(Some(found)) => {
+                        let actual = &current[found.range.clone()];
+                        if applied_new_strings.iter().any(|prev| prev.contains(actual)) {
+                            return Err(format!(
+                                "{error}; whitespace match targets a previous new_string"
+                            ));
+                        }
+                        if actual == found.replacement {
+                            return Err(format!(
+                                "{error}; whitespace match would produce no change"
+                            ));
+                        }
+                        warnings.push(format!(
+                            "{path}:{} edit {} used a unique whitespace match; review the diff",
+                            found.line,
+                            edit_index + 1
+                        ));
+                        current.replace_range(found.range, &found.replacement);
+                        applied_new_strings.push(found.replacement);
+                        total += 1;
+                        continue;
+                    }
+                    Err(reason) => {
+                        return Err(format!(
+                            "{error}; {reason}{}",
+                            matching::hint(&current, &old)
+                        ));
+                    }
+                    Ok(None) => {}
+                }
+            }
+            return Err(format!("{error}{}", matching::hint(&current, &old)));
         }
         if edit.replace_all {
+            let growth = new
+                .len()
+                .saturating_sub(old.len())
+                .saturating_mul(matches.len());
+            if current.len().saturating_add(growth) > MAX_CONTENT_BYTES {
+                return Err(format!(
+                    "operation {operation_index} replace_all exceeds the file size limit for {path}"
+                ));
+            }
             current = current.replace(&old, &new);
             total = total.saturating_add(matches.len());
             applied_new_strings.push(new);
@@ -1338,25 +1196,27 @@ fn choose_closest_match(
     matches: &[usize],
     start_line: usize,
 ) -> Option<usize> {
-    if matches.is_empty() {
-        return None;
-    }
     let expected = start_line.max(1);
-    let old_line_count = old_string.split('\n').count().max(1);
-    matches.iter().copied().min_by_key(|byte_index| {
-        let actual_line = line_number_at_byte_index(content, *byte_index);
-        let distance_to_start = actual_line.abs_diff(expected);
-        let distance_to_end = actual_line.abs_diff(expected.saturating_add(old_line_count - 1));
-        distance_to_start.min(distance_to_end)
-    })
-}
-
-fn line_number_at_byte_index(content: &str, byte_index: usize) -> usize {
-    content[..byte_index.min(content.len())]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
+    let block_height = old_string.split_terminator('\n').count().saturating_sub(1);
+    let mut previous = 0;
+    let mut line = 1usize;
+    let mut best = None;
+    let mut distance = usize::MAX;
+    for &index in matches {
+        line += content.as_bytes()[previous..index]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        previous = index;
+        let candidate = expected.abs_diff(expected.clamp(line, line + block_height));
+        if candidate < distance {
+            best = Some(index);
+            distance = candidate;
+        } else if candidate == distance {
+            best = None;
+        }
+    }
+    best
 }
 
 fn summarize_changes(changes: &[FileEditChange]) -> MultiEditSummary {
@@ -1661,7 +1521,7 @@ mod tests {
             start_line: Some(2),
         }];
 
-        let (updated, replacements) = apply_edits_to_lf(content, &edits, "a.txt", 1)
+        let (updated, replacements) = apply_edits_to_lf(content, &edits, "a.txt", 1, &mut vec![])
             .expect("Chinese replacement should use valid UTF-8 boundaries");
 
         assert_eq!(replacements, 1);
@@ -1845,7 +1705,21 @@ mod tests {
         .await;
 
         match result {
-            ToolResult::Completed { exit_code, .. } => assert_eq!(exit_code, 0),
+            ToolResult::Completed {
+                exit_code,
+                structured_content: Some(preview),
+                ..
+            } => {
+                assert_eq!(exit_code, 0);
+                assert_eq!(preview["diffs"][0]["path"], "a.rs");
+                assert!(
+                    preview["diffs"][0]["diff"]
+                        .as_str()
+                        .unwrap()
+                        .contains("-    println!(\"old\");")
+                );
+                assert_eq!(preview["diffs"][1]["kind"], "create");
+            }
             other => panic!("unexpected result: {other:?}"),
         }
         assert!(std::fs::read_to_string(&file).unwrap().contains("new"));
@@ -2191,6 +2065,7 @@ mod tests {
             ],
             "a.txt",
             1,
+            &mut vec![],
         )
         .unwrap_err();
         assert!(err.contains("substring of a previous new_string"));
@@ -2241,6 +2116,12 @@ mod tests {
     }
 
     #[test]
+    fn equally_close_exact_matches_require_more_context() {
+        assert_eq!(choose_closest_match("x\n-\nx", "x", &[0, 4], 2), None);
+        assert_eq!(choose_closest_match("x x", "x", &[0, 2], 1), None);
+    }
+
+    #[test]
     fn start_line_zero_is_tolerated_and_block_end_hint_resolves() {
         // Two identical two-line blocks starting at lines 1 and 9.
         let content = "alpha\nbeta\n1\n2\n3\n4\n5\n6\nalpha\nbeta\n";
@@ -2255,13 +2136,14 @@ mod tests {
 
         // A hint on the block's last line still selects that block.
         let (updated, replacements) =
-            apply_edits_to_lf(content, &edits(Some(10)), "a.txt", 1).unwrap();
+            apply_edits_to_lf(content, &edits(Some(10)), "a.txt", 1, &mut vec![]).unwrap();
         assert_eq!(replacements, 1);
         assert!(updated.starts_with("alpha\nbeta\n"));
         assert!(updated.ends_with("ALPHA\nBETA\n"));
 
         // A zero hint counts as the top of the file instead of erroring.
-        let (updated, _) = apply_edits_to_lf(content, &edits(Some(0)), "a.txt", 1).unwrap();
+        let (updated, _) =
+            apply_edits_to_lf(content, &edits(Some(0)), "a.txt", 1, &mut vec![]).unwrap();
         assert!(updated.starts_with("ALPHA\nBETA\n"));
     }
 

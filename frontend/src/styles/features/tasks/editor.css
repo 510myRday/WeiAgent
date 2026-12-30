@@ -22,6 +22,8 @@ body:has(.tasks-main > .task-detail) .toast-viewport {
 }
 
 .task-detail .task-detail-header {
+  --prose-width: 100%;
+  --label-gap: 0;
   position: sticky;
   top: 0;
   z-index: 2;
@@ -48,11 +50,12 @@ body:has(.tasks-main > .task-detail) .toast-viewport {
 
 @container task-detail (max-width: 660px) {
   .task-detail .task-detail-header {
+    flex-wrap: nowrap;
     padding-block: var(--space-2);
     gap: var(--space-2);
   }
+  .task-detail-header .pane-actions { flex-shrink: 0; }
   .task-detail-meta .task-status { display: none; }
-  .task-detail-meta .auto-save-status { margin-inline-start: 0; }
   .task-detail-header .button { padding-inline: var(--space-3); }
   .task-detail-header .button-danger > span { display: none; }
 }
