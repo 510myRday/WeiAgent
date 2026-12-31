@@ -108,6 +108,7 @@ function modelUsageToConversationUsage(usage: ModelUsage): ConversationUsage {
 
 type UseConversationsOptions = {
   activeAgentId: string;
+  transcriptVisible?: boolean;
   newConversationTitle: string;
   imageOnlyConversationTitle: string;
   imageAttachmentTitleNote: string;
@@ -118,6 +119,7 @@ type UseConversationsOptions = {
 
 export function useConversations({
   activeAgentId,
+  transcriptVisible,
   newConversationTitle,
   imageOnlyConversationTitle,
   imageAttachmentTitleNote,
@@ -131,7 +133,7 @@ export function useConversations({
     isLoadingConversations, conversationsError, runningConversationIds, setRunningConversationIds,
     unreadConversationIdsByAgent, markConversationRead, forgetConversation, rememberRun, clearIndex,
     refreshUnreadState, loadConversationsForAgent,
-  } = useConversationIndex(activeAgentId, onError);
+  } = useConversationIndex(activeAgentId, onError, transcriptVisible);
   const [messages, setMessages] = useState<UiMessageItem[]>([]);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);

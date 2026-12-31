@@ -277,36 +277,53 @@ impl Store {
                 "SELECT attachments_json FROM conversation_messages WHERE conversation_id=?1 AND id=?2 AND role='user'",
                 params![conversation.to_string(), message.to_string()], |row| row.get(0),
             ).optional()?.ok_or(AppError::NotFound)?;
-            Ok(serde_json::from_str(&raw)?)
+            super::image_blobs::read_images(conn, &message.to_string(), &raw)
         }).await
     }
 
-    pub async fn enqueue_delegation(&self, job: CodingDelegation) -> AppResult<CodingDelegation> {
+    pub async fn enqueue_delegation(
+        &self,
+        mut job: CodingDelegation,
+    ) -> AppResult<CodingDelegation> {
         self.database.call(move |conn| {
+            let tx = conn.transaction()?;
             let message = job.message_id.to_string();
-            let previous: Option<String> = conn.query_row(
+            let previous: Option<String> = tx.query_row(
                 "SELECT data FROM coding_delegations WHERE message_id=?1 AND conversation_id=?2",
                 params![message,job.conversation_id.to_string()], |row| row.get(0),
             ).optional()?;
-            if let Some(value) = previous {
-                return Ok(serde_json::from_str(&value)?);
+            if let Some(value) = &previous {
+                let prior: CodingDelegation = serde_json::from_str(value)?;
+                if !prior.can_retry_attachments() || prior.agent_id != job.agent_id {
+                    return Ok(prior);
+                }
+                // No launch/send was attempted. Reuse the message's slot but
+                // invalidate any stale worker snapshot of the failed attempt.
+                job.id = prior.id;
+                job.revision = prior.revision + 1;
             }
             if let Some(thread) = &job.thread_id && !job.queued_turn {
-                let busy: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM coding_delegations WHERE pending=1
+                let busy: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM coding_delegations WHERE pending=1 AND id<>?3
                      AND json_extract(data,'$.server_id')=?1 AND json_extract(data,'$.thread_id')=?2)",
-                    params![job.server_id.to_string(), thread], |row| row.get(0),
+                    params![job.server_id.to_string(), thread, job.id.to_string()], |row| row.get(0),
                 )?;
                 if busy {
                     return Err(AppError::Conflict("Wait for the previous task on this thread".into()));
                 }
             }
-            conn.execute(
-                "INSERT INTO coding_delegations(id,conversation_id,message_id,pending,data,created_at)
-                 VALUES(?1,?2,?3,1,?4,?5)",
+            tx.execute(
+                if previous.is_some() {
+                    "UPDATE coding_delegations SET pending=1,data=?4,created_at=?5
+                     WHERE id=?1 AND conversation_id=?2 AND message_id=?3"
+                } else {
+                    "INSERT INTO coding_delegations(id,conversation_id,message_id,pending,data,created_at)
+                     VALUES(?1,?2,?3,1,?4,?5)"
+                },
                 params![job.id.to_string(), job.conversation_id.to_string(), message,
                     serde_json::to_string(&job)?,job.created_at.to_rfc3339()],
             )?;
+            tx.commit()?;
             Ok(job)
         }).await
     }
@@ -351,8 +368,27 @@ impl Store {
         }).await
     }
 
+    /// The worker owns T3 communication. Wait for its durable result without
+    /// polling the database or requesting another model turn.
+    pub(crate) async fn wait_for_delegation(
+        &self,
+        conversation: Uuid,
+        id: Uuid,
+    ) -> AppResult<CodingDelegation> {
+        loop {
+            // Register before reading so a completion during the read cannot be lost.
+            let finished = self.delegation_finished.notified();
+            let job = self.delegation(conversation, id).await?;
+            if job.terminal() {
+                return Ok(job);
+            }
+            finished.await;
+        }
+    }
+
     // A late poll must never overwrite an answer or cancellation.
     pub async fn save_delegation(&self, job: &mut CodingDelegation) -> AppResult<()> {
+        let finished = self.delegation_finished.clone();
         let rev = job.revision;
         let mut next = job.clone();
         next.revision += 1;
@@ -374,6 +410,9 @@ impl Store {
                     return Err(AppError::Conflict(
                         "Delegation has changed. Refresh to continue.".into(),
                     ));
+                }
+                if next.terminal() && !next.notified {
+                    finished.notify_waiters();
                 }
                 Ok(next)
             })

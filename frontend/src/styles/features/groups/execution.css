@@ -7,6 +7,13 @@
   gap: var(--space-2);
 }
 
+.group-task-detail .group-execution-list {
+  height: min(220px, 35dvh);
+  grid-auto-rows: max-content;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
 .group-execution-item {
   overflow: hidden;
   border: 1px solid var(--border-subtle);

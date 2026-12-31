@@ -243,6 +243,8 @@ export type CodingAgentVendorStatus = {
   installed: boolean;
   executable?: string | null;
   version?: string | null;
+  latest_version?: string | null;
+  update_available?: boolean;
   source?: string | null;
   login_state: 'signed_in' | 'signed_out' | 'unknown' | 'not_installed';
   login_detail?: string | null;

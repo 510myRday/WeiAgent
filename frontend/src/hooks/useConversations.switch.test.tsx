@@ -399,3 +399,38 @@ test('switching away between idle polls preserves the unread baseline', async ()
   await poll('second');
   expect(result.current.unreadConversationIdsByAgent).toEqual({ 'agent-a': ['conv-a'] });
 });
+
+test('a selected conversation stays unread while its transcript is hidden, including when a run finishes', async () => {
+  const { result, rerender } = renderHook(({ visible }) => useConversations({
+    activeAgentId: 'agent-a', transcriptVisible: visible,
+    newConversationTitle: 'New conversation', imageOnlyConversationTitle: 'Image',
+    imageAttachmentTitleNote: 'Image attached', runCancelledMessage: 'Cancelled', runInterruptedMessage: 'Interrupted',
+  }), { wrapper: I18nProvider, initialProps: { visible: true } });
+  await act(async () => { await result.current.loadConversationsForAgent('agent-a'); });
+  act(() => result.current.selectConversation('conv-a'));
+  rerender({ visible: false });
+  vi.mocked(api.listActiveAgentRuns).mockResolvedValueOnce([runningRun('r', 'conv-a')]);
+  await act(async () => { await result.current.refreshUnreadState(['agent-a']); });
+  expect(result.current.unreadConversationIdsByAgent).toEqual({});
+  await act(async () => { await result.current.loadConversationsForAgent('agent-a'); });
+  expect(result.current.unreadConversationIdsByAgent).toEqual({ 'agent-a': ['conv-a'] });
+  await act(async () => { await result.current.refreshUnreadState(['agent-a']); });
+  expect(result.current.unreadConversationIdsByAgent).toEqual({ 'agent-a': ['conv-a'] });
+  rerender({ visible: true });
+  expect(result.current.unreadConversationIdsByAgent).toEqual({});
+});
+
+test('counts new conversations with replies between polls without flagging older history or empty chats', async () => {
+  const { result } = renderConversations();
+  const poll = (revision: string) => act(async () => {
+    await result.current.refreshUnreadState(['agent-a'], true, undefined, { 'agent-a': revision });
+  });
+  await poll('1');
+  expect(result.current.unreadConversationIdsByAgent).toEqual({});
+  vi.mocked(api.listConversations).mockResolvedValueOnce([
+    conversationA, conversationB, { ...conversationA, id: 'new', message_count: 2 },
+    { ...conversationB, id: 'empty', message_count: 0 },
+  ]);
+  await poll('2');
+  expect(result.current.unreadConversationIdsByAgent).toEqual({ 'agent-a': ['new'] });
+});

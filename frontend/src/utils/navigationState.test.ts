@@ -4,6 +4,7 @@ import {
   readPersistedActiveAgentId,
   readPersistedActiveGroupId,
   readPersistedActiveNav,
+  readPersistedTaskView,
   readPersistedConversationId,
   readPersistedMobileView,
   writePersistedActiveAgentId,
@@ -29,6 +30,27 @@ test('persists the active navigation and chat selection independently', () => {
   expect(readPersistedActiveGroupId()).toBe('team');
   expect(readPersistedConversationId('agent-2')).toBe('agent-topic');
   expect(readPersistedConversationId('group:team')).toBe('group-topic');
+});
+
+test.each([
+  ['scheduling', undefined, 'scheduled'],
+  ['today', undefined, 'manual'],
+  ['all', undefined, 'manual'],
+  ['tasks', 'today', 'manual'],
+  ['tasks', 'all', 'manual'],
+  ['tasks', 'scheduling', 'scheduled'],
+  ['memos', 'paused', 'paused'],
+])('migrates stored navigation %s / %s to Tasks', (activeNav, taskView, expected) => {
+  localStorage.setItem(NAVIGATION_STATE_STORAGE_KEY, JSON.stringify({ activeNav, taskView }));
+  expect(readPersistedActiveNav()).toBe('tasks');
+  expect(readPersistedTaskView()).toBe(expected);
+});
+
+test('stores Memos and Tasks separately', () => {
+  writePersistedActiveNav('tasks');
+  expect(readPersistedActiveNav()).toBe('tasks');
+  writePersistedActiveNav('memos');
+  expect(readPersistedActiveNav()).toBe('memos');
 });
 
 test('does not leak a conversation selection into another agent or group', () => {

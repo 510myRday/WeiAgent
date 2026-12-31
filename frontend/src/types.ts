@@ -555,7 +555,7 @@ export type StreamEvent =
       };
     };
 
-export type NavKey = 'chat' | 'groups' | 'monitor' | 'agents' | 'tools' | 'skills' | 'tasks' | 'settings';
+export type NavKey = 'chat' | 'groups' | 'monitor' | 'agents' | 'tools' | 'skills' | 'memos' | 'tasks' | 'settings';
 
 export type SettingsSection = 'runtime' | 'agent' | 'providers' | 'proxies' | 'channels';
 
@@ -793,7 +793,7 @@ export type AssistantTaskRun = {
   error: string | null;
 };
 
-export type TaskWorkspaceView = AssistantTaskView | 'notes';
+export type TaskWorkspaceView = Exclude<AssistantTaskView, 'today' | 'all'> | 'notes';
 
 export type MemoGroup = { id: string; name: string; count: number };
 export type MemoGroups = { groups: MemoGroup[]; ungrouped: number };

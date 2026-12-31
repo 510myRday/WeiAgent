@@ -7,9 +7,11 @@ pub(super) fn needs_confirmation(args: &Value) -> bool {
         args["action"].as_str(),
         Some("fork" | "archive" | "cancel" | "steer" | "queue")
     ) || args["runtime_mode"] == "full-access"
-        || args["attachments"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty())
+        // Chat images are already supplied by the user. Reading a separate
+        // workspace file still requires permission.
+        || args["attachments"].as_array().is_some_and(|items| {
+            items.iter().filter_map(Value::as_str).any(|s| s.starts_with("file:"))
+        })
 }
 
 pub(super) async fn confirm(args: Value, ctx: &ToolExecutionContext, config: bool) -> ToolResult {
@@ -222,18 +224,7 @@ pub(super) async fn job(ctx: &ToolExecutionContext, id: Uuid) -> AppResult<Codin
 }
 
 fn done(action: &str, data: Value) -> ToolResult {
-    let value = json!({"action":action,"data":data});
-    ToolResult::Completed {
-        stdout: value.to_string(),
-        stderr: String::new(),
-        exit_code: 0,
-        duration_ms: 0,
-        runtime: Some(CODING_AGENT_RUNTIME.into()),
-        cwd: None,
-        output_cursor: 0,
-        structured_content: Some(value),
-        is_error: false,
-    }
+    structured_result(json!({"action":action,"data":data}))
 }
 
 #[derive(Deserialize)]

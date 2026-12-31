@@ -1,6 +1,7 @@
 import { ToolOptions } from '../tools/ToolOptions';
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Bot, CircleCheck, CircleOff, ExternalLink, FolderOpen, FolderPlus, Link2, RefreshCw, ShieldCheck, SlidersHorizontal, Unplug } from 'lucide-react';
+import { AlertCircle, CircleCheck, CircleOff, ExternalLink, FolderOpen, FolderPlus, Link2, RefreshCw, ShieldCheck, SlidersHorizontal, Unplug } from 'lucide-react';
+import { CodingAgentIcon } from '../tools/builtinToolIcons';
 import type {
   AgentToolsConfig,
   AgentToolsOverrides,
@@ -716,13 +717,7 @@ export function CodingAgentToolSettings({
           }} onStatus={setRuntime} onRefresh={() => {
             setCapabilitiesAttempt(n => n + 1);
             if (activeServer?.enabled) void handleRefreshConnection();
-          }} enabled={effective.enabled} activeServer={activeServer} capabilities={capabilities} authState={authState}>
-            <details className="settings-card basic-settings-card coding-agent-projects-card coding-agent-collapsible-card" onToggle={event => setRecentOpen(event.currentTarget.open)}>
-              <summary className="coding-agent-card-summary"><Bot size={17} /><strong>{t('tools.codingAgent.projectsTitle')}</strong></summary>
-              {recent.error && <p role="alert">{recent.error}</p>}
-              {recent.jobs.length ? recent.jobs.map(job => <DelegationCard key={job.id} job={job} update={recent.update} />) : <p className="muted">{t('tools.codingAgent.threadsEmpty')}</p>}
-            </details>
-          </CodingAgentRuntime>
+          }} enabled={effective.enabled} activeServer={activeServer} capabilities={capabilities} authState={authState} />
           <details className="settings-card basic-settings-card coding-agent-connection-card coding-agent-collapsible-card">
             <summary className="coding-agent-card-summary"><Link2 size={17} /><strong>{t('tools.codingAgent.connectionDetails')}</strong></summary>
             <div className="card-body">
@@ -744,7 +739,7 @@ export function CodingAgentToolSettings({
                   type="button"
                   onClick={() => void handleConnect()}
                   disabled={connecting || saving}
-                  icon={<Bot size={16} />}
+                  icon={<CodingAgentIcon size={16} />}
                 >
                   {connecting ? t('tools.codingAgent.connecting') : t('tools.codingAgent.connect')}
                 </Button>
@@ -825,6 +820,11 @@ export function CodingAgentToolSettings({
             {authState?.last_error ? <p className="mcp-error-line"><AlertCircle size={15} />{authState.last_error}</p> : null}
             <CodingAgentFunctions tools={activeServer?.tools ?? []} enabled={effective.enabled && Boolean(activeServer?.enabled)} />
             </div>
+          </details>
+          <details className="settings-card basic-settings-card coding-agent-projects-card coding-agent-collapsible-card" onToggle={event => setRecentOpen(event.currentTarget.open)}>
+            <summary className="coding-agent-card-summary"><CodingAgentIcon size={17} /><strong>{t('tools.codingAgent.projectsTitle')}</strong></summary>
+            {recent.error && <p role="alert">{recent.error}</p>}
+            {recent.jobs.length ? recent.jobs.map(job => <DelegationCard key={job.id} job={job} update={recent.update} />) : <p className="muted">{t('tools.codingAgent.threadsEmpty')}</p>}
           </details>
         </>}
       </div>

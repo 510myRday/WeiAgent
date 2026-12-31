@@ -298,7 +298,6 @@
 .group-task-detail-section-body { padding: var(--space-3) var(--space-3-half); }
 
 .group-task-detail-copy {
-  max-width: var(--prose-width);
   max-height: 220px;
   margin: 0;
   padding: var(--space-3) var(--space-3);

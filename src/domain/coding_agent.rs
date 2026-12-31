@@ -55,6 +55,12 @@ pub struct CodingAgentToolConfig {
     pub timeout_seconds: u64,
 }
 
+impl CodingAgentToolConfig {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled && self.mcp_server_id.is_some()
+    }
+}
+
 impl Default for CodingAgentToolConfig {
     fn default() -> Self {
         Self {
@@ -250,6 +256,10 @@ pub struct CodingAgentVendorStatus {
     pub executable: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
     /// `path`, `t3_managed` or `vscode`.
     #[serde(default)]
     pub source: Option<String>,
@@ -384,6 +394,9 @@ pub struct CodingDelegation {
     pub queued_turn: bool,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// Only set when attachment preparation failed before any thread submission.
+    #[serde(default)]
+    pub attachments_not_submitted: bool,
     #[serde(default)]
     pub notice_id: Option<Uuid>,
     pub server_id: Uuid,
@@ -406,6 +419,10 @@ pub struct CodingDelegation {
     pub revision: u64,
 }
 impl CodingDelegation {
+    pub fn can_retry_attachments(&self) -> bool {
+        self.attachments_not_submitted && self.status == "failed" && self.run_id.is_none()
+    }
+
     pub fn terminal(&self) -> bool {
         matches!(
             self.status.as_str(),

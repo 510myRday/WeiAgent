@@ -18,6 +18,9 @@ import { useWorkspaceScroll } from './hooks/useWorkspaceScroll';
 import {
   readPersistedActiveAgentId,
   readPersistedActiveNav,
+  readPersistedTaskView,
+  resolveTaskRoute,
+  taskPageForView,
   readPersistedMobileView,
   writePersistedActiveNav,
   writePersistedMobileView,
@@ -28,32 +31,37 @@ const ToolsPanel = lazy(() => import('./features/tools/ToolsPanel').then((module
 const SkillsPanel = lazy(() => import('./features/tools/SkillsPanel').then((module) => ({ default: module.SkillsPanel })));
 const SettingsPanel = lazy(() => import('./features/settings/SettingsPanel').then((module) => ({ default: module.SettingsPanel })));
 const MonitorPanel = lazy(() => import('./features/monitor/MonitorPanel').then((module) => ({ default: module.MonitorPanel })));
+const MemosPanel = lazy(() => import('./features/tasks/TasksPanel').then((module) => ({ default: module.MemosPanel })));
 const TasksPanel = lazy(() => import('./features/tasks/TasksPanel').then((module) => ({ default: module.TasksPanel })));
 
+
+function defaultTaskView(nav: NavKey) {
+  return nav === 'memos' ? 'notes' : 'manual';
+}
 
 export function App() {
   const { t, locale, setLocale } = useI18n();
   const [initialRoute] = useState(readWorkspaceRoute);
   const { toast } = useFeedback();
   const [activeNav, setActiveNav] = useState<NavKey>(() => initialRoute.nav ?? readPersistedActiveNav());
+  const TaskPage = activeNav === 'memos' ? MemosPanel : activeNav === 'tasks' ? TasksPanel : null;
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => initialRoute.section ?? 'runtime');
   const [returnRoutes, setReturnRoutes] = useSessionState<WorkspaceRoute[]>('return-routes', []);
   const [contextCollapsed, setContextCollapsed] = useSessionState('context-collapsed', false);
+  const [isDesktop, setIsDesktop] = useState(() => window.matchMedia('(min-width: 921px)').matches);
   const [mobileView, setMobileView] = useState<MobileView>(() => (
-    initialRoute.view ?? (activeNav === 'tasks' ? 'main' : (window.matchMedia('(min-width: 921px)').matches ? 'list' : readPersistedMobileView()))
+    initialRoute.view ?? (TaskPage ? 'main' : (isDesktop ? 'list' : readPersistedMobileView()))
   ));
   const [pendingConversationId, setPendingConversationId] = useState('');
   const [pendingGroupId, setPendingGroupId] = useState('');
   const [initialUnread] = useState(() => countUnreadConversations(readUnreadConversations()));
   const [chatUnreadCount, setChatUnreadCount] = useState(initialUnread.chat);
   const [groupUnreadCount, setGroupUnreadCount] = useState(initialUnread.groups);
-  const [conversationTab, setConversationTab] = useSessionState<'chat' | 'groups'>('conversation-tab', 'chat');
-  useEffect(() => {
-    if (activeNav === 'chat' || activeNav === 'groups') setConversationTab(activeNav);
-  }, [activeNav, setConversationTab]);
-  const [taskRequest, setTaskRequest] = useState<{ view: TaskWorkspaceView }>(() => ({
-    view: new URLSearchParams(location.hash.slice(1)).get('page') === 'scheduling' ? 'scheduled' : 'notes',
-  }));
+  const [taskView, setTaskView] = useState<TaskWorkspaceView>(() => {
+    if (initialRoute.nav) return initialRoute.taskView ?? defaultTaskView(activeNav);
+    return readPersistedTaskView() ?? defaultTaskView(activeNav);
+  });
+  const [taskPageKey, setTaskPageKey] = useState(0);
   const [initialLoadError, setInitialLoadError] = useState('');
   const [isRefreshingInitialData, setIsRefreshingInitialData] = useState(false);
   const hasRestoredInitialChatSelectionRef = useRef(false);
@@ -67,8 +75,9 @@ export function App() {
   useEffect(() => {
     const desktopQuery = window.matchMedia('(min-width: 921px)');
     const syncResponsiveState = () => {
+      setIsDesktop(desktopQuery.matches);
       if (desktopQuery.matches) {
-        setMobileView(activeNav === 'tasks' ? 'main' : 'list');
+        setMobileView(activeNav === 'tasks' || activeNav === 'memos' ? 'main' : 'list');
       }
     };
     syncResponsiveState();
@@ -105,9 +114,20 @@ export function App() {
     removeAgent,
   } = useAgents();
   const agentIds = useMemo(() => agents.map((agent) => agent.id), [agents]);
-  const route = { nav: activeNav, section: settingsSection, view: mobileView, agentId: activeAgentId };
+  const route = {
+    nav: activeNav, section: settingsSection, view: mobileView, agentId: activeAgentId,
+    taskView: TaskPage ? taskView : undefined,
+  };
+  function openTaskPage(view: TaskWorkspaceView) {
+    setTaskView(view);
+    setTaskPageKey(key => key + 1);
+  }
   function restoreRoute(next: Partial<WorkspaceRoute>) {
-    if (next.nav) setActiveNav(next.nav);
+    const taskRoute = resolveTaskRoute(next.nav, next.taskView);
+    if (taskRoute) {
+      if (taskRoute.taskView !== taskView) openTaskPage(taskRoute.taskView);
+      setActiveNav(taskRoute.nav);
+    } else if (next.nav) setActiveNav(next.nav);
     if (next.section) setSettingsSection(next.section);
     if (next.view) setMobileView(next.view);
     if (next.agentId !== undefined) {
@@ -137,8 +157,8 @@ export function App() {
     restoreRoute(previous);
     setReturnRoutes((current) => current.slice(0, returnRouteIndex));
   }
-  // Defer chat requests until first use. Keep the last chat mounted across
-  // navigation so a background stream, selection and composer draft survive.
+  // Keep the unread index alive on every route. Defer selecting a chat and
+  // fetching its transcript until the first visit, then preserve drafts and streams.
   const chatMode = activeNav === 'groups' ? 'groups' : activeNav === 'chat' ? 'agents' : null;
   const [lastChatMode, setLastChatMode] = useState<typeof chatMode>(chatMode);
   useEffect(() => { if (chatMode) setLastChatMode(chatMode); }, [chatMode]);
@@ -149,7 +169,7 @@ export function App() {
     latestConversationUpdatedAtByAgent,
     isReady: isAgentActivityReady,
     touchAgentActivity,
-  } = useAgentActivity(agentIds, activeNav === 'agents');
+  } = useAgentActivity(agentIds);
 
   const handleAgentChange = useCallback((id: string) => {
     hasUserSelectedAgentRef.current = true;
@@ -222,12 +242,12 @@ export function App() {
     return updated;
   }
 
-  function handleNavChange(nav: NavKey, taskView: TaskWorkspaceView = 'notes') {
-    if (nav === 'tasks') setTaskRequest({ view: taskView });
+  function handleNavChange(nav: NavKey, view?: TaskWorkspaceView) {
+    if (nav === 'tasks' || nav === 'memos') openTaskPage(view ?? defaultTaskView(nav));
     if (nav !== activeNav) setContextCollapsed(false);
     setReturnRoutes([]);
     setActiveNav(nav);
-    setMobileView(nav === 'tasks' ? 'main' : 'list');
+    setMobileView(nav === 'tasks' || nav === 'memos' ? 'main' : 'list');
   }
 
   function openSettings(section: SettingsSection) {
@@ -262,8 +282,8 @@ export function App() {
     setMobileView('list');
   }
 
-  function openTasks(view?: TaskWorkspaceView) {
-    handleNavChange('tasks', view);
+  function openTasks(view: TaskWorkspaceView = 'manual') {
+    handleNavChange(taskPageForView(view), view);
   }
 
   function openConversation(scopeId: string, conversationId: string) {
@@ -320,7 +340,6 @@ export function App() {
         groupUnreadCount={groupUnreadCount}
         settings={settingsForm}
         onNavChange={handleNavChange}
-        conversationTab={conversationTab}
         onOpenSettings={openSettings}
         onSettingsSave={saveSettingsWithLocale}
         contextCollapsed={contextCollapsed}
@@ -329,16 +348,14 @@ export function App() {
 
       <WorkspaceNavigationContext.Provider value={returnRoute ? { label: t('ux.returnTo', { page: t(`nav.${returnRoute.nav}`) }), onReturn: returnToOrigin, destination: returnRoute.nav } : null}>
       <AppErrorBoundary scope="feature" resetKey={`${activeNav}:${activeAgentId}`}>
-        {mountedChatMode && <ViewActivityContext.Provider value={chatVisible}>
+        <ViewActivityContext.Provider value={chatVisible}>
         <ChatPanel
           agents={agents}
           providers={providers}
           isVisible={chatVisible}
-          mode={mountedChatMode}
-          onModeChange={handleNavChange}
-          chatUnreadCount={chatUnreadCount}
-          groupUnreadCount={groupUnreadCount}
-          activeAgentId={activeAgentId}
+          mainPaneVisible={isDesktop || mobileView === 'main'}
+          mode={mountedChatMode ?? 'agents'}
+          activeAgentId={mountedChatMode ? activeAgentId : ''}
           onAgentChange={handleAgentChange}
           onAgentEdit={editAgent}
           onOpenAgentSettings={openAgentSettings}
@@ -360,7 +377,7 @@ export function App() {
           onOpenConversation={openConversation}
           onOpenTasks={openTasks}
         />
-        </ViewActivityContext.Provider>}
+        </ViewActivityContext.Provider>
         <Suspense fallback={<PanelLoading label={t('sidebar.loading')} />}>
         {activeNav === 'monitor' && (
           <MonitorPanel
@@ -372,10 +389,12 @@ export function App() {
             onBackToList={openListPane}
           />
         )}
-        {activeNav === 'tasks' && (
-          <TasksPanel
+        {TaskPage && (
+          <TaskPage
+            key={taskPageKey}
             agents={agents}
-            request={taskRequest}
+            view={taskView}
+            onViewChange={setTaskView}
             onOpenMain={openMainPane}
             onBackToList={openListPane}
             onOpenConversation={openConversation}

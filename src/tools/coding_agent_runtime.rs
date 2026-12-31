@@ -1,8 +1,10 @@
 use std::{
+    collections::HashMap,
     ffi::OsString,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -29,6 +31,7 @@ const T3_WEB_URL: &str = "http://127.0.0.1:3773";
 const T3_LATEST_RELEASE_API: &str = "https://api.github.com/repos/pingdotgg/t3code/releases/latest";
 const LATEST_RELEASE_TTL: Duration = Duration::from_secs(30 * 60);
 const LATEST_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROVIDER_RELEASE_RETRY: Duration = Duration::from_secs(60);
 const STATUS_CACHE_TTL: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -57,6 +60,8 @@ struct CachedLatestRelease {
 
 #[derive(Debug, Clone, Copy)]
 enum InstallSpec {
+    /// Upgrade the active standalone CLI through its own launcher.
+    SelfUpdate,
     /// Install or update through a globally installed npm package.
     Npm(&'static str),
     /// Run the vendor's own installer script.
@@ -81,6 +86,55 @@ struct VendorSpec {
     /// Human-readable command shown in the settings UI.
     login_command: &'static str,
     docs_url: &'static str,
+}
+
+impl VendorSpec {
+    fn release_url(&self, spec: InstallSpec) -> Option<String> {
+        match spec {
+            InstallSpec::SelfUpdate => {
+                Some("https://releases.openai.com/codex/channels/latest".into())
+            }
+            InstallSpec::Npm(package) => {
+                let name = package.trim_end_matches("@latest").replace('/', "%2F");
+                Some(format!("https://registry.npmjs.org/{name}/latest"))
+            }
+            InstallSpec::Shell { .. } if self.driver_kind == "kiro" => {
+                Some("https://prod.download.cli.kiro.dev/stable/latest/manifest.json".into())
+            }
+            InstallSpec::Shell { .. } if self.driver_kind == "fx" => {
+                Some("https://releases.fx.sh/latest.txt".into())
+            }
+            _ => None,
+        }
+    }
+
+    fn install_spec(&self, installed: Option<&(PathBuf, &'static str)>) -> InstallSpec {
+        let Some((launcher, source)) = installed else {
+            return self.install;
+        };
+        if self.driver_kind != "codex" {
+            return self.install;
+        }
+        match *source {
+            "t3_managed" => return InstallSpec::Manual("Update Codex in T3 Code"),
+            "vscode" => return InstallSpec::Manual("Update the Codex extension in VS Code"),
+            _ => {}
+        }
+        // ~/.local/bin/codex can point through standalone/current to a versioned
+        // release. Resolve it for identification only, never to launch the update.
+        let resolved = launcher.canonicalize().unwrap_or_else(|_| launcher.clone());
+        if resolved
+            .ancestors()
+            .any(|dir| dir.ends_with("packages/standalone"))
+            || resolved
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|dir| dir.join("codex-package.json").is_file())
+        {
+            return InstallSpec::SelfUpdate;
+        }
+        self.install
+    }
 }
 
 const VENDORS: [VendorSpec; 7] = [
@@ -183,6 +237,7 @@ pub struct CodingAgentRuntimeManager {
     last_error: RwLock<Option<String>>,
     cache: RwLock<Option<CachedStatus>>,
     latest_release: RwLock<Option<CachedLatestRelease>>,
+    provider_releases: Arc<Mutex<HashMap<String, CachedLatestRelease>>>,
     refresh_lock: Mutex<()>,
     lifecycle_lock: Mutex<()>,
 }
@@ -204,6 +259,7 @@ impl CodingAgentRuntimeManager {
             last_error: RwLock::new(None),
             cache: RwLock::new(None),
             latest_release: RwLock::new(None),
+            provider_releases: Arc::default(),
             refresh_lock: Mutex::new(()),
             lifecycle_lock: Mutex::new(()),
         })
@@ -349,7 +405,37 @@ impl CodingAgentRuntimeManager {
         driver: &str,
     ) -> AppResult<CodingAgentRuntimeStatus> {
         let vendor = find_vendor(normalize_driver(driver)?)?;
-        let (program, args) = match vendor.install {
+        let installed = self.installed_vendor(vendor);
+        let spec = vendor.install_spec(installed.as_ref());
+        let (program, args) = self.provider_install_command(spec, installed.as_ref())?;
+        self.begin_operation(
+            "install_provider",
+            Some(vendor.driver_kind),
+            &format!("Installing {}", vendor.display_name),
+        )
+        .await?;
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let result = manager
+                .run_provider_install(vendor, spec, &program, &args, installed.as_ref())
+                .await;
+            manager.finish_operation(result).await;
+        });
+        self.refresh().await
+    }
+
+    fn provider_install_command(
+        &self,
+        spec: InstallSpec,
+        installed: Option<&(PathBuf, &'static str)>,
+    ) -> AppResult<(PathBuf, Vec<String>)> {
+        let command = match spec {
+            InstallSpec::SelfUpdate => {
+                let (launcher, _) = installed.ok_or_else(|| {
+                    AppError::BadRequest("Codex is no longer installed".to_string())
+                })?;
+                (launcher.clone(), vec!["update".to_string()])
+            }
             InstallSpec::Npm(package) => {
                 let Some(npm) = self.find_on_path("npm") else {
                     return Err(AppError::BadRequest(
@@ -363,32 +449,61 @@ impl CodingAgentRuntimeManager {
                 )
             }
             InstallSpec::Shell { unix, windows } => install_shell_command(unix, windows)?,
-            InstallSpec::Manual(hint) => {
-                return Err(AppError::BadRequest(hint.to_string()));
-            }
+            InstallSpec::Manual(hint) => return Err(AppError::BadRequest(hint.to_string())),
         };
-        self.begin_operation(
-            "install_provider",
-            Some(vendor.driver_kind),
-            &format!("Installing {}", vendor.display_name),
+        Ok(command)
+    }
+
+    async fn run_provider_install(
+        &self,
+        vendor: &VendorSpec,
+        spec: InstallSpec,
+        program: &Path,
+        args: &[String],
+        installed: Option<&(PathBuf, &'static str)>,
+    ) -> Result<(), String> {
+        if vendor.driver_kind == "codex"
+            && matches!(spec, InstallSpec::Npm(_))
+            && let Some((active, _)) = installed
+        {
+            // Multiple Node installations can also shadow one another. Do not
+            // install into another prefix while the old launcher stays active.
+            let root = self.probe(program, &["root", "-g"], PROBE_TIMEOUT).await?;
+            if !root.success || root.stdout.is_empty() {
+                return Err("Could not determine the global npm installation directory".into());
+            }
+            let root = PathBuf::from(root.stdout);
+            if !npm_owns_codex(active, &root) {
+                return Err(format!(
+                    "Active Codex ({}) does not belong to npm ({}). Update it with its original installer.",
+                    active.display(),
+                    root.display()
+                ));
+            }
+        }
+        self.run_logged_command(
+            program,
+            args,
+            &[],
+            INSTALL_TIMEOUT,
+            &format!("provider install: {}", vendor.driver_kind),
         )
         .await?;
-        let manager = self.clone();
-        let driver = vendor.driver_kind.to_string();
-        tokio::spawn(async move {
-            let result = manager
-                .run_logged_command(
-                    &program,
-                    &args,
-                    &[],
-                    INSTALL_TIMEOUT,
-                    &format!("provider install: {driver}"),
-                )
-                .await
-                .map(|_| ());
-            manager.finish_operation(result).await;
-        });
-        self.refresh().await
+        if vendor.driver_kind == "codex" {
+            let active = self
+                .vendor_executable(vendor)
+                .ok_or("Codex was not found after installation")?;
+            let version = self.probe(&active, &["--version"], PROBE_TIMEOUT).await?;
+            if !version.success
+                || semantic_version(&first_line(&version.stdout, &version.stderr)).is_none()
+            {
+                return Err(format!(
+                    "Cannot verify the active Codex version at {}",
+                    active.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Start the client's own browser sign-in flow. The process keeps running
@@ -516,9 +631,11 @@ impl CodingAgentRuntimeManager {
     }
 
     async fn detect(&self) -> CodingAgentRuntimeStatus {
+        // A probe that began during an update can still see the old executable.
+        // Only a fresh probe after completion should publish the final state.
+        let operation = self.operation.read().await.clone();
         let t3 = self.detect_t3().await;
         let providers = self.detect_providers().await;
-        let operation = self.operation.read().await.clone();
         CodingAgentRuntimeStatus {
             platform: std::env::consts::OS.to_string(),
             supported: matches!(std::env::consts::OS, "macos" | "linux" | "windows"),
@@ -649,10 +766,46 @@ impl CodingAgentRuntimeManager {
         }
     }
 
+    // Return immediately on a cache miss. The settings page's next status poll
+    // picks up the release without delaying version probes or sign-in actions.
+    async fn provider_release(&self, url: String) -> Option<String> {
+        let mut releases = self.provider_releases.lock().await;
+        if let Some(cached) = releases.get(&url) {
+            let ttl = if cached.version.is_some() {
+                LATEST_RELEASE_TTL
+            } else {
+                PROVIDER_RELEASE_RETRY
+            };
+            if cached.at.elapsed() < ttl {
+                return cached.version.clone();
+            }
+        }
+        // Reserve the lookup so concurrent refreshes cannot start another one.
+        releases.insert(
+            url.clone(),
+            CachedLatestRelease {
+                at: Instant::now(),
+                version: None,
+            },
+        );
+        let cache = Arc::clone(&self.provider_releases);
+        tokio::spawn(async move {
+            let version = fetch_provider_release(&url).await;
+            cache.lock().await.insert(
+                url,
+                CachedLatestRelease {
+                    at: Instant::now(),
+                    version,
+                },
+            );
+        });
+        None
+    }
+
     async fn detect_providers(&self) -> Vec<CodingAgentVendorStatus> {
         futures_util::future::join_all(VENDORS.iter().map(|vendor| async move {
-            let candidates = self.vendor_candidates(vendor);
-            let installed = candidates.iter().find(|(path, _)| path.is_file()).cloned();
+            let installed = self.installed_vendor(vendor);
+            let spec = vendor.install_spec(installed.as_ref());
             let mut version = None;
             let mut login_state = "not_installed".to_string();
             let mut login_detail = None;
@@ -676,6 +829,17 @@ impl CodingAgentRuntimeManager {
                     login_detail = detail;
                 }
             }
+            let install_supported = self.install_supported(spec);
+            let current = version.as_deref().and_then(provider_version);
+            let latest_version = if install_supported
+                && current.is_some()
+                && let Some(url) = vendor.release_url(spec)
+            {
+                self.provider_release(url).await
+            } else {
+                None
+            };
+            let update_available = provider_update_available(current, latest_version.as_deref());
             CodingAgentVendorStatus {
                 driver_kind: vendor.driver_kind.to_string(),
                 display_name: vendor.display_name.to_string(),
@@ -684,32 +848,36 @@ impl CodingAgentRuntimeManager {
                     .as_ref()
                     .map(|(path, _)| crate::fsutil::display_path(path)),
                 version,
+                latest_version,
+                update_available,
                 source: installed.map(|(_, source)| source.to_string()),
                 login_state,
                 login_detail,
                 login_supported: vendor.login_args.is_some(),
                 login_command: Some(vendor.login_command.to_string()),
                 logout_supported: vendor.logout_args.is_some(),
-                install_supported: self.install_supported(vendor),
-                install_hint: self.install_hint(vendor),
+                install_supported,
+                install_hint: self.install_hint(spec),
                 docs_url: vendor.docs_url.to_string(),
             }
         }))
         .await
     }
 
-    fn install_supported(&self, vendor: &VendorSpec) -> bool {
-        match vendor.install {
+    fn install_supported(&self, spec: InstallSpec) -> bool {
+        match spec {
+            InstallSpec::SelfUpdate => true,
             InstallSpec::Npm(_) => self.find_on_path("npm").is_some(),
-            InstallSpec::Shell { .. } => install_shell_command_supported(vendor),
+            InstallSpec::Shell { windows, .. } => !cfg!(windows) || windows.is_some(),
             InstallSpec::Manual(_) => false,
         }
     }
 
-    fn install_hint(&self, vendor: &VendorSpec) -> String {
-        match vendor.install {
+    fn install_hint(&self, spec: InstallSpec) -> String {
+        match spec {
+            InstallSpec::SelfUpdate => "codex update".to_string(),
             InstallSpec::Npm(package) => {
-                format!("npm install -g {}", package.trim_end_matches("@latest"))
+                format!("npm install -g {package}")
             }
             InstallSpec::Shell { unix, windows } => {
                 if cfg!(windows) {
@@ -723,10 +891,13 @@ impl CodingAgentRuntimeManager {
     }
 
     fn vendor_executable(&self, vendor: &VendorSpec) -> Option<PathBuf> {
+        self.installed_vendor(vendor).map(|(path, _)| path)
+    }
+
+    fn installed_vendor(&self, vendor: &VendorSpec) -> Option<(PathBuf, &'static str)> {
         self.vendor_candidates(vendor)
             .into_iter()
             .find(|(path, _)| path.is_file())
-            .map(|(path, _)| path)
     }
 
     fn vendor_candidates(&self, vendor: &VendorSpec) -> Vec<(PathBuf, &'static str)> {
@@ -1461,11 +1632,21 @@ fn install_shell_command(
     }
 }
 
-fn install_shell_command_supported(vendor: &VendorSpec) -> bool {
-    match vendor.install {
-        InstallSpec::Shell { windows, .. } => !cfg!(windows) || windows.is_some(),
-        _ => false,
+fn npm_owns_codex(active: &Path, root: &Path) -> bool {
+    let Ok(active) = active.canonicalize() else {
+        return false;
+    };
+    let package = root.join("@openai/codex");
+    if cfg!(windows)
+        && package.join("package.json").is_file()
+        && let Some(prefix) = root.parent().and_then(|path| path.canonicalize().ok())
+        && active.parent() == Some(prefix.as_path())
+    {
+        return true;
     }
+    package
+        .canonicalize()
+        .is_ok_and(|dir| active.starts_with(dir))
 }
 
 fn parse_login_state(driver: &str, probe: &ProbeOutput) -> (String, Option<String>) {
@@ -1587,6 +1768,42 @@ fn parse_pairing_info(text: &str) -> (Option<String>, Option<String>) {
         pairing_token = Some(token.to_string());
     }
     (pairing_url, pairing_token)
+}
+
+fn provider_version(line: &str) -> Option<semver::Version> {
+    line.split_whitespace()
+        .find_map(|part| semver::Version::parse(part.trim_start_matches(['v', 'V'])).ok())
+}
+
+fn provider_update_available(current: Option<semver::Version>, latest: Option<&str>) -> bool {
+    current
+        .zip(latest.and_then(provider_version))
+        .is_some_and(|(current, latest)| current.cmp_precedence(&latest).is_lt())
+}
+
+fn parse_provider_release(body: &str) -> Option<String> {
+    let metadata = serde_json::from_str::<serde_json::Value>(body).ok();
+    let version = match &metadata {
+        Some(value) => value
+            .get("version")
+            .or_else(|| value.get("tag_name"))?
+            .as_str()?,
+        None => body.trim(),
+    };
+    let version = version.strip_prefix("rust-").unwrap_or(version);
+    semver::Version::parse(version.trim_start_matches('v'))
+        .ok()
+        .map(|v| v.to_string())
+}
+
+async fn fetch_provider_release(url: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent("WeiAgent")
+        .build()
+        .ok()?;
+    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    parse_provider_release(&response.text().await.ok()?)
 }
 
 fn parse_version(value: &str) -> Option<(u64, u64, u64, bool)> {
@@ -1900,6 +2117,132 @@ mod tests {
         assert_eq!(normalize_driver("pi").unwrap(), "pi");
         assert_eq!(normalize_driver("fx").unwrap(), "fx");
         assert!(normalize_driver("unknown").is_err());
+    }
+
+    #[test]
+    fn provider_updates_require_a_confirmed_newer_release() {
+        let current = || provider_version("codex-cli 0.180.0");
+        for version in [
+            None,
+            Some("invalid"),
+            Some("0.179.0"),
+            Some("0.180.0"),
+            Some("0.180.0+build.2"),
+        ] {
+            assert!(!provider_update_available(current(), version));
+        }
+        assert!(!provider_update_available(
+            provider_version("error 403"),
+            Some("1.0.0")
+        ));
+        assert!(provider_update_available(current(), Some("0.181.0")));
+        assert!(provider_update_available(
+            provider_version("v1.0.0-rc.1"),
+            Some("1.0.0")
+        ));
+        assert_eq!(
+            parse_provider_release(r#"{"tag_name":"rust-v0.180.0"}"#).as_deref(),
+            Some("0.180.0")
+        );
+        assert_eq!(
+            parse_provider_release(r#"{"version":"3.14.0"}"#).as_deref(),
+            Some("3.14.0")
+        );
+        assert_eq!(
+            parse_provider_release("v0.0.21\n").as_deref(),
+            Some("0.0.21")
+        );
+        assert!(parse_provider_release("503 Service unavailable").is_none());
+    }
+
+    #[tokio::test]
+    async fn provider_release_is_looked_up_once_in_background() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = Arc::new(AtomicUsize::new(0));
+        let requests = count.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/latest", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/latest",
+            axum::routing::get(move || {
+                requests.fetch_add(1, Ordering::Relaxed);
+                async { r#"{"version":"1.2.3"}"# }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = CodingAgentRuntimeManager::new(tmp.path()).unwrap();
+        assert_eq!(manager.provider_release(url.clone()).await, None);
+        let version = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(version) = manager.provider_release(url.clone()).await {
+                    break version;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(version, "1.2.3");
+        assert_eq!(manager.provider_release(url).await, Some(version));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_codex_updates_the_selected_launcher_even_with_an_npm_copy() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = CodingAgentRuntimeManager::new(tmp.path()).unwrap();
+        let vendor = find_vendor("codex").unwrap();
+        let release = tmp
+            .path()
+            .join(".codex/packages/standalone/releases/0.177.1/bin");
+        let root = tmp.path().join("node_modules");
+        let package = root.join("@openai/codex/bin");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(release.join("codex"), "").unwrap();
+        std::fs::write(package.join("codex.js"), "").unwrap();
+        let launcher = tmp.path().join("codex");
+        symlink(release.join("codex"), &launcher).unwrap();
+        let installed = (launcher.clone(), "path");
+        let spec = vendor.install_spec(Some(&installed));
+        assert!(manager.install_supported(spec));
+        assert_eq!(manager.install_hint(spec), "codex update");
+        let (program, args) = manager
+            .provider_install_command(spec, Some(&installed))
+            .unwrap();
+        assert_eq!(program, launcher);
+        assert_eq!(args, ["update"]);
+        assert!(!npm_owns_codex(&launcher, &root));
+        let npm_cli = tmp.path().join("npm-codex");
+        symlink(package.join("codex.js"), &npm_cli).unwrap();
+        assert!(npm_owns_codex(&npm_cli, &root));
+        assert!(!npm_owns_codex(
+            &npm_cli,
+            &tmp.path().join("other/node_modules")
+        ));
+        assert!(matches!(
+            vendor.install_spec(Some(&(npm_cli, "path"))),
+            InstallSpec::Npm(_)
+        ));
+    }
+
+    #[test]
+    fn codex_install_and_managed_update_use_different_installers() {
+        let vendor = find_vendor("codex").unwrap();
+        assert!(matches!(
+            vendor.install_spec(None),
+            InstallSpec::Npm("@openai/codex@latest")
+        ));
+        for source in ["t3_managed", "vscode"] {
+            assert!(matches!(
+                vendor.install_spec(Some(&(PathBuf::from("codex"), source))),
+                InstallSpec::Manual(_)
+            ));
+        }
     }
 
     #[test]

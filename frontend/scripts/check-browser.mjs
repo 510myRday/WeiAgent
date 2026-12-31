@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
-const pages = ['chat', 'groups', 'agents', 'settings', 'tools', 'skills', 'monitor', 'tasks', 'scheduling'];
+const pages = ['chat', 'groups', 'agents', 'settings', 'tools', 'skills', 'monitor', 'tasks', 'memos', 'scheduling'];
 const widths = [1440, 1024, 921, 768, 390, 320];
 const time = '2026-11-15T02:00:00Z';
 const agent = {
@@ -85,6 +85,57 @@ async function mockPage(browser, url, width, data, onWrite) {
   return { page, errors, requests };
 }
 
+async function checkWorkspaceUnread(browser, url) {
+  const data = fixtures('zh');
+  const revisions = data.get('/api/conversations/revisions');
+  const chat = data.get('/api/agents/a/conversations')[0];
+  const topic = { ...chat, id: 'topic', message_count: 1 };
+  revisions['group:team'] = '1';
+  data.set('/api/groups', [{ id: 'team', name: '测试群', coordinator_agent_id: 'a', member_ids: [], created_at: time, updated_at: time }]);
+  data.set('/api/groups/team/conversations', [topic]);
+  const { page, requests, errors } = await mockPage(browser, url, 1280, data);
+  try {
+    await page.goto(url + '#page=tasks&agent=a&view=main', { waitUntil: 'networkidle' });
+    const nav = page.locator('.sidebar-nav');
+    const direct = nav.getByRole('button', { name: '单聊', exact: true });
+    const groups = nav.getByRole('button', { name: '群聊', exact: true });
+    const directBadge = direct.locator('.unread-count-badge');
+    const groupBadge = groups.locator('.unread-count-badge');
+    assert.equal(await nav.locator('.unread-count-badge').count(), 0);
+    chat.message_count++;
+    topic.message_count++;
+    revisions.a = revisions['group:team'] = '2';
+    await directBadge.filter({ hasText: /^1$/ }).waitFor();
+    await groupBadge.filter({ hasText: /^1$/ }).waitFor();
+    assert(!requests.some(path => path.endsWith('/messages/page')), 'Unread checks should not load transcripts');
+    await direct.click();
+    await page.locator('.chat-area').waitFor();
+    await directBadge.waitFor({ state: 'detached' });
+    assert.equal(await groupBadge.textContent(), '1');
+    await nav.getByRole('button', { name: '备忘录', exact: true }).click();
+    await page.locator('.chat-area').waitFor({ state: 'hidden' });
+    const reply = { ...messages.at(-1), id: 'reply', content: '后台回复已到达' };
+    data.set('/api/conversations/example/messages/page', { messages: [...messages, reply], has_more: false });
+    chat.message_count++;
+    revisions.a = '3';
+    await directBadge.filter({ hasText: /^1$/ }).waitFor();
+    await groupBadge.filter({ hasText: /^1$/ }).waitFor();
+    await direct.click();
+    await page.getByText(reply.content, { exact: true }).waitFor();
+    await directBadge.waitFor({ state: 'detached' });
+    assert.equal(await groupBadge.textContent(), '1');
+    await groups.click();
+    await page.locator('.chat-list-pane').getByRole('heading', { name: '群聊', exact: true }).waitFor();
+    assert.equal(await groups.getAttribute('aria-current'), 'page');
+    assert.equal(await direct.getAttribute('aria-current'), null);
+    assert.equal(await groupBadge.textContent(), '1');
+    assert.deepEqual(errors, []);
+    console.log('Workspace unread badges passed');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkMemoMarkdown(browser, url) {
   const data = fixtures('zh');
   const link = 'https://example.com/products/' + 'campus'.repeat(30);
@@ -95,7 +146,8 @@ async function checkMemoMarkdown(browser, url) {
   const { page, errors } = await mockPage(browser, url, 1280, data);
   try {
     await page.context().route('https://example.org/report', (route) => route.fulfill({ body: 'Report', contentType: 'text/plain' }));
-    await page.goto(url + '#page=tasks&view=main');
+    await page.goto(url + '#page=tasks&tab=notes&view=main');
+    await page.waitForURL(/page=memos/);
     for (const width of [1280, 390, 320]) {
       await page.setViewportSize({ width, height: 800 });
       await page.locator('.quick-note-card').click();
@@ -141,7 +193,7 @@ async function checkMemoGroupSort(browser, url) {
     return {};
   });
   try {
-    await page.goto(url + '#page=tasks&view=main');
+    await page.goto(url + '#page=memos&view=main');
     const filters = page.locator('.memo-filters');
     const work = filters.getByRole('button', { name: 'Work' });
     const reading = filters.getByRole('button', { name: 'Reading' });
@@ -271,7 +323,7 @@ async function checkViewport(browser, url, width) {
       if (mobile) assert.equal(await panes.count(), 1, `${label} must show one pane`);
       const visibleLayout = page.locator([
         '.main-pane', '.context-pane', '.rail-nav-label', '.agent-config-tabs', '.task-categories',
-        '.conversation-mode-tabs', '.composer-box', '.chat-main-header',
+        '.sidebar-nav', '.composer-box', '.chat-main-header',
       ].map((selector) => `${selector}:visible`).join(', '));
       const overflow = await visibleLayout.evaluateAll((nodes) => nodes.filter((node) => node.scrollWidth > node.clientWidth + 2).map((node) => node.className));
       assert.deepEqual(overflow, [], label);
@@ -328,19 +380,29 @@ async function checkViewport(browser, url, width) {
         await toolbar.locator('.icon-button').click();
         assert.equal(await toolbar.count(), 0, label);
       }
-      if (nav === 'tasks' || nav === 'scheduling') {
+      if (nav === 'tasks' || nav === 'memos' || nav === 'scheduling') {
         const categories = page.locator('.task-categories');
         assert.equal(await page.locator('.main-pane .task-categories, .main-pane .search-input').count(), 0, label);
         assert.equal(await page.locator('.task-filter-pane .search-input').count(), 1, label);
-        const selected = nav === 'scheduling' ? 'scheduled' : 'notes';
-        assert.equal(await categories.locator('.task-category').first().getAttribute('id'), 'task-category-notes', label);
+        const selected = nav === 'memos' ? 'notes' : nav === 'scheduling' ? 'scheduled' : 'manual';
+        assert.deepEqual(await categories.locator('.task-category').evaluateAll(nodes => nodes.map(node => node.id)),
+          nav === 'memos' ? ['task-category-notes'] : ['task-category-manual', 'task-category-scheduled'], label);
         assert.equal(await categories.locator('#task-filters-' + selected + ' button').first().getAttribute('aria-pressed'), 'true', label);
         assert.equal(await categories.locator('[aria-expanded=true]').getAttribute('id'), 'task-category-' + selected, label);
         assert.deepEqual(await categories.locator('.task-category .task-category-count').allTextContents(),
-          selected === 'notes' ? ['23', '17'] : ['6', '23'], label);
+          selected === 'notes' ? [] : selected === 'manual' ? ['17'] : ['23'], label);
         assert.deepEqual(await categories.locator('.task-subfilters:not([hidden]) .task-category-count').allTextContents(),
-          selected === 'notes' ? ['6', '2', '4'] : ['17', '12', '5', '0'], label);
-        if (nav === 'tasks') {
+          selected === 'notes' ? ['6', '2', '4'] : selected === 'manual' ? ['23', '20', '3'] : ['17', '12', '5', '0'], label);
+        if (nav !== 'memos') {
+          assert(!requests.some(path => path.startsWith('/api/quick-notes')), label);
+          if (mobile) await page.locator('.task-filter-button').click();
+          const next = selected === 'manual' ? 'scheduled' : 'manual';
+          await categories.locator('#task-category-' + next).click();
+          await categories.locator('#task-filters-' + next + ' button').first().click();
+          await page.locator('.tasks-workspace .task-create').waitFor();
+          assert.equal(await categories.locator('[aria-expanded=true]').getAttribute('id'), 'task-category-' + next, label);
+        }
+        if (nav === 'memos') {
           if (mobile) await page.locator('.task-filter-button').click();
           const search = page.locator('.task-filter-pane .search-input input');
           await search.fill('report');
@@ -359,15 +421,6 @@ async function checkViewport(browser, url, width) {
             await search.press('Escape');
           }
           assert.equal(await search.inputValue(), '', label);
-          await categories.locator('#task-category-scheduled').click();
-          const scheduled = categories.locator('#task-filters-scheduled');
-          await scheduled.waitFor();
-          assert.equal(await scheduled.locator('button').count(), 4, label);
-          await scheduled.locator('button').first().click();
-          await page.locator('.task-create').waitFor();
-          assert.equal(await categories.locator('[aria-expanded=true]').getAttribute('id'), 'task-category-scheduled', label);
-          if (mobile) await page.locator('.task-filter-button').click();
-          await categories.locator('#task-category-notes').click();
           await categories.locator('#task-filters-notes button').first().click();
           assert.equal(await page.locator('.quick-notes .task-create').count(), 2, label);
           const emptyNotes = page.locator('.quick-notes .empty-state');
@@ -435,7 +488,7 @@ async function checkViewport(browser, url, width) {
           const navBar = page.locator('.sidebar-nav');
           await navBar.getByRole('button', { name: '任务', exact: true }).click();
           await page.locator('.tasks-main').waitFor();
-          await navBar.getByRole('button', { name: '会话', exact: true }).click();
+          await navBar.getByRole('button', { name: '单聊', exact: true }).click();
           await editor.waitFor();
           assert.equal(await editor.inputValue(), draft, 'Navigation must preserve the composer');
           assert.equal(requests.filter((path) => path.endsWith('/messages/page')).length, 1, 'Navigation reloaded chat history');
@@ -723,7 +776,16 @@ async function checkShortcuts(browser, url) {
     const search = page.locator('[role="dialog"] input[type="search"]');
     await search.fill('Scheduled tasks');
     await search.press('Enter');
-    await page.locator('#task-category-scheduled[aria-expanded="true"]').waitFor();
+    const scheduled = page.locator('#task-category-scheduled[aria-expanded="true"]');
+    await scheduled.waitFor();
+    const rail = page.locator('.sidebar-nav');
+    await rail.getByRole('button', { name: 'Tasks', exact: true }).click();
+    await page.getByRole('button', { name: 'All manual tasks', pressed: true }).waitFor();
+    await page.goBack();
+    await scheduled.waitFor();
+    assert.equal(await rail.getByRole('button', { name: 'Tasks' }).getAttribute('aria-current'), 'page');
+    await page.reload();
+    await scheduled.waitFor();
     await page.keyboard.press('Control+/');
     await search.fill('providers');
     await search.press('Enter');
@@ -732,9 +794,10 @@ async function checkShortcuts(browser, url) {
     await page.keyboard.press('Control+/');
     await search.waitFor();
     assert(await search.evaluate((node) => node.matches(':focus')));
-    await search.fill('tasks');
+    await search.fill('memos');
     await search.press('Enter');
-    await page.locator('#task-category-manual').click();
+    await page.locator('.quick-notes').waitFor();
+    await rail.getByRole('button', { name: 'Tasks', exact: true }).click();
     await page.getByRole('button', { name: 'New manual task' }).click();
     await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Review release notes');
     await page.getByRole('combobox', { name: 'Executor', exact: true }).selectOption('a');
@@ -747,7 +810,8 @@ async function checkShortcuts(browser, url) {
     await page.getByRole('dialog').waitFor();
     await page.keyboard.press('Escape');
     await nav.getByRole('button', { name: 'Tasks', exact: true }).click();
-    await page.locator('#task-category-manual').click();
+    await page.waitForURL(/page=tasks/);
+    await page.locator('#task-category-manual[aria-expanded=true]').waitFor();
     await page.locator('.task-row-open').click();
     assert.equal(await page.locator('.task-execution, .task-runs-card').count(), 2);
     await page.getByRole('button', { name: 'Change type' }).click();
@@ -1031,6 +1095,7 @@ async function checkCodingDelegation(browser, url, language) {
     providers: [
       {
         display_name: 'Codex', driver_kind: 'codex', installed: true, version: 'codex-cli 0.177.1',
+        latest_version: language === 'en' ? '0.180.0' : '0.177.1', update_available: language === 'en',
         executable: '/Users/example/.local/bin/codex', source: 'path', login_state: 'signed_in',
         login_supported: true, logout_supported: true, install_supported: true,
       },
@@ -1061,7 +1126,7 @@ async function checkCodingDelegation(browser, url, language) {
   const { page, errors } = await mockPage(browser, url, 1440, data, (method, path, body) => {
     if (method === 'POST' && path === jobs + '/job/answer') {
       answers.push(body);
-      Object.assign(task, { requests: [], status: 'running', revision: 2 });
+      Object.assign(task, { requests: [], status: 'completed', revision: 2 });
       return task;
     }
   });
@@ -1092,6 +1157,9 @@ async function checkCodingDelegation(browser, url, language) {
     assert.equal(await page.locator('.coding-agent-settings-form input[type=search]').count(), 0);
     assert.equal(await page.locator('#coding-agent-model option').count(), 10);
     if (enabled) await page.locator('.coding-status .is-ready').waitFor();
+    const connection = page.locator('.coding-agent-connection-card');
+    const recent = page.locator('.coding-agent-connection-card + .coding-agent-projects-card:last-child');
+    assert(await recent.isVisible(), 'Recent tasks should be last, after connection settings');
     for (const summary of await page.locator('.coding-agent-settings-form > details > summary, .coding-agent-execution-card details > summary').all()) {
       await summary.click();
     }
@@ -1125,6 +1193,9 @@ async function checkCodingDelegation(browser, url, language) {
     const toggleClients = clients.locator('.coding-agent-provider-filter button');
     const details = rows.first().locator('button[aria-controls]');
     assert.equal(await rows.count(), 1);
+    const updateButton = rows.first().getByRole('button', { name: /^(Update|更新)$/ });
+    assert.equal(await updateButton.count(), language === 'en' ? 1 : 0);
+    if (language === 'en') assert.match(await updateButton.getAttribute('title'), /0\.180\.0/);
     const layout = await clients.evaluate(card => {
       const rect = selector => card.querySelector('.coding-agent-provider-' + selector).getBoundingClientRect();
       const main = rect('main');
@@ -1140,6 +1211,7 @@ async function checkCodingDelegation(browser, url, language) {
     await clients.locator('.coding-agent-provider-path-row').waitFor();
     await toggleClients.click();
     assert.equal(await rows.count(), 7);
+    assert(await rows.nth(1).getByRole('button', { name: /^(Install|安装)$/ }).isEnabled());
     await page.locator('.delegation-card form').waitFor();
     assert.equal(await page.locator('#model-option-effort option').count(), 3);
     for (const width of widths) {
@@ -1159,9 +1231,8 @@ async function checkCodingDelegation(browser, url, language) {
       }
       const unitInset = timeoutBox.x + timeoutBox.width - unitBox.x - unitBox.width;
       assert(unitInset >= 0 && unitInset <= 16, 'Timeout unit should align to the right at ' + width);
-      const recent = page.locator('.coding-agent-runtime-card + .coding-agent-projects-card');
-      const [runtimeBox, recentBox] = await Promise.all([runtime.boundingBox(), recent.boundingBox()]);
-      assert(runtimeBox.y + runtimeBox.height <= recentBox.y, 'Runtime should precede recent tasks at ' + width);
+      const [connectionBox, recentBox] = await Promise.all([connection.boundingBox(), recent.boundingBox()]);
+      assert(connectionBox.y + connectionBox.height <= recentBox.y, 'Recent tasks should be below connection settings at ' + width);
       const overflow = await page.locator('.coding-agent-settings-form').evaluate((form) =>
         [...form.querySelectorAll('div,button,summary,select,input,fieldset')].filter(node => {
           const box = node.getBoundingClientRect();
@@ -1175,12 +1246,37 @@ async function checkCodingDelegation(browser, url, language) {
     await details.click();
     assert.equal(await clients.locator('.coding-agent-provider-path-row').isVisible(), false);
     await page.goto(url + '?delegation#page=chat&agent=a&view=main');
-    await page.locator('.delegation-card input[type=radio]').check();
+    const replyCard = page.locator('.message-row.assistant .delegation-card');
+    await replyCard.waitFor();
+    assert.equal(await page.locator('.message-row.user .delegation-card').count(), 0);
+    assert(await replyCard.evaluate(card => {
+      const bubble = card.closest('.message-body').querySelector('.message-bubble').getBoundingClientRect();
+      const bounds = card.getBoundingClientRect();
+      return bounds.top >= bubble.bottom && Math.abs(bounds.left - bubble.left) < 1 && Math.abs(bounds.right - bubble.right) < 1;
+    }), 'T3 task follows and aligns with the assistant reply');
+    await replyCard.locator('input[type=radio]').check();
     await page.locator('.delegation-card button[type=submit]').click();
     await page.locator('.delegation-card form').waitFor({ state: 'detached' });
     assert.deepEqual(answers, [{ request_id: 'r', answers: { q: 'Email' } }]);
+    await replyCard.locator('.delegation-continue').click();
+    const continuation = page.locator('.coding-continuation');
+    await continuation.getByText(task.title).waitFor();
+    const input = page.locator('.composer-box textarea');
+    assert.equal(await input.evaluate(el => el.ownerDocument.defaultView.getComputedStyle(el).textIndent), '0px');
+    assert.equal(await continuation.locator('button').count(), 1);
+    await input.fill('Check login again');
+    await continuation.locator('button').click();
+    assert.equal(await continuation.count(), 0);
+    assert.equal(await input.inputValue(), 'Check login again');
+    assert(await input.evaluate(el => el.ownerDocument.activeElement === el));
     await page.locator('.shortcut-control button:visible').first().click();
     await page.locator('.shortcut-menu button').first().click();
+    // A text-only chat model can pass a screenshot to T3 without seeing its bytes.
+    const screenshot = await page.locator('.composer-box').screenshot();
+    await page.locator('.composer-file-input').setInputFiles({
+      name: 'screenshot.png', mimeType: 'image/png', buffer: screenshot,
+    });
+    await page.locator('.attachment-preview img[alt="screenshot.png"]').waitFor();
     const chatEffort = page.locator('.coding-picker').getByLabel(effortName);
     await chatEffort.waitFor();
     await page.locator('.coding-picker select').nth(2).selectOption('fast');
@@ -1207,6 +1303,7 @@ try {
     await Promise.all([
       ...widths.map((width) => checkViewport(browser, url, width)),
       checkSubpages(browser, url),
+      checkWorkspaceUnread(browser, url),
       checkGroupAvatars(browser, url),
       checkMemoGroupSort(browser, url),
       checkMemoMarkdown(browser, url),

@@ -32,7 +32,11 @@ test('binds an existing conversation without altering history or starting login'
   const dialog = screen.getByRole('dialog');
   await user.selectOptions(within(dialog).getByLabelText(/WeiAgent 绑定对象/), `group:${group.id}`);
   await waitFor(() => expect(listConversations).toHaveBeenCalledWith('group:group-1'));
-  await user.selectOptions(within(dialog).getByLabelText(/WeiAgent 默认会话/), conversation.id);
+  const sessions = within(dialog).getByLabelText(/WeiAgent 默认会话/);
+  await within(sessions).findByRole('option', { name: conversation.title });
+  expect(within(sessions).getAllByRole('option').map(option => option.getAttribute('value')))
+    .toEqual(['', '__new__', conversation.id]);
+  await user.selectOptions(sessions, conversation.id);
   await user.click(within(dialog).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(saveChannel).toHaveBeenCalledWith({ name: '我的微信', group_id: group.id, conversation_id: conversation.id, enabled: true }, undefined));
   expect(createConversation).not.toHaveBeenCalled(); expect(connectChannel).not.toHaveBeenCalled();

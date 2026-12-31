@@ -5,6 +5,7 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import {
   connectCodingAgent,
   getMcpAuthState,
+  installCodingAgentProvider,
   listCodingAgentThreads,
   loginCodingAgentProvider,
   readAgentToolsConfig,
@@ -330,6 +331,53 @@ test('offers reauthorization when T3 Code needs a login', async () => {
   await user.click(reauthorize);
   await waitFor(() => expect(reauthorizeMcpServer).toHaveBeenCalledWith('server-t3'));
   expect(screen.getByText('已登录并连接')).toBeInTheDocument();
+});
+
+test.each([null, '1.0.0'])('hides provider updates when latest is unknown or current (%s)', async latest => {
+  const status = structuredClone(runtimeStatus);
+  status.providers[0].latest_version = latest;
+  status.providers[0].update_available = false;
+  vi.mocked(readCodingAgentRuntime).mockResolvedValue(status);
+  renderDefaults();
+  const row = within(await screen.findByRole('group', { name: 'Codex' }));
+  expect(row.queryByRole('button', { name: /更新|安装/ })).toBeNull();
+  expect(row.getByRole('button', { name: '登录' })).toBeEnabled();
+  expect(installCodingAgentProvider).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['1.1.0', null, '1.1.0 · 已更新'],
+  ['1.0.0', null, '1.0.0 · 版本未变化'],
+  ['1.0.0', 'installer failed', 'installer failed'],
+] as const)('reports the active Codex update result in its own row (%s, %s)', async (version, error, expected) => {
+  const user = userEvent.setup();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const status = structuredClone(runtimeStatus);
+  status.providers[0].install_hint = 'codex update';
+  status.providers[0].latest_version = '1.1.0';
+  status.providers[0].update_available = true;
+  vi.mocked(readCodingAgentRuntime).mockResolvedValue(status);
+  const completed = structuredClone(status);
+  completed.providers[0].version = version;
+  completed.providers[0].update_available = version !== '1.1.0';
+  completed.operation = {
+    kind: 'install_provider', provider: 'codex', message: 'Updating Codex',
+    started_at: new Date().toISOString(), in_progress: false, error,
+  };
+  vi.mocked(installCodingAgentProvider).mockResolvedValue(completed);
+  try {
+    renderDefaults();
+    const row = within(await screen.findByRole('group', { name: 'Codex' }));
+    const update = row.getByRole('button', { name: '更新' });
+    expect(update).toHaveAttribute('title', '最新版本 1.1.0');
+    await user.click(update);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('codex update'));
+    expect(installCodingAgentProvider).toHaveBeenCalledWith('codex');
+    expect(await row.findByText(expected, { exact: false })).toBeInTheDocument();
+    expect(Boolean(row.queryByRole('button', { name: '更新' }))).toBe(version !== '1.1.0');
+  } finally {
+    confirm.mockRestore();
+  }
 });
 
 test('starts and reports the Codex CLI sign-in flow from the provider card', async () => {

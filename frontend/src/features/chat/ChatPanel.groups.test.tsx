@@ -136,16 +136,20 @@ test('does not carry a group transcript into an agent chat after switching modes
 test('groups everyday work before capability management', () => {
   localStorage.setItem('weiagent-locale', 'en');
   const navigate = vi.fn();
-  const { container } = render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" conversationTab="groups" groupUnreadCount={2} settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
-  expect([...container.querySelectorAll('nav button')].slice(0, 7).map((button) => button.getAttribute('aria-label'))).toEqual(['Chats', 'Tasks', 'Agents', 'Tools', 'Skills', 'Monitor', 'Settings']);
-  const group = screen.getByRole('button', { name: 'Chats' });
+  const { container } = render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" groupUnreadCount={2} settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
+  expect([...container.querySelectorAll('nav button')].slice(0, 9).map((button) => button.getAttribute('aria-label'))).toEqual(['Direct', 'Groups', 'Memos', 'Tasks', 'Agents', 'Tools', 'Skills', 'Monitor', 'Settings']);
+  const direct = screen.getByRole('button', { name: 'Direct' });
+  expect(direct).not.toHaveAttribute('aria-current');
+  fireEvent.click(direct);
+  expect(navigate).toHaveBeenCalledWith('chat');
+  const group = screen.getByRole('button', { name: 'Groups' });
   expect(group).toHaveAttribute('aria-current', 'page');
   expect(within(group).getByText('2')).toBeVisible();
   fireEvent.click(group);
   expect(navigate).toHaveBeenCalledWith('groups');
 });
 
-test('the Chats badge totals both modes, caps the display and clears when read', () => {
+test('direct and group badges count, cap and clear independently', () => {
   localStorage.setItem('weiagent-locale', 'en');
   const sidebar = (chat: number, groups: number) => (
     <I18nProvider><FeedbackProvider>
@@ -154,34 +158,40 @@ test('the Chats badge totals both modes, caps the display and clears when read',
     </FeedbackProvider></I18nProvider>
   );
   const { rerender } = render(sidebar(2, 3));
-  const chats = screen.getByRole('button', { name: 'Chats' });
-  expect(within(chats).getByText('5')).toBeVisible();
-  rerender(sidebar(99, 3));
-  expect(within(chats).getByText('99+')).toHaveAttribute('title', '102 unread conversations');
-  expect(chats).toHaveAttribute('aria-description', '102 unread conversations');
-  rerender(sidebar(2, 0));
-  expect(within(chats).getByText('2')).toBeVisible();
-  rerender(sidebar(0, 0));
-  expect(chats).toHaveTextContent(/^Chats$/);
-  expect(chats).not.toHaveAttribute('aria-description');
+  const direct = screen.getByRole('button', { name: 'Direct' });
+  const groups = screen.getByRole('button', { name: 'Groups' });
+  expect(within(direct).getByText('2')).toBeVisible();
+  expect(within(groups).getByText('3')).toBeVisible();
+  rerender(sidebar(102, 0));
+  expect(within(direct).getByText('99+')).toHaveAttribute('title', '102 unread conversations');
+  expect(direct).toHaveAttribute('aria-description', '102 unread conversations');
+  expect(groups).toHaveTextContent(/^Groups$/);
+  expect(groups).not.toHaveAttribute('aria-description');
+  rerender(sidebar(0, 3));
+  expect(direct).toHaveTextContent(/^Direct$/);
+  expect(direct).not.toHaveAttribute('aria-description');
+  expect(within(groups).getByText('3')).toBeVisible();
 });
 
-test('quick navigation mirrors the rail and keeps nested chat and task views searchable', async () => {
+test('quick navigation mirrors the rail and keeps chat and task views searchable', async () => {
   localStorage.setItem('weiagent-locale', 'zh');
   const navigate = vi.fn();
-  render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" conversationTab="groups" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
+  render(<I18nProvider><FeedbackProvider><Sidebar activeNav="groups" settings={settings} onNavChange={navigate} onSettingsSave={vi.fn()} /></FeedbackProvider></I18nProvider>);
   const open = screen.getByRole('button', { name: '快速前往' });
   fireEvent.click(open);
   const dialog = await screen.findByRole('dialog');
   expect([...dialog.querySelectorAll('.jump-list button')].map(button => button.textContent))
-    .toEqual(['会话', '任务', '智能体', '工具', '技能', '监控', '设置']);
-  const sessions = within(dialog).getByRole('button', { name: '会话' });
-  expect(sessions).toHaveAttribute('aria-current', 'page');
-  fireEvent.click(sessions);
+    .toEqual(['单聊', '群聊', '备忘录', '任务', '智能体', '工具', '技能', '监控', '设置']);
+  fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: '会话' } });
+  expect([...dialog.querySelectorAll('.jump-list button')].map(button => button.textContent)).toEqual(['单聊', '群聊']);
+  const groups = within(dialog).getByRole('button', { name: '群聊' });
+  expect(groups).toHaveAttribute('aria-current', 'page');
+  fireEvent.click(groups);
   expect(navigate).toHaveBeenLastCalledWith('groups');
   for (const [term, target] of [
     ['单聊', ['chat']], ['群聊', ['groups']], ['定时任务', ['tasks', 'scheduled']],
-    ['手动任务', ['tasks', 'manual']], ['待办事项', ['tasks', 'notes']], ['备忘录', ['tasks', 'notes']],
+    ['任务', ['tasks']], ['手动执行', ['tasks', 'manual']], ['自动执行', ['tasks', 'scheduled']],
+    ['手动任务', ['tasks', 'manual']], ['待办事项', ['memos']], ['备忘录', ['memos']],
   ] as const) {
     fireEvent.click(open);
     const input = await screen.findByRole('searchbox');
@@ -376,29 +386,20 @@ test('opens the requested group conversation when navigated from a group task ru
   expect(api.readConversationMessages).toHaveBeenCalledWith('topic-b', undefined, expect.any(Number));
 });
 
-test('shows chat mode tabs only on the list and labels each conversation history', async () => {
+test('labels each chat list and history without a second mode switcher', async () => {
   localStorage.clear();
   localStorage.setItem('weiagent-locale', 'en');
-  const onModeChange = vi.fn();
-  const { rerender } = render(panel({ mode: 'agents', activeAgentId: 'member', onModeChange }));
+  const { rerender } = render(panel({ mode: 'agents' }));
+  expect(screen.getByRole('heading', { name: 'Direct' })).toBeVisible();
+  expect(screen.queryByRole('tablist')).toBeNull();
+  rerender(panel({ mode: 'agents', activeAgentId: 'member' }));
   expect(screen.getByRole('heading', { name: 'Direct chat history' })).toBeVisible();
-  expect(screen.queryByRole('tablist', { name: 'Chats' })).toBeNull();
 
-  rerender(panel({ mode: 'groups', onModeChange }));
+  rerender(panel({ mode: 'groups' }));
+  expect(screen.getByRole('heading', { name: 'Groups' })).toBeVisible();
   fireEvent.click(await screen.findByRole('button', { name: /Product team/ }));
   expect(screen.getByRole('heading', { name: 'Group chat history' })).toBeVisible();
-  expect(screen.queryByRole('tablist', { name: 'Chats' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Select a group' }));
-  expect(screen.getByRole('tablist', { name: 'Chats' })).toBeVisible();
-});
-
-test('switches direct and group conversations with separate unread counts', async () => {
-  localStorage.clear();
-  localStorage.setItem('weiagent-locale', 'en');
-  const onModeChange = vi.fn();
-  render(panel({ mode: 'agents', onModeChange, chatUnreadCount: 2, groupUnreadCount: 3 }));
-  const tabs = within(await screen.findByRole('tablist', { name: 'Chats' }));
-  expect(tabs.getByRole('tab', { name: /Direct\s*2/ })).toHaveAttribute('aria-selected', 'true');
-  fireEvent.click(tabs.getByRole('tab', { name: /Agent groups\s*3/ }));
-  expect(onModeChange).toHaveBeenCalledWith('groups');
+  expect(screen.getByRole('heading', { name: 'Groups' })).toBeVisible();
+  expect(screen.queryByRole('tablist')).toBeNull();
 });

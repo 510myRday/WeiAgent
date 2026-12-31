@@ -31,7 +31,7 @@ import type {
 } from '../../types';
 import type { PlanModeEvent } from './planModeProtocol';
 import type { McpServer } from '../../toolTypes';
-import type { useDelegations } from './useDelegations';
+import { delegationsByReply, type useDelegations } from './useDelegations';
 const DelegationCard = lazy(() => import('./CodingDelegation').then(module => ({ default: module.DelegationCard })));
 import type { CodingDelegation } from '../../toolTypes';
 import { GroupTaskCard } from './GroupChat';
@@ -181,14 +181,15 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const agentsById = useMemo(() => new Map(agents?.map((agent) => [agent.id, agent])), [agents]);
   const tasksById = useMemo(() => new Map(groupTasks?.map((task) => [task.id, task])), [groupTasks]);
 
+  const jobsByReply = useMemo(() => delegationsByReply(messages, coding?.jobs), [messages, coding?.jobs]);
+
   function trailing(item: UiMessageItem) {
     const group = renderGroupTasks(item);
-    const job = coding?.jobs.find(j => {
-      const anchor = j.notified ? j.id : j.notice_id;
-      return (anchor && messages.some(m => m.id === anchor) ? anchor : j.message_id) === item.id;
-    });
-    if (!job || !coding) return group;
-    return <>{group}<Suspense fallback={null}><DelegationCard job={job} update={coding.update} onContinue={onContinueCoding} /></Suspense></>;
+    const jobs = jobsByReply.get(item);
+    if (!jobs || !coding) return group;
+    return <>{group}<Suspense fallback={null}>
+      {jobs.map(job => <DelegationCard key={job.id} job={job} update={coding.update} onContinue={onContinueCoding} />)}
+    </Suspense></>;
   }
 
   function renderGroupTasks(item: UiMessageItem) {

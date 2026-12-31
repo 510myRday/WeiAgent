@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { useState, type ComponentProps } from 'react';
+import { createRef, useState, type ComponentProps } from 'react';
 
 import { FeedbackProvider } from '../../components/ui';
 import { I18nProvider } from '../../i18n';
-import { ChatComposer, QueuedMessages, type QueuedChatMessage } from './ChatComposer';
+import { ChatComposer, QueuedMessages, type ChatComposerHandle, type QueuedChatMessage } from './ChatComposer';
 
 const usage = {
   input_tokens: 0,
@@ -183,6 +183,32 @@ test('adds shortcut instructions and metadata when sending', () => {
       { kind: 'builtin_tool', id: 'web_search', name: '网页搜索' },
     ],
   );
+});
+
+test('continues the selected T3 task without duplicating its shortcut in the text field', async () => {
+  const ref = createRef<ChatComposerHandle>();
+  const onSend = vi.fn();
+  const job = {
+    id: 'job', agent_id: 'a', conversation_id: 'c', message_id: 'm', thread_id: 'thread',
+    title: '调整评分设置', task: '调整评分设置', project: { id: 'demo', title: 'Demo' },
+    selection: { instanceId: 'codex', model: 'model' }, runtime_mode: 'approval-required',
+    requests: [], status: 'completed', revision: 1, created_at: '', updated_at: '', notified: false,
+  };
+  const { container } = renderComposer({
+    ref, onSend, codingJobs: [{ ...job, id: 'other', title: '另一项任务' }, job],
+    codingConfig: { enabled: true, runtime_mode: 'approval-required', allow_full_access: false, timeout_seconds: 60 },
+  });
+  await act(async () => ref.current?.continueCoding(job));
+  expect(await screen.findByText(job.title)).toBeVisible();
+  expect(container.querySelector('.composer-shortcut-chip')).toBeNull();
+  const input = screen.getByRole('textbox', { name: '消息' });
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: '再检查一下' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(onSend).toHaveBeenCalledWith(expect.stringContaining('再检查一下'), [], [
+    expect.objectContaining({ id: 't3_code_delegate', coding: { project: 'demo', thread: 'thread' } }),
+  ]);
+  expect(screen.queryByText(job.title)).toBeNull();
 });
 
 test('toggles goal mode from the command menu and sends the goal flag', () => {

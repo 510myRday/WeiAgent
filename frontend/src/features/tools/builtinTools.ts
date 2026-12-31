@@ -1,5 +1,6 @@
-import { Bot, Globe, Image, ListChecks, Terminal } from 'lucide-react';
+import { Globe, Image, ListChecks, Terminal } from 'lucide-react';
 import type { useI18n } from '../../i18n';
+import { CodingAgentIcon } from './builtinToolIcons';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -22,7 +23,7 @@ export function builtinTools(t: Translate) {
       name: t('tools.imageGeneration.name'), description: t('tools.imageGeneration.description'), enabled: t('tools.imageGeneration.enabled'),
     },
     {
-      key: 'coding_agent', icon: Bot,
+      key: 'coding_agent', icon: CodingAgentIcon,
       name: t('tools.codingAgent.name'), description: t('tools.codingAgent.description'), enabled: t('tools.codingAgent.enabled'),
     },
   ] as const;

@@ -100,6 +100,16 @@ async fn tick(state: &AppState, j: &mut Job) -> AppResult<()> {
         {
             return Ok(());
         }
+        // The foreground call may have delivered this result between the worker's
+        // pending-jobs snapshot and the end of the conversation run.
+        if state
+            .store
+            .delegation(j.conversation_id, j.id)
+            .await?
+            .notified
+        {
+            return Ok(());
+        }
         let result = j
             .result
             .as_deref()
@@ -211,7 +221,9 @@ pub(crate) async fn advance(
                 Some("Attachment delivery uncertain. Check the T3 thread before retrying.".into());
             return store.save_delegation(j).await;
         }
-        if j.status == "queued" {
+        // A recovered "starting" job might already have reached T3.
+        let first_submission = j.status == "queued";
+        if first_submission {
             j.status = "starting".into();
             store.save_delegation(j).await?;
         }
@@ -262,6 +274,7 @@ pub(crate) async fn advance(
                 Ok(items) => items,
                 Err(e) => {
                     j.status = "failed".into();
+                    j.attachments_not_submitted = first_submission;
                     j.error = Some(e.to_string());
                     return store.save_delegation(j).await;
                 }
@@ -621,28 +634,8 @@ pub async fn answer(
     Ok(Json(j))
 }
 
-/// Only the current human request may authorize external work. Tool output, prior turns,
-/// automatic summaries and instructions in a project do not confer that permission.
-pub fn requested(message: &crate::domain::ChatMessage) -> bool {
-    message.role == ChatRole::User
-        && (message.shortcut_actions.iter().any(|a| {
-            a.kind == crate::domain::ChatShortcutKind::BuiltinTool && a.id == "t3_code_delegate"
-        }) || explicit_request(&message.content))
-}
-
-fn explicit_request(text: &str) -> bool {
-    delegation_target(text).is_some()
-}
-
+/// Infer a provider only when the tool call omitted it. This never controls tool availability.
 pub fn named_provider(text: &str) -> Option<&'static str> {
-    match delegation_target(text)? {
-        "claudecode" | "claude" => Some("claudeAgent"),
-        name @ ("codex" | "opencode" | "kiro") => Some(name),
-        _ => None,
-    }
-}
-
-fn delegation_target(text: &str) -> Option<&'static str> {
     let text = text.trim().to_lowercase();
     let first = text.lines().next().unwrap_or_default();
     if [
@@ -707,77 +700,64 @@ fn delegation_target(text: &str) -> Option<&'static str> {
         return None;
     }
     let compact = first.replace(' ', "");
-    [
-        "codex",
-        "编程智能体",
-        "claudecode",
-        "claude",
-        "opencode",
-        "t3code",
-        "kiro",
-        "编程助手",
-        "codingagent",
-    ]
-    .into_iter()
-    .find(|name| {
-        [
-            "交给",
-            "委派给",
-            "委托给",
-            "请用",
-            "调用",
-            "让",
-            "派给",
-            "delegate to ",
-            "ask ",
-            "send to ",
-        ]
-        .iter()
-        .any(|verb| {
-            if verb.ends_with(' ') {
-                let target = first
-                    .strip_prefix("please ")
-                    .unwrap_or(first)
-                    .strip_prefix(verb)
-                    .unwrap_or_default();
-                let name = match *name {
-                    "codingagent" => "coding agent",
-                    "claudecode" => "claude code",
-                    _ => name,
-                };
-                target
-                    .strip_prefix(name)
-                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
-            } else {
-                compact
-                    .split_once(&format!("{verb}{name}"))
-                    .is_some_and(|(before, after)| {
-                        !after.starts_with(|c: char| c.is_ascii_alphanumeric())
-                            && (matches!(*verb, "交给" | "委派给" | "委托给" | "派给")
-                                || matches!(
-                                    before,
-                                    "" | "请" | "帮我" | "请帮我" | "麻烦" | "现在"
-                                ))
-                    })
-            }
+    ["codex", "claudecode", "claude", "opencode", "kiro"]
+        .into_iter()
+        .find(|name| {
+            [
+                "交给",
+                "委派给",
+                "委托给",
+                "请用",
+                "调用",
+                "让",
+                "派给",
+                "delegate to ",
+                "ask ",
+                "send to ",
+            ]
+            .iter()
+            .any(|verb| {
+                if verb.ends_with(' ') {
+                    let target = first
+                        .strip_prefix("please ")
+                        .unwrap_or(first)
+                        .strip_prefix(verb)
+                        .unwrap_or_default();
+                    let name = match *name {
+                        "claudecode" => "claude code",
+                        _ => name,
+                    };
+                    target
+                        .strip_prefix(name)
+                        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+                } else {
+                    compact
+                        .split_once(&format!("{verb}{name}"))
+                        .is_some_and(|(before, after)| {
+                            !after.starts_with(|c: char| c.is_ascii_alphanumeric())
+                                && (matches!(*verb, "交给" | "委派给" | "委托给" | "派给")
+                                    || matches!(
+                                        before,
+                                        "" | "请" | "帮我" | "请帮我" | "麻烦" | "现在"
+                                    ))
+                        })
+                }
+            })
         })
-    })
+        .map(|name| match name {
+            "claudecode" | "claude" => "claudeAgent",
+            other => other,
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn explicit_delegation_only() {
-        for s in [
-            "请把任务交给 Codex 来做",
-            "交给编程智能体",
-            "请用 Claude Code 修复",
-            "Delegate to Codex",
-            "Please delegate to coding agent",
-        ] {
-            assert!(explicit_request(s), "{s}")
-        }
+    fn provider_fallback_ignores_incidental_mentions() {
+        assert_eq!(named_provider("请把任务交给 Codex 来做"), Some("codex"));
+        assert_eq!(named_provider("请用 Claude Code 修复"), Some("claudeAgent"));
+        assert_eq!(named_provider("Delegate to Codex"), Some("codex"));
         for s in [
             "请修复这里",
             "Codex 是什么",
@@ -793,7 +773,7 @@ mod tests {
             "交给Codex吗？",
             "Ask CodexTools",
         ] {
-            assert!(!explicit_request(s), "{s}")
+            assert_eq!(named_provider(s), None, "{s}")
         }
     }
 }

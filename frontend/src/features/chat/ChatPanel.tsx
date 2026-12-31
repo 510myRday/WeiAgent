@@ -44,7 +44,7 @@ import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { AgentListItem, useAgentList, agentDisplayName } from '../../components/AgentListItem';
 import { UnreadCountBadge } from '../../components/UnreadCountBadge';
-import { Button, IconButton, ListItem, PaneHeader, SearchInput, Tabs, useDismissiblePopover, useFeedback } from '../../components/ui';
+import { Button, IconButton, ListItem, PaneHeader, SearchInput, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { Menu } from '../../components/ui/Menu';
 import {
   ChatComposer,
@@ -72,10 +72,8 @@ interface ChatPanelProps {
   agents: Agent[];
   providers: ModelProvider[];
   isVisible: boolean;
+  mainPaneVisible?: boolean;
   mode?: 'agents' | 'groups';
-  onModeChange?: (mode: 'chat' | 'groups') => void;
-  chatUnreadCount?: number;
-  groupUnreadCount?: number;
   activeAgentId: string;
   onAgentChange: (id: string) => void;
   onAgentEdit: (id: string, payload: UpdateAgentPayload) => Promise<Agent>;
@@ -151,6 +149,7 @@ export function ChatPanel({
   agents,
   providers,
   isVisible,
+  mainPaneVisible = true,
   mode = 'agents',
   activeAgentId,
   onAgentChange,
@@ -172,7 +171,6 @@ export function ChatPanel({
   onUnreadCountChange,
   onGroupUnreadCountChange,
   onOpenConversation,
-  onModeChange, chatUnreadCount, groupUnreadCount,
   onOpenTasks,
 }: ChatPanelProps) {
   const { t, locale } = useI18n();
@@ -188,6 +186,8 @@ export function ChatPanel({
   const [editingGroup, setEditingGroup] = useState<ChatGroup | undefined>();
   const [pendingGoalMode, setPendingGoalMode] = useState(false);
   const [pendingChildConversationId, setPendingChildConversationId] = useState('');
+  const isPageVisible = usePageVisibility();
+  const transcriptVisible = isVisible && mainPaneVisible && isPageVisible;
   const isGroupMode = mode === 'groups';
   const activeGroup = isGroupMode ? groups.find((group) => group.id === activeGroupId) : undefined;
   const coordinator = agents.find((agent) => agent.id === activeGroup?.coordinator_agent_id);
@@ -264,6 +264,7 @@ export function ChatPanel({
     setConversationGoalMode,
   } = useConversations({
     activeAgentId: activeScopeId,
+    transcriptVisible,
     newConversationTitle: t('conversation.newTitle'),
     imageOnlyConversationTitle: t('conversation.imagePromptTitle'),
     imageAttachmentTitleNote: t('conversation.imageAttachmentTitleNote'),
@@ -289,7 +290,6 @@ export function ChatPanel({
     mcpServers, agentTools, shortcutItems, isSavingTerminalPermission, handleTerminalPermissionModeChange,
   } = useChatTools(toolsAgentId, hasActiveGroup);
   const [isCompressing, setIsCompressing] = useState(false);
-  const isPageVisible = usePageVisibility();
   const [channels, setChannels] = useState<ChatChannel[]>([]);
   const refreshChannels = useCallback(async () => {
     try {
@@ -380,7 +380,9 @@ export function ChatPanel({
     (config) => config.model_id === targetModelId,
   );
   const imageGenerationEnabled = Boolean(agentTools?.effective.image_generation.enabled);
-  const supportsImages = activeModelConfig?.multimodal === true || imageGenerationEnabled;
+  const codingConfig = agentTools?.effective.coding_agent;
+  const canDelegateImages = !planMode && Boolean(codingConfig?.enabled && codingConfig.mcp_server_id);
+  const supportsImages = activeModelConfig?.multimodal === true || imageGenerationEnabled || canDelegateImages;
   const supportsThinking = activeModelConfig?.thinking === true;
   const preferredThinkingLevel = activeScopeId
     ? thinkingLevelsByAgent[activeScopeId] ?? DEFAULT_THINKING_LEVEL
@@ -591,18 +593,21 @@ export function ChatPanel({
   }, [activeScopeId, clearChat, detachActiveRun, loadConversationsForAgent]);
 
   useEffect(() => {
-    if (!isVisible || !isPageVisible) return;
-    const ids = [...agents.map((agent) => agent.id), ...groups.map((group) => `group:${group.id}`)];
-    if (!ids.length) return;
+    if (!isPageVisible || (!agents.length && !groups.length)) return;
+    const knownIds = [...agents.map((agent) => agent.id), ...groups.map((group) => `group:${group.id}`)];
     const controller = new AbortController();
     const stop = pollWhileVisible(async () => {
       const revisions = await readConversationRevisions(controller.signal);
       if (controller.signal.aborted) return;
+      // The revision endpoint covers every agent and group, even when the
+      // hidden group picker has not fetched a newly created group yet.
+      const scopes = Object.keys(revisions);
+      const ids = scopes.length ? scopes : knownIds;
       const snapshot = await refreshUnreadState(ids, agentsLoaded && !groupsLoading && !groupsError, controller.signal, revisions);
       if (!controller.signal.aborted && snapshot) onActivitySnapshot?.(snapshot);
     }, 3000);
     return () => { controller.abort(); stop(); };
-  }, [activeScopeId, agents, agentsLoaded, groups, groupsError, groupsLoading, isPageVisible, isVisible, onActivitySnapshot, refreshUnreadState]);
+  }, [activeScopeId, agents, agentsLoaded, groups, groupsError, groupsLoading, isPageVisible, onActivitySnapshot, refreshUnreadState]);
 
   useEffect(() => {
     const counts = countUnreadConversations(unreadConversationIdsByAgent);
@@ -617,13 +622,13 @@ export function ChatPanel({
   }, [openGroupId, onGroupOpened]);
 
   useEffect(() => {
-    if (!openConversationId || !activeScopeId) return;
+    if (!isVisible || !openConversationId || !activeScopeId) return;
     if (!conversations.some((conversation) => conversation.id === openConversationId)) return;
     markConversationRead(activeScopeId, openConversationId);
     selectConversation(openConversationId);
     onConversationOpened?.();
     onOpenMain();
-  }, [activeScopeId, conversations, markConversationRead, onConversationOpened, onOpenMain, openConversationId, selectConversation]);
+  }, [activeScopeId, conversations, isVisible, markConversationRead, onConversationOpened, onOpenMain, openConversationId, selectConversation]);
 
   const groupVisible = isVisible && isPageVisible;
   const { groupTasks, inspectedTask, setInspectedTask, refreshGroupTasks } = useGroupSync({
@@ -645,7 +650,7 @@ export function ChatPanel({
     }
     return '';
   }, [visibleMessages]);
-  const codingVisible = Boolean(groupVisible && activeConversationId && (codingTrigger || agentTools?.effective.coding_agent?.enabled) && conversationBelongsToActiveScope);
+  const codingVisible = Boolean(groupVisible && activeConversationId && (codingTrigger || codingConfig?.enabled) && conversationBelongsToActiveScope);
   const coding = useDelegations(activeConversationId, codingVisible, codingTrigger, isSending);
   const syncedResults = useRef(new Set<string>());
   useEffect(() => {
@@ -660,6 +665,24 @@ export function ChatPanel({
       return undefined;
     }).catch(cause => toast.error(conversationActionError(cause)));
   }, [coding.jobs, codingVisible, visibleMessages, isSending, isLoadingChat, activeConversationId, activeScopeId, loadMessages, resumeActiveRun, toast, conversationActionError]);
+
+  // A direct chat stays mounted while hidden. Refresh its tail on return only
+  // when a reply arrived elsewhere, preserving drafts and older pages.
+  const hiddenUnread = useRef('');
+  const activeUnread = unreadConversationIdsByAgent[activeScopeId]?.includes(activeConversationId);
+  useEffect(() => {
+    if (!transcriptVisible) {
+      hiddenUnread.current = !hasActiveGroup && activeUnread ? activeConversationId : '';
+      return;
+    }
+    const pending = hiddenUnread.current;
+    hiddenUnread.current = '';
+    if (!pending || pending !== activeConversationId || !conversationBelongsToActiveScope) return;
+    void loadMessages(pending, true).then(loaded => {
+      if (loaded) return resumeActiveRun(pending, activeScopeId);
+      return undefined;
+    }).catch(cause => toast.error(conversationActionError(cause)));
+  }, [activeConversationId, activeScopeId, activeUnread, conversationActionError, conversationBelongsToActiveScope, hasActiveGroup, loadMessages, resumeActiveRun, toast, transcriptVisible]);
 
   const loadTranscript = conversationBelongsToActiveScope && (!hasActiveGroup || groupVisible);
   useEffect(() => {
@@ -901,15 +924,13 @@ export function ChatPanel({
     const taskSeq = args.replace(/^[#＃]+/, '').trim();
     if (command === '/tasks' || command === '/任务列表' || command === '/任务清单') {
       const requested = args.toLowerCase();
-      if (['today', '今日', '今天'].includes(requested)) onOpenTasks?.('today');
-      else if (['manual', '手动任务'].includes(requested)) onOpenTasks?.('manual');
-      else if (['scheduled', '定时任务'].includes(requested)) onOpenTasks?.('scheduled');
+      if (['scheduled', 'scheduling', '定时任务'].includes(requested)) onOpenTasks?.('scheduled');
       else if (['memo', 'notes', '备忘录'].includes(requested)) onOpenTasks?.('notes');
       else if (requested === 'manual_with_runs' || requested === 'manual_without_runs') onOpenTasks?.(requested);
       else if (['paused', '已暂停'].includes(requested)) onOpenTasks?.('paused');
       else if (['ended', '已结束'].includes(requested)) onOpenTasks?.('ended');
       else if (['automatic', '自动执行'].includes(requested)) onOpenTasks?.('automatic');
-      else onOpenTasks?.('all');
+      else onOpenTasks?.('manual');
       return true;
     }
     if (command === '/memos' || command === '/备忘录') {
@@ -1221,23 +1242,14 @@ export function ChatPanel({
   ]);
   const formatTimelineTime = useCallback((value: string) => formatChatTimelineTime(value, dateFormatters), [dateFormatters]);
 
+  if (!isVisible && !activeScopeId) return null;
+
   return (
     <>
       <section hidden={!isVisible} className="context-pane chat-list-pane" aria-label={t(isGroupMode ? 'group.selectGroup' : 'chat.selectAgent')}>
-        {!activeAgent && onModeChange && (
-          <Tabs<'chat' | 'groups'>
-            className="conversation-mode-tabs"
-            label={t('nav.sessions')}
-            value={isGroupMode ? 'groups' : 'chat'}
-            onChange={onModeChange}
-            items={[
-              { key: 'chat', label: <>{t('nav.chat')}<UnreadCountBadge count={chatUnreadCount} /></> },
-              { key: 'groups', label: <>{t('nav.groups')}<UnreadCountBadge count={groupUnreadCount} /></> },
-            ]}
-          />
-        )}
         {!activeAgent ? (
           <>
+            <PaneHeader title={t(isGroupMode ? 'nav.groups' : 'nav.chat')} />
             {hasTargets && (
               <div className="chat-list-search">
                 <SearchInput value={targetFilter} onChange={setTargetFilter} placeholder={t(isGroupMode ? 'ux.searchGroups' : 'ux.searchAgents')} />
@@ -1458,7 +1470,7 @@ export function ChatPanel({
           <MessageList
             ref={messageListRef}
             coding={coding}
-            onContinueCoding={agentTools?.effective.coding_agent?.enabled ? job => composerRef.current?.continueCoding(job) : undefined}
+            onContinueCoding={codingConfig?.enabled ? job => composerRef.current?.continueCoding(job) : undefined}
             conversationId={activeConversationId}
             messages={visibleMessages}
             activeAgent={activeAgent}
@@ -1580,7 +1592,8 @@ export function ChatPanel({
             onSteer={handleSteerMessage}
             onStop={activeGroup ? () => void handleStopGroup() : cancelActiveSend}
             shortcutItems={shortcutItems}
-            codingConfig={agentTools?.effective.coding_agent}
+            codingConfig={codingConfig}
+            codingJobs={coding.jobs}
             planMode={planMode}
             onPlanModeChange={handlePlanModeChange}
             goalMode={goalMode}

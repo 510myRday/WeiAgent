@@ -72,11 +72,11 @@ export function BindingSessionField({ choices, value, disabled, loading, hint, o
       setQuery('');
     }}>
       <option value="">{t(loading ? 'channels.loading' : 'channels.selectSession')}</option>
+      <option value="__new__">{t('channels.newSession')}</option>
       {missing && <option value={value} disabled>{t('channels.deletedSession')}</option>}
       {choices.filter((item) => item.id === value || matches.has(item)).map(({ id, title }) => (
         <option key={id} value={id}>{(counts.get(title) ?? 0) > 1 ? `${title} · ${id.slice(0, 8)}` : title}</option>
       ))}
-      <option value="__new__">{t('channels.newSession')}</option>
     </select>
     {term && !matches.size && <span role="status" className="channel-guide-note">{t('channels.noMatches')}</span>}
   </FormField>;

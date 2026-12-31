@@ -4,7 +4,9 @@ import { expect, test, vi } from 'vitest';
 import { answerDelegation, stopDelegation } from '../../api/codingAgent';
 import { I18nProvider } from '../../i18n';
 import type { CodingDelegation } from '../../toolTypes';
+import type { UiMessageItem } from '../../types';
 import { DelegationCard } from './CodingDelegation';
+import { delegationsByReply } from './useDelegations';
 
 vi.mock('../../api/codingAgent', () => ({
   answerDelegation: vi.fn(), stopDelegation: vi.fn(),
@@ -75,4 +77,31 @@ test('preserves the raw result and continues the original thread', async () => {
   expect(screen.queryByText('停止')).toBeNull();
   await user.click(screen.getByText('继续此任务'));
   expect(onContinue).toHaveBeenCalledWith(current);
+});
+
+test('attaches live and completed tasks to the matching assistant reply, never the user', () => {
+  const user: UiMessageItem = {
+    id: 'm', clientId: 'm', role: 'user', content: '修复', agent_id: 'a', conversation_id: 'c', created_at: job.created_at,
+  };
+  const reply: UiMessageItem = {
+    ...user, id: '', clientId: 'reply', role: 'assistant', status: 'streaming',
+    blocks: [{ type: 'tool', tool: { call_id: 't3', name: 't3_code_delegate', status: 'running', arguments: {} } }],
+  };
+  const next = { ...user, id: 'next', clientId: 'next' };
+  expect(delegationsByReply([user, next, reply], [job]).size).toBe(0);
+  const live = delegationsByReply([user, reply, next], [job]);
+  expect(live.has(user)).toBe(false);
+  expect(live.get(reply)).toEqual([job]);
+
+  const done = { ...job, status: 'completed', notified: true };
+  const history: UiMessageItem = { ...reply, id: 'final', status: 'done',
+    blocks: [{ type: 'tool', tool: { call_id: 't3', name: 't3_code_delegate', status: 'completed', arguments: {},
+      result: { structured_content: { delegation_id: job.id } } } }],
+  };
+  expect(delegationsByReply([user, history], [done]).get(history)).toEqual([done]);
+  expect(delegationsByReply([history], [done]).get(history)).toEqual([done]);
+  const receipt = { ...history, id: 'summary', clientId: job.id, blocks: [] };
+  const returned = delegationsByReply([user, history, next, receipt], [done]);
+  expect(returned.size).toBe(1);
+  expect(returned.get(receipt)).toEqual([done]);
 });

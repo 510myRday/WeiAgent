@@ -1,6 +1,5 @@
 import {
   BookMarked,
-  Bot,
   BookOpen,
   Cable,
   FileSearch,
@@ -15,6 +14,7 @@ import {
 } from 'lucide-react';
 
 import type { McpServer } from '../../toolTypes';
+import { CodingAgentIcon } from '../tools/builtinToolIcons';
 import { McpServerIcon } from '../tools/McpServerIcon';
 
 const TOOL_ICON_SIZE = 14;
@@ -42,7 +42,7 @@ function builtinToolIcon(name: string) {
       return <ListChecks size={TOOL_ICON_SIZE} aria-hidden="true" />;
     case 't3_code_delegate':
     case 't3_code_config':
-      return <Bot size={TOOL_ICON_SIZE} aria-hidden="true" />;
+      return <CodingAgentIcon size={TOOL_ICON_SIZE} aria-hidden="true" />;
     case 'builtin_skills':
       return <BookOpen size={TOOL_ICON_SIZE} aria-hidden="true" />;
     default:

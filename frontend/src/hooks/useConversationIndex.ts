@@ -36,7 +36,7 @@ function readSnapshots() {
 }
 
 /** Own selection, list loading and unread baselines independently of streaming. */
-export function useConversationIndex(activeAgentId: string, onError?: (message: string) => void) {
+export function useConversationIndex(activeAgentId: string, onError?: (message: string) => void, transcriptVisible = true) {
   const { t } = useI18n();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsScopeId, setConversationsScopeId] = useState('');
@@ -46,8 +46,9 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
   const [runningConversationIds, setRunningConversationIds] = useState<Set<string>>(() => new Set());
   const [snapshots] = useState(readSnapshots);
   const [unreadConversationIdsByAgent, setUnread] = useState(snapshots.unread);
-  const current = useRef({ activeAgentId, activeConversationId, onError, t });
-  current.current = { activeAgentId, activeConversationId, onError, t };
+  const visibleConversationId = transcriptVisible ? activeConversationId : '';
+  const current = useRef({ activeAgentId, activeConversationId, visibleConversationId, onError, t });
+  current.current = { activeAgentId, activeConversationId, visibleConversationId, onError, t };
   const pollVersion = useRef(0);
   const indexed = useRef(new Map<string, { revision: string; ids: string[] }>());
   const lastComplete = useRef('');
@@ -99,8 +100,8 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
   }, [snapshots, updateUnread]);
 
   useEffect(() => {
-    markConversationRead(activeAgentId, activeConversationId);
-  }, [activeAgentId, activeConversationId, markConversationRead]);
+    markConversationRead(activeAgentId, visibleConversationId);
+  }, [activeAgentId, visibleConversationId, markConversationRead]);
 
   const forgetConversation = useCallback((id: string, conversationId: string) => {
     ++pollVersion.current;
@@ -141,11 +142,14 @@ export function useConversationIndex(activeAgentId: string, onError?: (message: 
       const previous = new Set(snapshots.unread[id]);
       for (const conversation of list.value) {
         const key = conversation.id;
-        const visible = active && key === current.current.activeConversationId;
+        const visible = active && key === current.current.visibleConversationId;
         const count = snapshots.counts[key];
         const run = runIds.get(key);
         const finished = snapshots.runs[key] !== undefined && snapshots.runs[key] !== run;
-        const increased = count !== undefined && conversation.message_count > count;
+        // A conversation can be created and finish between two revision checks.
+        // Only count new IDs once we have a baseline for this scope.
+        const increased = (count !== undefined || indexed.current.has(id))
+          && conversation.message_count > (count ?? 0);
         if (!visible && (previous.has(key) || finished || (increased && !run))) unread.add(key);
         // Preserve the pre-run count until a background turn finishes.
         if (!run || visible || count === undefined) snapshots.counts[key] = conversation.message_count;

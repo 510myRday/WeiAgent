@@ -43,6 +43,38 @@ test.each(['t3_code_config', 't3_code_delegate', 'multi_file_operation', 'multi_
   },
 );
 
+test.each(['compact', 'pretty', 'structured only'])('shows one T3 project list for %s output', async (format) => {
+  const data = { action: 'projects', data: { projects: [{ title: 'WeiAgent' }] } };
+  const stdout = format === 'structured only' ? '' : JSON.stringify(data, null, format === 'pretty' ? 2 : 0);
+  const tool: ToolCallState = {
+    call_id: 'projects', name: 't3_code_config', arguments: { action: 'projects' }, status: 'completed',
+    result: { stdout, structured_content: data, exit_code: 0, runtime: 'builtin_t3_code' },
+  };
+  const { container } = render(
+    <I18nProvider><FeedbackProvider>
+      <ToolDisclosure agentId="agent-1" tool={tool} mcpServers={[]} />
+    </FeedbackProvider></I18nProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { expanded: false }));
+  expect(await screen.findByText('终端输出')).toBeVisible();
+  expect(container.querySelector('.tool-card__output--stdout')?.textContent).toBe(JSON.stringify(data, null, 2));
+});
+
+test('keeps a T3 report and distinct thread metadata', async () => {
+  const tool: ToolCallState = {
+    call_id: 'report', name: 't3_code_delegate', arguments: {}, status: 'completed',
+    result: { stdout: 'Tests passed', structured_content: { thread_id: 'thread-1' }, exit_code: 0 },
+  };
+  render(
+    <I18nProvider><FeedbackProvider>
+      <ToolDisclosure agentId="agent-1" tool={tool} mcpServers={[]} />
+    </FeedbackProvider></I18nProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { expanded: false }));
+  expect(await screen.findByText('Tests passed')).toBeVisible();
+  expect(screen.getByText(/thread-1/)).toBeVisible();
+});
+
 test.each([
   ['t3_code_config', '注册 T3 项目', { action: 'project_create', title: 'demo', workspace_root: '/work/demo' }],
   ['t3_code_delegate', '归档 T3 线程', { action: 'archive', thread: 'thread-1' }],

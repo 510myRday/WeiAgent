@@ -82,7 +82,7 @@ export function QuickNotes({ search, onClearSearch, onBackToList, onChanged, fil
           </span>
         ) : subtitle}
         actions={<>
-          <IconButton className="task-filter-button" variant="ghost" label={t('tasks.filters')} onClick={onBackToList}>
+          <IconButton className="task-filter-button" variant="ghost" label={t('quickNotes.filters')} onClick={onBackToList}>
             <ListFilter size={18} />
           </IconButton>
           <Button className="task-create" variant="secondary" icon={<Tag size={16} />} onClick={() => setGroupDialog('new')}

@@ -198,12 +198,8 @@ async fn agent_supports_image_input(state: &AppState, agent_id: Uuid) -> AppResu
     if multimodal {
         return Ok(true);
     }
-    Ok(state
-        .store
-        .read_agent_tools_config(agent.id)
-        .await?
-        .image_generation
-        .enabled)
+    let tools = state.store.read_agent_tools_config(agent.id).await?;
+    Ok(tools.image_generation.enabled || tools.coding_agent.is_enabled())
 }
 
 fn requested_image_values(arguments: &Value) -> AppResult<Vec<String>> {
@@ -263,7 +259,7 @@ async fn delegate_attachments(
     }
     if !supports_images {
         return Err(AppError::BadRequest(format!(
-            "member {} cannot accept image input; choose a multimodal member or an image model",
+            "member {} cannot accept image input; choose a member with a multimodal model, image generation or T3 Code",
             agent.name
         )));
     }

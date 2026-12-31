@@ -1,4 +1,4 @@
-import { Moon, Sun, StickyNote, BookOpen, Bot, CalendarClock, MousePointerClick, ChartColumn, Globe, ListTodo, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, MessageCircle, ArrowUpRight } from 'lucide-react';
+import { Moon, Sun, NotebookPen, BookOpen, Bot, CalendarClock, MousePointerClick, ChartColumn, Globe, ListChecks, Settings, Users, Wrench, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, MessageCircle, ArrowUpRight } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { AppSettings, TaskWorkspaceView, AvatarIcon, NavKey, SettingsSection } from '../../types';
@@ -11,7 +11,6 @@ import { userErrorMessage } from '../../utils/userError';
 
 interface SidebarProps {
   activeNav: NavKey;
-  conversationTab?: 'chat' | 'groups';
   chatUnreadCount?: number;
   groupUnreadCount?: number;
   settings: AppSettings;
@@ -22,7 +21,7 @@ interface SidebarProps {
   onToggleContext?: () => void;
 }
 
-export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount = 0, groupUnreadCount = 0, settings, onNavChange, onOpenSettings, onSettingsSave, contextCollapsed, onToggleContext }: SidebarProps) {
+export function Sidebar({ activeNav, chatUnreadCount = 0, groupUnreadCount = 0, settings, onNavChange, onOpenSettings, onSettingsSave, contextCollapsed, onToggleContext }: SidebarProps) {
   const { t, locale, setLocale } = useI18n();
   const { toast } = useFeedback();
   const [light, setLight] = useState(() => document.documentElement.dataset.theme === 'light');
@@ -84,10 +83,11 @@ export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount =
     else setQuery('');
   }, [jumpOpen]);
 
-  const activePage = activeNav === 'groups' || activeNav === 'chat' ? 'sessions' : activeNav;
   const primaryNav = [
-    { key: 'sessions', icon: MessageCircle, unread: chatUnreadCount + groupUnreadCount },
-    { key: 'tasks', icon: ListTodo, unread: 0 },
+    { key: 'chat', icon: MessageCircle, unread: chatUnreadCount },
+    { key: 'groups', icon: Users, unread: groupUnreadCount },
+    { key: 'memos', icon: NotebookPen, unread: 0 },
+    { key: 'tasks', icon: ListChecks, unread: 0 },
   ] as const;
   const secondaryNav = [
     { key: 'agents', icon: Bot },
@@ -97,22 +97,20 @@ export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount =
     { key: 'settings', icon: Settings },
   ] as const;
 
-  function openPage(key: typeof primaryNav[number]['key'] | typeof secondaryNav[number]['key']) {
-    onNavChange(key === 'sessions' ? conversationTab : key);
-  }
-
+  const keywords: Partial<Record<NavKey, string>> = {
+    chat: 'chat chats sessions direct 会话 聊天 单聊',
+    groups: 'groups group chats sessions 会话 聊天 群聊',
+    memos: 'memos notes sticky todo 随手记 便签 备忘录 待办事项 笔记',
+  };
   const term = query.trim().toLowerCase();
   // Keep the unfiltered list identical to the rail. Subviews are searchable shortcuts.
   const matches = jumpOpen ? [
     ...[...primaryNav, ...secondaryNav].map(({ key, icon }) => ({
-      key, icon, label: t(`nav.${key}`), keywords: key === 'tasks' ? 'tasks' : key, run: () => openPage(key),
+      key, icon, label: t(`nav.${key}`), keywords: keywords[key] ?? key, run: () => onNavChange(key),
     })),
     ...(term ? [
-      { key: 'chat', icon: MessageCircle, label: t('nav.chat'), keywords: 'chat 聊天 单聊 direct', run: () => onNavChange('chat') },
-      { key: 'groups', icon: Users, label: t('nav.groups'), keywords: 'groups 群聊 group chats', run: () => onNavChange('groups') },
-      { key: 'notes', icon: StickyNote, label: t('quickNotes.title'), keywords: 'notes memo sticky todo 随手记 便签 备忘录 待办事项 笔记', run: () => onNavChange('tasks', 'notes') },
-      { key: 'scheduled', icon: CalendarClock, label: t('tasks.kind.scheduled'), keywords: 'scheduling scheduled tasks cron heartbeat 定时任务 心跳 自动执行', run: () => onNavChange('tasks', 'scheduled') },
-      { key: 'manual', icon: MousePointerClick, label: t('tasks.kind.manual'), keywords: 'manual script 脚本 手动执行', run: () => onNavChange('tasks', 'manual') },
+      { key: 'scheduled', icon: CalendarClock, label: t('quickNotes.scheduled'), keywords: 'scheduling scheduled tasks automatic cron heartbeat 定时任务 心跳 自动执行', run: () => onNavChange('tasks', 'scheduled') },
+      { key: 'manual', icon: MousePointerClick, label: t('quickNotes.manual'), keywords: 'manual tasks script 脚本 手动任务 手动执行', run: () => onNavChange('tasks', 'manual') },
     ] : []),
     ...(term && onOpenSettings ? settingsNavigation.map(({ key, icon, title, description }) => ({
       key, icon, label: t(title),
@@ -152,15 +150,15 @@ export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount =
         {primaryNav.map(({ key, icon: Icon, unread }) => (
           <NavButton
             key={key}
-            active={activePage === key}
-            onClick={() => openPage(key)}
+            active={activeNav === key}
+            onClick={() => onNavChange(key)}
             icon={<Icon size={20} />}
             label={t(`nav.${key}`)}
             unreadCount={unread}
           />
         ))}
         <span className="rail-group-label">{t('workspace.manage')}</span>
-        {secondaryNav.map(({ key, icon: Icon }) => <NavButton key={key} className="desktop-nav-item" active={activePage === key} onClick={() => openPage(key)} icon={<Icon size={21} />} label={t(`nav.${key}`)} />)}
+        {secondaryNav.map(({ key, icon: Icon }) => <NavButton key={key} className="desktop-nav-item" active={activeNav === key} onClick={() => onNavChange(key)} icon={<Icon size={21} />} label={t(`nav.${key}`)} />)}
         <NavButton className="mobile-more-button" active={secondaryNav.some(({ key }) => key === activeNav)} onClick={() => setMoreOpen(true)} icon={<MoreHorizontal size={21} />} label={t('ux.more')} />
       </nav>
 
@@ -213,7 +211,7 @@ export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount =
         />
         <div className="jump-list">
           {matches.map(({ key, icon: Icon, label, run }) => (
-            <button key={key} type="button" onClick={() => jump(run)} aria-current={activePage === key ? 'page' : undefined}
+            <button key={key} type="button" onClick={() => jump(run)} aria-current={activeNav === key ? 'page' : undefined}
               onKeyDown={(event) => {
                 const row = event.currentTarget;
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

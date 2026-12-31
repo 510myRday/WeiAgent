@@ -5,7 +5,7 @@ use std::{
 
 use tokio::{
     fs,
-    sync::{Mutex, RwLock},
+    sync::{Mutex, Notify, RwLock},
 };
 use uuid::Uuid;
 
@@ -38,6 +38,7 @@ pub struct Store {
     pub(super) ip_proxy_lock: Mutex<()>,
     pub(super) tool_settings_lock: Mutex<()>,
     pub(super) mcp_lock: Mutex<()>,
+    pub(super) delegation_finished: Arc<Notify>,
     pub(super) skill_lock: Mutex<()>,
 }
 
@@ -86,6 +87,7 @@ impl Store {
             ip_proxy_lock: Mutex::new(()),
             tool_settings_lock: Mutex::new(()),
             mcp_lock: Mutex::new(()),
+            delegation_finished: Arc::new(Notify::new()),
             skill_lock: Mutex::new(()),
         };
         store.migrate_agents_from_json_if_needed().await?;

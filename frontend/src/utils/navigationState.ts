@@ -1,9 +1,10 @@
-import type { MobileView, NavKey } from '../types';
+import type { MobileView, NavKey, TaskWorkspaceView } from '../types';
 
 export const NAVIGATION_STATE_STORAGE_KEY = 'weiagent:navigation:v1';
 
 type PersistedNavigationState = {
   activeNav: NavKey;
+  taskView?: TaskWorkspaceView;
   mobileView: MobileView;
   activeAgentId: string;
   activeGroupId: string;
@@ -17,11 +18,34 @@ const NAV_KEYS: NavKey[] = [
   'agents',
   'tools',
   'skills',
+  'memos',
   'tasks',
   'settings',
 ];
 
 const MOBILE_VIEWS: MobileView[] = ['list', 'main'];
+
+const taskViews: TaskWorkspaceView[] = [
+  'manual', 'manual_with_runs', 'manual_without_runs', 'scheduled', 'automatic', 'paused', 'ended',
+];
+
+export function taskPageForView(view: TaskWorkspaceView): 'memos' | 'tasks' {
+  return view === 'notes' ? 'memos' : 'tasks';
+}
+
+export function resolveTaskRoute(page: unknown, tab?: unknown) {
+  let taskView: TaskWorkspaceView;
+  if (page === 'scheduling') taskView = 'scheduled';
+  else if (page === 'notes' || page === 'memo') taskView = 'notes';
+  else if (page === 'today' || page === 'all') taskView = 'manual';
+  else if (page === 'tasks' || page === 'memos') {
+    if (tab === 'memo' || tab === 'memos' || tab === 'notes') taskView = 'notes';
+    else if (tab === 'scheduling') taskView = 'scheduled';
+    else if (tab === 'today' || tab === 'all') taskView = 'manual';
+    else taskView = taskViews.find(value => value === tab) ?? (page === 'memos' ? 'notes' : 'manual');
+  } else return undefined;
+  return { nav: taskPageForView(taskView), taskView };
+}
 
 function isNavKey(value: unknown): value is NavKey {
   return typeof value === 'string' && NAV_KEYS.includes(value as NavKey);
@@ -47,8 +71,10 @@ function readNavigationState(): PersistedNavigationState {
       throw new Error('Invalid navigation state');
     }
     const record = parsed as Record<string, unknown>;
+    const taskRoute = resolveTaskRoute(record.activeNav, record.taskView);
     return {
-      activeNav: record.activeNav === 'scheduling' ? 'tasks' : isNavKey(record.activeNav) ? record.activeNav : 'chat',
+      activeNav: taskRoute?.nav ?? (isNavKey(record.activeNav) ? record.activeNav : 'chat'),
+      taskView: taskRoute?.taskView,
       mobileView: isMobileView(record.mobileView) ? record.mobileView : 'list',
       activeAgentId: typeof record.activeAgentId === 'string' ? record.activeAgentId : '',
       activeGroupId: typeof record.activeGroupId === 'string' ? record.activeGroupId : '',
@@ -74,12 +100,16 @@ function writeNavigationState(patch: Partial<PersistedNavigationState>): void {
   }
 }
 
+export function readPersistedTaskView() {
+  return readNavigationState().taskView;
+}
+
 export function readPersistedActiveNav(): NavKey {
   return readNavigationState().activeNav;
 }
 
 export function writePersistedActiveNav(activeNav: NavKey): void {
-  writeNavigationState({ activeNav });
+  writeNavigationState({ activeNav, taskView: undefined });
 }
 
 export function readPersistedMobileView(): MobileView {

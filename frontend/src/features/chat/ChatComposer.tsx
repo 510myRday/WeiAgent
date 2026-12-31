@@ -104,6 +104,7 @@ interface ChatComposerProps {
   onSteer: (content: string, attachments: ImageAttachment[]) => void;
   onStop: () => void;
   codingConfig?: CodingAgentToolConfig;
+  codingJobs?: CodingDelegation[];
   shortcutItems?: ComposerShortcutItem[];
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
@@ -142,6 +143,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   onSteer,
   onStop,
   codingConfig,
+  codingJobs,
   shortcutItems = [],
   planMode = false,
   onPlanModeChange,
@@ -169,6 +171,11 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [shortcutActions, setShortcutActions] = useState<ChatShortcutAction[]>([]);
+  const [continuedJobId, setContinuedJobId] = useState<string>();
+  const codingAction = codingConfig && shortcutActions.find(a => a.kind === 'builtin_tool' && a.id === 't3_code_delegate');
+  const thread = codingAction?.coding?.thread;
+  const continuing = Boolean(thread && thread !== 'new');
+  const inlineActions = continuing ? shortcutActions.filter(a => a !== codingAction) : shortcutActions;
   const [shortcutIndent, setShortcutIndent] = useState(0);
   const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -212,6 +219,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
 
   useImperativeHandle(ref, () => ({
     continueCoding(job) {
+      setContinuedJobId(job.id);
       setShortcutActions(actions => [...actions.filter(a => a.id !== 't3_code_delegate'), {
         kind: 'builtin_tool', id: 't3_code_delegate', name: t('tools.codingAgent.delegate'),
         coding: { project: job.project.id, thread: job.thread_id },
@@ -263,6 +271,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
     let disposed = false;
     hydratedKeyRef.current = '';
     setDraft(readChatDraft(draftKey));
+    setContinuedJobId(undefined);
     setShortcutActions([]);
     setMentionAgentIds([]);
     setAttachments([]);
@@ -309,7 +318,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   useLayoutEffect(() => {
     const strip = shortcutStripRef.current;
     setShortcutIndent(strip ? strip.offsetWidth + 8 : 0);
-  }, [goalMode, shortcutActions]);
+  }, [goalMode, shortcutActions, continuing]);
 
   function submitMessage(mode: 'send' | 'steer') {
     if (isModelSavePending || isSavingModel) return;
@@ -456,11 +465,23 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
             ))}
           </div>
         ) : null}
-        {codingConfig && shortcutActions.map(action => action.id === 't3_code_delegate' && action.kind === 'builtin_tool'
-          ? <Suspense key={action.id} fallback={null}><CodingPicker config={codingConfig} selection={action.coding ?? {}} change={coding => setShortcutActions(actions => actions.map(a => a === action ? { ...a, coding } : a))} /></Suspense>
-          : null)}
+        {codingConfig && codingAction && (
+          <Suspense fallback={null}>
+            <CodingPicker
+              config={codingConfig}
+              selection={codingAction.coding ?? {}}
+              jobs={codingJobs}
+              continuedJobId={continuedJobId}
+              change={coding => setShortcutActions(actions => actions.map(a => a === codingAction ? { ...a, coding } : a))}
+              dismiss={() => {
+                setShortcutActions(actions => actions.filter(a => a !== codingAction));
+                inputRef.current?.focus();
+              }}
+            />
+          </Suspense>
+        )}
         <div className="composer-input-line">
-          {goalMode || shortcutActions.length > 0 ? (
+          {goalMode || inlineActions.length > 0 ? (
             <div ref={shortcutStripRef} className="composer-shortcut-strip" aria-label={t('chat.selectedShortcuts')}>
               {goalMode ? (
                 <span className="composer-shortcut-chip composer-goal-chip" title={t('chat.goalModeHint', { count: goalLoopIterations })}>
@@ -476,7 +497,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   </button>
                 </span>
               ) : null}
-              {shortcutActions.map((action) => (
+              {inlineActions.map((action) => (
                 <span className="composer-shortcut-chip" key={`${action.kind}:${action.id}`}>
                   <span>{action.name}</span>
                   <button
@@ -546,7 +567,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
             onChange={(event) => { setDraft(event.target.value); setMentionIndex(0); setMentionsDismissed(false); }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={window.matchMedia?.('(pointer: coarse)').matches ? t('workspace.phoneMessage') : placeholder}
+            placeholder={continuing ? t('tools.codingAgent.continuePlaceholder')
+              : window.matchMedia?.('(pointer: coarse)').matches ? t('workspace.phoneMessage') : placeholder}
             aria-label={inputLabel}
             aria-controls={showMentions ? mentionListId : undefined}
             aria-activedescendant={showMentions && filteredMembers.length ? `${mentionListId}-${Math.min(mentionIndex, filteredMembers.length - 1)}` : undefined}

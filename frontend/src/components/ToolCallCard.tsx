@@ -267,8 +267,14 @@ function TerminalOutputs({
   const hasStdout = hasText(stdout);
   const hasStderr = hasText(stderr);
   const hasAttachments = Boolean(attachments?.length);
-  const structuredText = formatStructuredContent(structuredContent);
-  const hasStructured = !hasAttachments && hasText(structuredText);
+  const structuredText = useMemo(() => {
+    if (hasAttachments) return null;
+    const text = formatStructuredContent(structuredContent);
+    // Older T3 messages stored the same JSON as compact stdout and structured data.
+    if (text && stdout && (stdout.trim() === text || prettyJsonValue(stdout) === text)) return null;
+    return text;
+  }, [hasAttachments, structuredContent, stdout]);
+  const hasStructured = hasText(structuredText);
 
   if (!hasAttachments && !hasStdout && !hasStderr && !hasStructured) {
     return (

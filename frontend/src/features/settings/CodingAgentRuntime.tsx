@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronUp, CircleCheck, CircleOff, Copy, Cpu, Download, ExternalLink, FolderOpen, KeyRound, ListChecks, LogOut, Package, Play, RefreshCw, ShieldCheck, Square, Terminal } from 'lucide-react';
 import { Button, IconButton } from '../../components/ui';
 import { useClipboard } from '../../hooks/useClipboard';
@@ -44,7 +44,6 @@ const providerActions = {
 };
 
 type Props = {
-  children: ReactNode;
   enabled: boolean;
   onStatus: (value: CodingAgentRuntimeStatus) => void;
   onRefresh: () => void;
@@ -55,7 +54,7 @@ type Props = {
   authState: McpAuthState | null;
 };
 
-export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, onRefresh, enabled, activeServer, capabilities, authState }: Props) {
+export function CodingAgentRuntime({ setupRef, onStarted, onStatus, onRefresh, enabled, activeServer, capabilities, authState }: Props) {
   const { t } = useI18n();
   const pairingTokenClipboard = useClipboard();
   const pairingUrlClipboard = useClipboard();
@@ -97,6 +96,7 @@ export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, on
   const [detailsVisible, setDetailsVisible] = useState(false);
   const [logsVisible, setLogsVisible] = useState(false);
   const [providerAction, setProviderAction] = useState('');
+  const [installTarget, setInstallTarget] = useState<CodingAgentVendorStatus>();
   const [showAllProviders, setShowAllProviders] = useState(false);
   const [expandedProvider, setExpandedProvider] = useState('');
   const visibleProviders = runtime?.providers.filter((provider) => (
@@ -142,7 +142,8 @@ export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, on
     return () => { disposed = true; stop(); };
   }, [logInterval, logPath, logsVisible, t]);
 
-  const runAction = useCallback(async (request: () => Promise<CodingAgentRuntimeStatus>) => {
+  const runAction = useCallback(async (request: () => Promise<CodingAgentRuntimeStatus>, target?: CodingAgentVendorStatus) => {
+    setInstallTarget(target);
     setRuntimeError('');
     try {
       setRuntime(await request());
@@ -197,9 +198,9 @@ export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, on
       logout: 'tools.codingAgent.providerLogoutConfirm',
       install: 'tools.codingAgent.runtimeProviderInstallConfirm',
     };
-    if (!window.confirm(t(prompts[action], { name: provider.display_name }))) return;
+    if (!window.confirm(t(prompts[action], { name: provider.display_name, command: provider.install_hint }))) return;
     setProviderAction(`${action}:${provider.driver_kind}`);
-    return runAction(() => providerActions[action](provider.driver_kind));
+    return runAction(() => providerActions[action](provider.driver_kind), action === 'install' ? provider : undefined);
   }
 
   const runtimeError = actionError || (!runtime && loadError);
@@ -516,7 +517,6 @@ export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, on
           )}
         </div>
       </details>
-      {children}
       <details className="settings-card basic-settings-card coding-agent-providers-card coding-agent-collapsible-card">
         <summary className="coding-agent-card-summary"><Package size={17} /><strong>{t('tools.codingAgent.providersTitle')}</strong></summary>
         <div className="card-body">
@@ -545,6 +545,17 @@ export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, on
                 && operation.kind === 'logout_provider'
                 && operation.provider === provider.driver_kind);
             const providerBusy = installingProvider || signingInProvider || signingOutProvider;
+            const canUpdate = provider.install_supported && provider.update_available === true;
+            const target = installTarget?.driver_kind === provider.driver_kind ? installTarget : undefined;
+            const finished = !installingProvider && operation?.kind === 'install_provider'
+              && operation.provider === provider.driver_kind && !operation.in_progress;
+            const installError = (target && actionError) || (finished && operation.error);
+            const result = finished && target && !installError
+              ? !provider.installed || !provider.version ? t('tools.codingAgent.providerVersionUnknown')
+                : !target.installed ? t('tools.codingAgent.providerInstalled')
+                : target.version === provider.version ? t('tools.codingAgent.providerVersionUnchanged')
+                : t('tools.codingAgent.providerUpdated')
+              : '';
             const expanded = expandedProvider === provider.driver_kind;
             const detailsId = `coding-provider-${provider.driver_kind}`;
             const signedIn = provider.login_state === 'signed_in';
@@ -567,20 +578,29 @@ export function CodingAgentRuntime({ children, setupRef, onStarted, onStatus, on
                       {status}
                     </span>
                   </div>
-                  {provider.version && <span className="coding-agent-provider-note">{provider.version}</span>}
+                  {(provider.version || result) && <span className="coding-agent-provider-note" role={result ? 'status' : undefined}>
+                    {[provider.version, result].filter(Boolean).join(' · ')}
+                  </span>}
+                  {installError && <p className="coding-agent-operation is-error" role="alert">
+                    {t('tools.codingAgent.runtimeOperationFailed', { error: installError })}
+                  </p>}
                   {provider.login_detail && <p className="coding-agent-provider-note">{provider.login_detail}</p>}
                 </div>
                 <div className="coding-agent-provider-actions">
-                  <Button
-                    variant={provider.installed ? 'secondary' : 'primary'}
-                    size="sm"
-                    onClick={() => void handleProviderAction('install', provider)}
-                    disabled={providerBusy || operationBusy || !provider.install_supported}
-                    icon={installingProvider ? <RefreshCw size={14} className="is-spinning" /> : <Download size={14} />}
-                  >
-                    {installingProvider ? t('tools.codingAgent.providerInstallRunning')
-                      : provider.installed ? t('tools.codingAgent.providerUpdate') : t('tools.codingAgent.providerInstall')}
-                  </Button>
+                  {(!provider.installed || canUpdate || installingProvider) && (
+                    <Button
+                      variant={provider.installed ? 'secondary' : 'primary'}
+                      size="sm"
+                      title={canUpdate && provider.latest_version
+                        ? t('tools.codingAgent.runtimeLatestVersion', { version: provider.latest_version }) : undefined}
+                      onClick={() => void handleProviderAction('install', provider)}
+                      disabled={providerBusy || operationBusy || !provider.install_supported}
+                      icon={installingProvider ? <RefreshCw size={14} className="is-spinning" /> : <Download size={14} />}
+                    >
+                      {installingProvider ? t((target ?? provider).installed ? 'tools.codingAgent.runtimeUpdating' : 'tools.codingAgent.providerInstallRunning')
+                        : provider.installed ? t('tools.codingAgent.providerUpdate') : t('tools.codingAgent.providerInstall')}
+                    </Button>
+                  )}
                   {canLogin && (
                     <Button
                       variant="primary"

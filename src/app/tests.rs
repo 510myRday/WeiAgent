@@ -1376,7 +1376,7 @@ async fn message_run_completes_and_replays_events_without_an_initial_subscriber(
     assert!(text.contains("id: "));
 }
 
-struct ScriptedChatClient {
+pub(super) struct ScriptedChatClient {
     outputs: std::sync::Mutex<std::collections::VecDeque<ChatCompletionOutput>>,
     complete_calls: std::sync::atomic::AtomicUsize,
 }
@@ -1446,7 +1446,7 @@ fn scripted_tool_call(
     }
 }
 
-async fn scripted_test_app(
+pub(super) async fn scripted_test_app(
     outputs: Vec<ChatCompletionOutput>,
 ) -> (
     Router,

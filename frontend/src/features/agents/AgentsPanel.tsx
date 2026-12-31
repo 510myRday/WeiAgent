@@ -378,7 +378,6 @@ export function AgentsPanel({
             variant="page"
             showWorkspaceReturn={false}
             leading={<Button className="main-back-button" variant="ghost" type="button" onClick={onBackToList} icon={<ArrowLeft size={17} />}>{t('common.back')}</Button>}
-            eyebrow={t('agentConfig.title')}
             title={activeAgent ? agentDisplayName(activeAgent, t) : t('agentConfig.newTitle')}
             description={activeAgent ? agentDisplayDescription(activeAgent, t) : t('agentConfig.workspaceCreateHint')}
             descriptionLines={1}

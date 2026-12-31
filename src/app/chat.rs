@@ -181,7 +181,9 @@ async fn prepare_chat_inner(
         None
     };
     let tools_config = effective_tools_config(state, agent.id).await?;
+    let can_delegate_images = !plan_mode && !chat_only && tools_config.coding_agent.is_enabled();
     if !attachments.is_empty()
+        && !can_delegate_images
         && !model_config.is_some_and(|config| config.multimodal)
         && !tools_config.image_generation.enabled
     {

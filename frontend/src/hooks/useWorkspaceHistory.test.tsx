@@ -22,3 +22,33 @@ test('unknown hash values are not treated as product routes', () => {
   history.replaceState(null, '', '#page=unknown&section=invalid&view=bad');
   expect(readWorkspaceRoute()).toEqual({});
 });
+
+test.each([
+  ['page=tasks&view=notes', 'memos', 'notes'],
+  ['page=tasks&tab=memo&view=main', 'memos', 'notes'],
+  ['page=memos', 'memos', 'notes'],
+  ['page=tasks', 'tasks', 'manual'],
+  ['page=tasks&taskView=manual', 'tasks', 'manual'],
+  ['page=tasks&tab=today', 'tasks', 'manual'],
+  ['page=tasks&view=all', 'tasks', 'manual'],
+  ['page=tasks&tab=invalid', 'tasks', 'manual'],
+  ['page=scheduling', 'tasks', 'scheduled'],
+  ['page=memos&tab=scheduled', 'tasks', 'scheduled'],
+  ['page=memos&tab=manual_without_runs', 'tasks', 'manual_without_runs'],
+  ['page=tasks&tab=paused', 'tasks', 'paused'],
+])('maps %s to the appropriate workspace', (hash, nav, taskView) => {
+  history.replaceState(null, '', '#' + hash);
+  expect(readWorkspaceRoute()).toEqual({ nav, view: 'main', taskView });
+});
+
+test('navigation round-trips memo and task views without overview tabs', () => {
+  const first: WorkspaceRoute = { nav: 'memos', taskView: 'notes', section: 'runtime', agentId: '', view: 'main' };
+  const { rerender } = renderHook(({ route }) => useWorkspaceHistory(route, vi.fn()), { initialProps: { route: first } });
+  expect(readWorkspaceRoute()).toEqual(first);
+  const next: WorkspaceRoute = { ...first, nav: 'tasks', taskView: 'scheduled' };
+  rerender({ route: next });
+  expect(readWorkspaceRoute()).toEqual(next);
+  rerender({ route: { ...next, taskView: 'manual' } });
+  expect(readWorkspaceRoute()).toEqual({ ...next, taskView: 'manual' });
+  expect(window.location.hash).not.toContain('tab=');
+});

@@ -280,26 +280,6 @@
   }
 }
 
-.chat-list-pane .conversation-mode-tabs {
-  flex-shrink: 0;
-  margin: var(--space-3) var(--space-3) 0;
-  width: auto;
-}
-
-.conversation-mode-tabs .ui-tab {
-  min-width: 0;
-  padding-inline: var(--space-1);
-}
-
-.conversation-mode-tabs .ui-tab-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  white-space: normal;
-}
-
-.conversation-mode-tabs:has(.unread-count-badge) .ui-tab { flex: auto; }
-
 @media (min-width: 1220px) {
   .sidebar-nav .unread-count-badge {
     margin-inline: auto var(--space-1);
