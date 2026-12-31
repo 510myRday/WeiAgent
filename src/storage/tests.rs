@@ -1308,6 +1308,7 @@ async fn conversation_append_preserves_context_checkpoint() {
         created_at: Utc::now(),
         generation: 1,
         source_tokens_estimate: 100,
+        task_plan_snapshot: None,
     };
     store
         .write_context_checkpoint(conversation.id, checkpoint.clone())
@@ -1387,6 +1388,7 @@ async fn history_restart_only_invalidates_intersected_checkpoint() {
         created_at: Utc::now(),
         generation: 1,
         source_tokens_estimate: 100,
+        task_plan_snapshot: None,
     };
     store
         .write_context_checkpoint(conversation.id, checkpoint.clone())
@@ -2210,6 +2212,8 @@ async fn compaction_marker_updates_conversation_usage_until_next_model_turn() {
 
     let mut before = base(Uuid::new_v4(), "before compaction");
     before.usage = Some(ModelUsage {
+        estimated_context_tokens: None,
+        context_fixed_tokens: None,
         tokens: TokenUsage {
             total_prompt_tokens: 90_000,
             input_tokens: 90_000,
@@ -2267,6 +2271,8 @@ async fn compaction_marker_updates_conversation_usage_until_next_model_turn() {
 
     let mut after = base(Uuid::new_v4(), "after compaction");
     after.usage = Some(ModelUsage {
+        estimated_context_tokens: None,
+        context_fixed_tokens: None,
         tokens: TokenUsage {
             total_prompt_tokens: 25_000,
             input_tokens: 25_000,

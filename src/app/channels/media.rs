@@ -729,6 +729,13 @@ fn verify_inbound_md5(item: &Value, kind: MediaKind, plaintext: &[u8]) -> AppRes
     Ok(())
 }
 
+pub(super) fn inbound_directory(workspace: &Path, channel_id: Uuid) -> std::path::PathBuf {
+    workspace
+        .join("media")
+        .join("inbound")
+        .join(channel_id.to_string())
+}
+
 pub(super) async fn save_inbound(
     workspace: &Path,
     channel_id: Uuid,
@@ -736,10 +743,7 @@ pub(super) async fn save_inbound(
     kind: MediaKind,
     plaintext: &[u8],
 ) -> AppResult<ChannelMedia> {
-    let directory = workspace
-        .join("media")
-        .join("inbound")
-        .join(channel_id.to_string());
+    let directory = inbound_directory(workspace, channel_id);
     tokio::fs::create_dir_all(&directory)
         .await
         .map_err(|_| AppError::Process("无法保存渠道附件".into()))?;

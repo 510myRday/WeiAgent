@@ -434,3 +434,71 @@ test('counts new conversations with replies between polls without flagging older
   await poll('2');
   expect(result.current.unreadConversationIdsByAgent).toEqual({ 'agent-a': ['new'] });
 });
+
+test('live context estimates, compaction and actual usage win over late history and old events', async () => {
+  let resolveHistory!: (page: { messages: ChatMessage[]; has_more: boolean; usage: typeof usage }) => void;
+  vi.mocked(api.readConversationMessages).mockImplementationOnce(() => new Promise((resolve) => {
+    resolveHistory = resolve;
+  }));
+  vi.mocked(api.createMessageRun).mockResolvedValue(runningRun('run-1', 'conv-a'));
+  let push!: (event: StreamEvent) => void;
+  let finish!: () => void;
+  vi.mocked(api.streamRunEvents).mockImplementation(async (_id, _after, onEvent) => {
+    push = onEvent;
+    await new Promise<void>((resolve) => { finish = resolve; });
+  });
+  const { result } = renderConversations();
+  act(() => result.current.selectConversation('conv-a'));
+  let loading!: Promise<boolean>;
+  act(() => { loading = result.current.loadMessages('conv-a'); });
+  let sending!: Promise<void>;
+  act(() => { sending = result.current.send('continue', 'agent-a', true, [], 'off'); });
+  await waitFor(() => expect(push).toBeDefined());
+  const estimate: StreamEvent = {
+    event: 'context_usage', sequence: 2,
+    data: { total_tokens: 134020, context_size: 272000, estimated: true },
+  };
+  act(() => push(estimate));
+  await act(async () => {
+    resolveHistory({ messages: [], has_more: false, usage });
+    await loading;
+  });
+  expect(result.current.conversationUsage).toMatchObject(estimate.data);
+  act(() => push({
+    event: 'context_compacted', sequence: 3,
+    data: { source: 'automatic', threshold_percent: 85, before_tokens: 134020, after_tokens: 12300, created_at: '2026-12-31T00:02:00Z' },
+  }));
+  expect(result.current.conversationUsage).toMatchObject({ total_tokens: 12300, estimated: true });
+  act(() => push({
+    event: 'usage', sequence: 4,
+    data: { ...usage, provider_id: 'provider', model_id: 'model', total_prompt_tokens: 12500, cache_read_tokens: 12000, input_tokens: 500, output_tokens: 33, total_tokens: 12533 },
+  }));
+  act(() => push(estimate));
+  expect(result.current.conversationUsage).toMatchObject({ total_tokens: 12533, estimated: false });
+  await act(async () => { finish(); await sending; });
+  expect(result.current.conversationUsage.total_tokens).toBe(12533);
+});
+
+test('switching conversations ignores a late context update from the detached stream', async () => {
+  vi.mocked(api.createMessageRun).mockResolvedValue(runningRun('run-1', 'conv-a'));
+  let push!: (event: StreamEvent) => void;
+  let finish!: () => void;
+  vi.mocked(api.streamRunEvents).mockImplementation(async (_id, _after, onEvent) => {
+    push = onEvent;
+    await new Promise<void>((resolve) => { finish = resolve; });
+  });
+  const { result } = renderConversations();
+  act(() => result.current.selectConversation('conv-a'));
+  let sending!: Promise<void>;
+  act(() => { sending = result.current.send('start', 'agent-a', true, [], 'off'); });
+  await waitFor(() => expect(push).toBeDefined());
+  act(() => result.current.selectConversation('conv-b'));
+  vi.mocked(api.readConversationMessages).mockResolvedValueOnce({ messages: [], has_more: false, usage: { ...usage, total_tokens: 456 } });
+  await act(async () => { await result.current.loadMessages('conv-b'); });
+  await act(async () => {
+    push({ event: 'context_usage', data: { total_tokens: 220000, context_size: 272000, estimated: true } });
+    finish();
+    await sending;
+  });
+  expect(result.current.conversationUsage.total_tokens).toBe(456);
+});

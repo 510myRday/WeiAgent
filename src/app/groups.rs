@@ -1,6 +1,6 @@
 //! Group-only capabilities and durable orchestration. Child runs use the same
 //! executor/configuration as ordinary chats; only the extra tools differ.
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use super::attachments::{agent_supports_image_input, read_local_image};
 use chrono::Utc;
 use serde_json::{Value, json};
 use std::{
@@ -26,7 +26,6 @@ use crate::{
 
 const MAX_DELEGATE_IMAGES: usize = 8;
 const MAX_DELEGATE_IMAGE_VALUE_CHARS: usize = 4096;
-const MAX_LOCAL_REFERENCE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_AVAILABLE_IMAGE_INPUTS: usize = 12;
 
 pub fn definitions(context: &GroupRunContext) -> Vec<ToolDefinition> {
@@ -112,7 +111,7 @@ pub async fn prompt(
             "name": member.name,
             "description": member.description,
             "model_id": member.model_id,
-            "supports_image_input": agent_supports_image_input(state, member.id).await.unwrap_or(false),
+            "supports_image_input": agent_supports_image_input(state, member.id, true).await.unwrap_or(false),
         }));
     }
     let image_inputs =
@@ -184,24 +183,6 @@ fn describe_image_input(image: &crate::storage::ImageSummary, origin: &str) -> S
     )
 }
 
-async fn agent_supports_image_input(state: &AppState, agent_id: Uuid) -> AppResult<bool> {
-    let agent = state.store.get_agent(agent_id).await?;
-    let provider = state
-        .store
-        .get_model_provider(agent.model_provider_id)
-        .await?;
-    let multimodal = provider
-        .model_configs
-        .iter()
-        .find(|config| config.model_id == agent.model_id)
-        .is_some_and(|config| config.multimodal);
-    if multimodal {
-        return Ok(true);
-    }
-    let tools = state.store.read_agent_tools_config(agent.id).await?;
-    Ok(tools.image_generation.enabled || tools.coding_agent.is_enabled())
-}
-
 fn requested_image_values(arguments: &Value) -> AppResult<Vec<String>> {
     let Some(value) = arguments.get("images") else {
         return Ok(Vec::new());
@@ -243,7 +224,7 @@ async fn delegate_attachments(
 ) -> AppResult<Vec<ImageAttachment>> {
     let requested = requested_image_values(arguments)?;
     let agent = state.store.get_agent(agent_id).await?;
-    let supports_images = agent_supports_image_input(state, agent.id).await?;
+    let supports_images = agent_supports_image_input(state, agent.id, true).await?;
     if requested.is_empty() {
         // User images attached to the message that triggered coordination are
         // inherited only when the selected member can actually consume them.
@@ -419,6 +400,15 @@ async fn local_image_attachment(value: &str, workspace_root: &Path) -> AppResult
     })
 }
 
+async fn materialize_local_attachments(attachments: &mut [ImageAttachment]) -> AppResult<()> {
+    for attachment in attachments {
+        if let ImageSource::Local { path } = &attachment.source {
+            (attachment.media_type, attachment.source) = read_local_image(Path::new(path)).await?;
+        }
+    }
+    Ok(())
+}
+
 fn media_type_from_name(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".png") {
@@ -432,40 +422,6 @@ fn media_type_from_name(name: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-async fn materialize_local_attachments(attachments: &mut [ImageAttachment]) -> AppResult<()> {
-    for attachment in attachments.iter_mut() {
-        let ImageSource::Local { path } = &attachment.source else {
-            continue;
-        };
-        let bytes = tokio::fs::read(path).await.map_err(|error| {
-            AppError::BadRequest(format!(
-                "reference image {} could not be read: {error}",
-                attachment.name
-            ))
-        })?;
-        if bytes.len() <= MAX_LOCAL_REFERENCE_BYTES {
-            attachment.media_type = crate::image_util::detect_image_media_type(&bytes)
-                .ok_or_else(|| {
-                    AppError::BadRequest(format!(
-                        "reference image {} has an unsupported format",
-                        attachment.name
-                    ))
-                })?
-                .to_string();
-            attachment.source = ImageSource::Base64 {
-                data: STANDARD.encode(bytes),
-            };
-        } else {
-            let mut single = vec![attachment.clone()];
-            crate::app::chat::normalize_attachments_for_llm(&mut single).await?;
-            if let Some(materialized) = single.pop() {
-                *attachment = materialized;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn required_text<'a>(value: &'a Value, key: &str) -> AppResult<&'a str> {
@@ -1468,6 +1424,7 @@ async fn tick(state: &AppState) -> AppResult<()> {
 mod tests {
     use super::*;
     use crate::domain::groups::ChatGroup;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     fn png_bytes() -> Vec<u8> {
         let image = ::image::RgbaImage::from_pixel(1, 1, ::image::Rgba([255, 0, 0, 255]));

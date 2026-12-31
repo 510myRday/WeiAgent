@@ -288,7 +288,7 @@ async fn prepare_chat_inner(
         .store
         .repair_incomplete_tool_calls(conversation_id)
         .await?;
-    let (mut history, checkpoint) = state
+    let (mut history, mut checkpoint) = state
         .store
         .read_conversation_context(conversation_id)
         .await?;
@@ -317,18 +317,28 @@ async fn prepare_chat_inner(
             }
         }
     }
-    let active_task_plan = if plan_mode || chat_only {
-        None
-    } else {
-        state.store.read_task_plan(conversation_id).await?
-    };
-    let active_task_plan_context = active_task_plan
-        .as_ref()
-        .map(crate::app::context_compress::ActiveTaskPlanContext::from_task_plan);
+    // Older checkpoints did not save the active plan. Backfill once only if
+    // it still has its original state. Newer updates are already in the tail.
+    if tools_config.task_planning.enabled
+        && !context_only
+        && let Some(saved) = checkpoint.as_mut()
+        && saved.task_plan_snapshot.is_none()
+        && history
+            .first()
+            .is_some_and(|message| message.id == saved.covers_until_message_id)
+        && let Some(plan) = state.store.read_task_plan(conversation_id).await?
+        && plan.updated_at <= saved.created_at
+    {
+        saved.task_plan_snapshot = Some(crate::app::context_compress::task_plan_snapshot(&plan));
+        state
+            .store
+            .write_context_checkpoint(conversation_id, saved.clone())
+            .await?;
+    }
     let history_for_llm = crate::app::context_compress::build_llm_messages(
         history,
         checkpoint.as_ref(),
-        active_task_plan_context.as_ref(),
+        tools_config.task_planning.enabled,
     );
     // Compaction works on the existing context. It neither creates a new
     // turn nor needs to load local images as inline data for a multimodal API.

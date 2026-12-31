@@ -448,6 +448,100 @@ async fn card_action_checks_operator_context_and_consumes_approval_once() {
 }
 
 #[tokio::test]
+async fn image_and_rich_post_reach_chat_as_user_images() {
+    use crate::domain::{ImageSource, ThinkingLevel};
+    use axum::{
+        Router,
+        routing::{get, post},
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let (state, c, mut client) = fixture().await;
+    let c = bind(&state, &c, &client).await;
+    let conversation = state
+        .store
+        .get_conversation(c.conversation_id)
+        .await
+        .unwrap();
+    let agent = state.store.get_agent(conversation.agent_id).await.unwrap();
+    state
+        .store
+        .update_model_provider(
+            agent.model_provider_id,
+            serde_json::from_value(json!({
+                "model_configs":[{"model_id":agent.model_id,"multimodal":true}]
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let routes = Router::new()
+        .route(
+            "/open-apis/auth/v3/tenant_access_token/internal",
+            post(|| async { Json(json!({"code":0,"tenant_access_token":"local","expire":300})) }),
+        )
+        .route(
+            "/open-apis/im/v1/messages/om_image/resources/img_1",
+            get(move || async move { STANDARD.decode(png).unwrap() }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    client.origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    for (kind, content, text) in [
+        ("image", json!({"image_key":"img_1"}), ""),
+        (
+            "post",
+            json!({"zh_cn":{"content":[[
+                {"tag":"img","image_key":"img_1"},{"tag":"text","text":"按图继续修改"}
+            ]]}}),
+            "按图继续修改",
+        ),
+    ] {
+        let mut message = event("om_image", "")["event"]["message"].clone();
+        message["message_type"] = kind.into();
+        message["content"] = content.to_string().into();
+        let input = client
+            .prepare(&state, &c, c.feishu.as_ref().unwrap(), &message)
+            .await
+            .unwrap();
+        assert_eq!(input.text, text);
+        let request = commands::request(&state, &c, &input.text, &input.attachments, None)
+            .await
+            .unwrap();
+        assert!(request.content.starts_with(text));
+        assert_eq!(request.attachments.len(), 1);
+        assert_eq!(request.attachments[0].media_type, "image/png");
+        assert!(
+            matches!(&request.attachments[0].source, ImageSource::Base64 {data} if data == png)
+        );
+        let prepared = crate::app::chat::prepare_chat(
+            &state,
+            c.conversation_id,
+            &request.content,
+            &request.attachments,
+            ThinkingLevel::Off,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            prepared.messages_for_llm.last().unwrap().attachments.len(),
+            1
+        );
+
+        let mut other = c.clone();
+        other.id = Uuid::new_v4();
+        assert!(
+            commands::request(&state, &other, text, &input.attachments, None)
+                .await
+                .is_err()
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn resource_download_limits_paths_and_preserves_post_text() {
     use axum::{
         Router,

@@ -878,7 +878,9 @@ async function checkAssistantWidth(browser, url, width) {
       result('a'), result('b'),
       { ...messages[2], reasoning_content: '检查结果。'.repeat(40), content: '', tool_calls: [call('c')] },
       result('c'),
-      { ...messages[3], content: '完成' },
+      { ...messages[3], content: '再检查一次', tool_calls: [call('d')] },
+      result('d'),
+      { ...messages[4], content: '完成' },
     ],
   });
   const { page, errors } = await mockPage(browser, url, width, data);
@@ -886,24 +888,25 @@ async function checkAssistantWidth(browser, url, width) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto(url + '#page=chat&agent=a&view=main', { waitUntil: 'networkidle' });
     const bubble = page.locator('.message-row.assistant .message-bubble');
-    await bubble.locator(':scope > .message-markdown p').waitFor();
+    await bubble.locator(':scope > .message-markdown p').filter({ hasText: '完成' }).waitFor();
     const edges = await bubble.evaluate((node) => {
       const row = node.closest('.message-row');
       const rect = row.getBoundingClientRect();
       const inset = row.querySelector('.chat-avatar').offsetWidth + parseFloat(globalThis.getComputedStyle(row).columnGap);
       return { start: rect.left + inset, end: rect.right - inset };
     });
-    assert.equal(await bubble.locator('.message-tool-group__count').innerText(), '3');
+    assert.deepEqual(await bubble.locator('.message-tool-group__count').allTextContents(), ['3', '1']);
+    assert.equal(await bubble.locator(':scope > .message-markdown + .message-tool-group + .message-markdown').innerText(), '完成');
     assert.equal(await bubble.locator(':scope > .message-tool').count(), 0);
     const aligned = () => bubble.evaluate((node, { start, end }) => {
-      const [group, reasoning, text] = node.children;
+      const blocks = Array.from(node.children);
       const gap = (before, after) => after.getBoundingClientRect().top - before.getBoundingClientRect().bottom;
       const sameWidth = [node, ...node.children].every((block) => {
         const { left, right } = block.getBoundingClientRect();
         return Math.abs(left - start) <= 1 && Math.abs(right - end) <= 1;
       });
       return sameWidth && node.scrollWidth <= node.clientWidth + 1
-        && Math.abs(gap(group, reasoning) - 8) <= 1 && Math.abs(gap(reasoning, text) - 8) <= 1;
+        && blocks.every((block, index) => !index || Math.abs(gap(blocks[index - 1], block) - 8) <= 1);
     }, edges);
     assert(await aligned(), 'Collapsed assistant blocks at ' + width);
     for (const toggle of ['.message-tool-group__toggle', '.message-reasoning__toggle', '.message-tool__toggle']) {

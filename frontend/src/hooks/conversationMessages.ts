@@ -32,7 +32,7 @@ export function applyContextCompactionUsage(
   usage: ConversationUsage,
   event: ContextCompactionEvent,
 ): ConversationUsage {
-  return { ...usage, total_tokens: event.after_tokens };
+  return { ...usage, total_tokens: event.after_tokens, estimated: true };
 }
 
 export function toUiMessage(msg: ChatMessage & { role: 'user' | 'assistant' }): UiMessage {

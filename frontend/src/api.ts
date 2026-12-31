@@ -1,7 +1,11 @@
 // Stable public surface for the application and its API mocks.
 export * from './api/workspace';
 export * from './api/conversations';
-export * from './api/stream';
+// Load the SSE decoder only when starting or resuming a run.
+export async function streamRunEvents(...args: Parameters<typeof import('./api/stream').streamRunEvents>) {
+  const stream = await import('./api/stream');
+  return stream.streamRunEvents(...args);
+}
 export * from './api/tools';
 export * from './api/codingAgent';
 export * from './api/mcp';

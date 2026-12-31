@@ -4,7 +4,9 @@ use crate::domain::{
     Agent, ChatMessage, ChatRole, ImageAttachment, ImageSource, ThinkingLevel, TokenUsage,
 };
 
-const MAX_CONTEXT_MESSAGES: usize = 200;
+// A long tool loop can exceed 200 short messages well before the token budget.
+// Keep a defensive count bound alongside the independent payload byte limit.
+pub(crate) const MAX_CONTEXT_MESSAGES: usize = 2_048;
 const MAX_CONTEXT_MESSAGE_BYTES: usize = 44 * 1024 * 1024;
 
 // File tools accept up to 2 MiB of file content. Leave room for JSON escaping
@@ -598,6 +600,21 @@ mod tests {
             shortcut_actions: Vec::new(),
             system_event: None,
         }
+    }
+
+    #[test]
+    fn long_tool_loops_keep_the_initial_user_message() {
+        let mut history = vec![message(ChatRole::User, "goal")];
+        for i in 0..120 {
+            let mut assistant = message(ChatRole::Assistant, "");
+            assistant.tool_calls = Some(json!([{"id":i.to_string()}]));
+            let mut tool = message(ChatRole::Tool, "done");
+            tool.tool_call_id = Some(i.to_string());
+            history.extend([assistant, tool]);
+        }
+        let selected = select_context_messages(&history);
+        assert_eq!(selected.len(), history.len());
+        assert_eq!(selected.first().unwrap().content, "goal");
     }
 
     #[test]

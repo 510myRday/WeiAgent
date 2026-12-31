@@ -20,6 +20,8 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("llm request error: {0}")]
     Llm(String),
+    #[error("model input exceeded the context window")]
+    ContextOverflow,
     #[error("address error: {0}")]
     Address(#[from] std::net::AddrParseError),
     #[error("address {0} is already in use")]
@@ -55,6 +57,7 @@ impl IntoResponse for AppError {
             AppError::Storage(_)
             | AppError::Json(_)
             | AppError::Llm(_)
+            | AppError::ContextOverflow
             | AppError::Process(_)
             | AppError::Database(_)
             | AppError::Address(_)

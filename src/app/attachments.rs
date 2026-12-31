@@ -77,6 +77,53 @@ fn cache() -> &'static Mutex<ImageCache> {
     CACHE.get_or_init(|| Mutex::new(ImageCache::default()))
 }
 
+pub(super) async fn agent_supports_image_input(
+    state: &super::AppState,
+    agent_id: uuid::Uuid,
+    allow_tools: bool,
+) -> AppResult<bool> {
+    let agent = state.store.get_agent(agent_id).await?;
+    let provider = state
+        .store
+        .get_model_provider(agent.model_provider_id)
+        .await?;
+    let multimodal = provider
+        .model_configs
+        .iter()
+        .find(|config| config.model_id == agent.model_id)
+        .is_some_and(|config| config.multimodal);
+    if multimodal || !allow_tools {
+        return Ok(multimodal);
+    }
+    let tools = state.store.read_agent_tools_config(agent.id).await?;
+    Ok(tools.image_generation.enabled || tools.coding_agent.is_enabled())
+}
+
+/// Read only files already scoped by the caller. Preserve the original bytes
+/// for user history and tool delegation, before model-specific compression.
+pub(super) async fn read_local_image(path: &std::path::Path) -> AppResult<(String, ImageSource)> {
+    use tokio::io::AsyncReadExt;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|error| invalid(&name, &format!("could not be read: {error}")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(invalid(&name, "exceeds the input size limit"));
+    }
+    let media_type = crate::image_util::detect_image_media_type(&bytes)
+        .ok_or_else(|| invalid(&name, "has an unsupported format"))?;
+    Ok((
+        media_type.to_string(),
+        ImageSource::Base64 {
+            data: STANDARD.encode(bytes),
+        },
+    ))
+}
+
 pub(super) async fn normalize(attachments: &mut [ImageAttachment]) -> AppResult<()> {
     for attachment in attachments {
         if matches!(attachment.source, ImageSource::Url { .. }) {

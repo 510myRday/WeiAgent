@@ -75,6 +75,7 @@ const tokenUsageFields = {
 };
 
 const modelUsageSchema = looseObject({
+  estimated_context_tokens: optional(number()),
   ...tokenUsageFields,
   total_tokens: number(),
   cost_usd: optional(nullable(number())),
@@ -84,6 +85,7 @@ const modelUsageSchema = looseObject({
 });
 
 const conversationUsageSchema = looseObject({
+  estimated: optional(boolean()),
   ...tokenUsageFields,
   total_tokens: number(),
   cost_usd: optional(nullable(number())),
@@ -223,7 +225,7 @@ export function parseChatMessage(value: unknown): ChatMessage {
 }
 
 export function parseJsonStreamEvent(
-  event: 'user' | 'assistant' | 'usage' | 'context_compacted' | 'phase' | 'retry' | 'tool_call_started' | 'tool_call_args_delta' | 'tool_call' | 'tool_result' | 'approval_required' | 'plan_mode_interaction',
+  event: 'user' | 'assistant' | 'usage' | 'context_usage' | 'context_compacted' | 'phase' | 'retry' | 'tool_call_started' | 'tool_call_args_delta' | 'tool_call' | 'tool_result' | 'approval_required' | 'plan_mode_interaction',
   data: string,
   sequence?: number,
 ): StreamEvent {
@@ -232,6 +234,12 @@ export function parseJsonStreamEvent(
     case 'user':
     case 'assistant':
       return { event, data: parseChatMessage(parsed), sequence };
+    case 'context_usage':
+      return {
+        event,
+        data: parse(looseObject({ total_tokens: number(), context_size: number(), estimated: boolean() }), parsed),
+        sequence,
+      };
     case 'usage':
       return { event, data: parse(modelUsageSchema, parsed) as ModelUsage, sequence };
     case 'context_compacted':

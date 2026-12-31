@@ -16,7 +16,7 @@ use crate::{
     error::{AppError, AppResult},
     llm::{
         client::{DynChatClient, RequestOptions},
-        types::ToolDefinition,
+        types::{MAX_CONTEXT_MESSAGES, ToolDefinition},
     },
     textutil::truncate_preserving_tail as truncate_chars,
 };
@@ -66,6 +66,9 @@ const COMPACTION_USER_PROMPT: &str =
 
 #[derive(Debug, Clone)]
 pub struct CompactionConfig {
+    agent_id: Uuid,
+    provider_id: Uuid,
+    model_id: String,
     pub context_size: u32,
     pub threshold_percent: u8,
     pub output_reserve_tokens: u64,
@@ -97,6 +100,9 @@ impl CompactionConfig {
             .min(proportional_reserve)
             .min(context_size_u64.saturating_sub(1));
         Self {
+            agent_id: agent.id,
+            provider_id: provider.id,
+            model_id: agent.model_id.clone(),
             context_size,
             threshold_percent: coerce_context_compress_threshold(threshold_percent),
             output_reserve_tokens,
@@ -136,48 +142,41 @@ pub struct CompactOutcome {
     pub estimated_tokens_after: u64,
 }
 
-/// Current task-plan state that must remain visible to the next model turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveTaskPlanContext {
-    pub planning_id: String,
-    pub current_step: String,
-    pub steps: Vec<String>,
-}
-
-impl ActiveTaskPlanContext {
-    pub fn from_task_plan(plan: &TaskPlan) -> Self {
-        let current_step = plan
-            .plan
-            .iter()
-            .find(|item| item.status == TaskPlanItemStatus::InProgress)
-            .map(|item| item.step.clone())
-            .unwrap_or_else(|| "none".to_string());
-        let steps = plan
-            .plan
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let status = match item.status {
-                    TaskPlanItemStatus::Pending => "pending",
-                    TaskPlanItemStatus::InProgress => "in_progress",
-                    TaskPlanItemStatus::Completed => "completed",
-                };
-                format!("{}. [{}] {}", index + 1, status, item.step)
-            })
-            .collect();
-        Self {
-            planning_id: plan.public_id().to_string(),
-            current_step,
-            steps,
-        }
-    }
+/// Freeze the plan only when writing a checkpoint. Re-rendering it from live
+/// state would invalidate the entire cached tail on each task_planning call.
+pub(super) fn task_plan_snapshot(plan: &TaskPlan) -> String {
+    let current_step = plan
+        .plan
+        .iter()
+        .find(|item| item.status == TaskPlanItemStatus::InProgress)
+        .map(|item| item.step.as_str())
+        .unwrap_or("none");
+    let steps = plan
+        .plan
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let status = match item.status {
+                TaskPlanItemStatus::Pending => "pending",
+                TaskPlanItemStatus::InProgress => "in_progress",
+                TaskPlanItemStatus::Completed => "completed",
+            };
+            format!("{}. [{}] {}", index + 1, status, item.step)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let snapshot = format!(
+        "{ACTIVE_TASK_PLAN_PREFIX}\nSnapshot at compaction. Later task_planning results supersede this snapshot.\nplanning_id: {}\ncurrent_step: {current_step}\nsteps:\n{steps}",
+        plan.public_id()
+    );
+    truncate_chars(&snapshot, MAX_ACTIVE_TASK_PLAN_CHARS)
 }
 
 /// Build the LLM-facing message list from full history + optional checkpoint.
 pub fn build_llm_messages(
     mut history: Vec<ChatMessage>,
     checkpoint: Option<&ContextCheckpoint>,
-    active_task_plan: Option<&ActiveTaskPlanContext>,
+    include_task_plan: bool,
 ) -> Vec<ChatMessage> {
     let boundary = checkpoint
         .filter(|checkpoint| !checkpoint.summary.trim().is_empty())
@@ -188,14 +187,22 @@ pub fn build_llm_messages(
                 .map(|index| (checkpoint, index))
         });
     if let Some((checkpoint, index)) = boundary {
-        let summary = summary_anchor_message(&history[..=index], checkpoint, active_task_plan);
+        let summary = summary_anchor_message(&history[..=index], checkpoint, include_task_plan);
         history[index] = summary;
         history.drain(..index);
     }
     let history = history
         .into_iter()
         .filter(|message| message.system_event.is_none())
-        .map(clear_message_usage)
+        .map(|message| {
+            // Retained turns from before a rewrite still report the old, larger
+            // prompt. Only later calls measured the current checkpoint.
+            if checkpoint.is_some_and(|saved| message.created_at <= saved.created_at) {
+                clear_message_usage(message)
+            } else {
+                message
+            }
+        })
         .collect();
     normalize_tool_protocol(history)
 }
@@ -301,7 +308,7 @@ pub async fn force_compact<T: Send>(
     system_prompt: &str,
     options: &RequestOptions,
     tools: Option<&[ToolDefinition]>,
-    active_task_plan: Option<&ActiveTaskPlanContext>,
+    active_task_plan: Option<&TaskPlan>,
     messages: Vec<ChatMessage>,
     existing_checkpoint: Option<ContextCheckpoint>,
     cancel: Option<&tokio::sync::mpsc::Sender<T>>,
@@ -311,14 +318,14 @@ pub async fn force_compact<T: Send>(
         .filter(|message| message.system_event.is_none())
         .collect();
     let fixed_prompt_tokens = fixed_request_tokens(system_prompt, tools);
-    let before = projected_request_tokens(&messages, system_prompt, tools);
+    let before = projected_request_tokens_with_fixed(&messages, config, fixed_prompt_tokens);
     match compact_with_summary(
         client,
         agent,
         provider,
-        system_prompt,
+        fixed_prompt_tokens,
         options,
-        tools,
+        before,
         active_task_plan,
         &messages,
         existing_checkpoint.as_ref(),
@@ -345,7 +352,7 @@ pub async fn force_compact<T: Send>(
 fn summary_anchor_message(
     covered: &[ChatMessage],
     checkpoint: &ContextCheckpoint,
-    active_task_plan: Option<&ActiveTaskPlanContext>,
+    include_task_plan: bool,
 ) -> ChatMessage {
     let agent_id = covered
         .last()
@@ -360,7 +367,13 @@ fn summary_anchor_message(
         agent_id,
         conversation_id,
         role: ChatRole::User,
-        content: render_summary_anchor_content(&checkpoint.summary, active_task_plan),
+        content: render_summary_anchor_content(
+            &checkpoint.summary,
+            checkpoint
+                .task_plan_snapshot
+                .as_deref()
+                .filter(|_| include_task_plan),
+        ),
         reasoning_content: None,
         openai_response_items: Vec::new(),
         status: ChatMessageStatus::Done,
@@ -376,10 +389,7 @@ fn summary_anchor_message(
     }
 }
 
-fn render_summary_anchor_content(
-    summary: &str,
-    active_task_plan: Option<&ActiveTaskPlanContext>,
-) -> String {
+fn render_summary_anchor_content(summary: &str, task_plan_snapshot: Option<&str>) -> String {
     let mut summary = summary.trim();
     while let Some(rest) = summary.strip_prefix(SUMMARY_ANCHOR_PREFIX) {
         summary = rest.trim_start();
@@ -389,47 +399,42 @@ fn render_summary_anchor_content(
         .next()
         .unwrap_or(summary)
         .trim_end();
-    let Some(active_task_plan) = active_task_plan else {
-        return format!("{SUMMARY_ANCHOR_PREFIX}\n{summary}");
-    };
-    let steps = active_task_plan.steps.join("\n");
-    let plan = format!(
-        "{ACTIVE_TASK_PLAN_PREFIX}\nplanning_id: {}\ncurrent_step: {}\nsteps:\n{}",
-        active_task_plan.planning_id, active_task_plan.current_step, steps
-    );
-    let plan = truncate_chars(&plan, MAX_ACTIVE_TASK_PLAN_CHARS);
-    format!("{SUMMARY_ANCHOR_PREFIX}\n{summary}\n\n{plan}")
-}
-
-/// Refresh the protected anchor after a plan is created or its status changes.
-pub fn refresh_active_task_plan_anchor(
-    messages: &mut [ChatMessage],
-    active_task_plan: Option<&ActiveTaskPlanContext>,
-) {
-    let Some(anchor) = messages
-        .iter_mut()
-        .find(|message| message.content.starts_with(SUMMARY_ANCHOR_PREFIX))
-    else {
-        return;
-    };
-    anchor.content = render_summary_anchor_content(&anchor.content, active_task_plan);
+    match task_plan_snapshot {
+        Some(plan) => format!("{SUMMARY_ANCHOR_PREFIX}\n{summary}\n\n{plan}"),
+        None => format!("{SUMMARY_ANCHOR_PREFIX}\n{summary}"),
+    }
 }
 
 fn estimate_messages_tokens(messages: &[ChatMessage]) -> u64 {
     messages.iter().map(estimate_message_tokens).sum::<u64>()
 }
 
-fn estimate_text_tokens(value: &str) -> u64 {
-    let mut ascii = 0_u64;
-    let mut non_ascii = 0_u64;
-    for character in value.chars() {
-        if character.is_ascii() {
-            ascii = ascii.saturating_add(1);
-        } else {
-            non_ascii = non_ascii.saturating_add(1);
+#[derive(Default)]
+pub(super) struct TextTokenEstimate {
+    ascii: u64,
+    non_ascii: u64,
+}
+
+impl TextTokenEstimate {
+    pub(super) fn push(&mut self, text: &str) {
+        for character in text.chars() {
+            if character.is_ascii() {
+                self.ascii += 1;
+            } else {
+                self.non_ascii += 1;
+            }
         }
     }
-    ascii.div_ceil(4).saturating_add(non_ascii)
+
+    pub(super) fn tokens(&self) -> u64 {
+        self.ascii.div_ceil(4).saturating_add(self.non_ascii)
+    }
+}
+
+pub(super) fn estimate_text_tokens(value: &str) -> u64 {
+    let mut estimate = TextTokenEstimate::default();
+    estimate.push(value);
+    estimate.tokens()
 }
 
 fn estimate_message_tokens(message: &ChatMessage) -> u64 {
@@ -437,11 +442,8 @@ fn estimate_message_tokens(message: &ChatMessage) -> u64 {
         .tool_calls
         .as_ref()
         .map_or(0, |value| estimate_text_tokens(&value.to_string()));
-    let response_item_tokens = message
-        .openai_response_items
-        .iter()
-        .map(|item| estimate_text_tokens(&item.to_string()))
-        .sum::<u64>();
+    // Provider replay items mirror content, reasoning and tool_calls. Their
+    // signatures and encrypted payloads are transport bytes, not prompt text.
     let attachment_tokens = message.attachments.iter().fold(0_u64, |total, attachment| {
         total.saturating_add(match &attachment.source {
             crate::domain::ImageSource::Base64 { .. } => IMAGE_TOKEN_ESTIMATE,
@@ -468,7 +470,6 @@ fn estimate_message_tokens(message: &ChatMessage) -> u64 {
                 .map_or(0, estimate_text_tokens),
         )
         .saturating_add(tool_call_tokens)
-        .saturating_add(response_item_tokens)
         .saturating_add(attachment_tokens)
 }
 
@@ -552,17 +553,39 @@ fn provider_for_compaction(provider: &ModelProvider) -> ModelProvider {
     provider
 }
 
-pub fn projected_request_tokens(
+/// The last model call measured the full input (including cached tokens,
+/// system prompt and tools). Only its completion and subsequent messages
+/// extend that input. Never sum historical usage across calls.
+pub(super) fn projected_request_tokens_with_fixed(
     messages: &[ChatMessage],
-    system_prompt: &str,
-    tools: Option<&[ToolDefinition]>,
+    config: &CompactionConfig,
+    fixed_tokens: u64,
 ) -> u64 {
-    projected_request_tokens_with_fixed(messages, fixed_request_tokens(system_prompt, tools))
-}
-
-/// Same as [`projected_request_tokens`] with a precomputed fixed-prompt token
-/// count, so per-iteration callers avoid re-serializing the tool definitions.
-pub fn projected_request_tokens_with_fixed(messages: &[ChatMessage], fixed_tokens: u64) -> u64 {
+    if let Some((index, message)) = messages
+        .iter()
+        .enumerate()
+        .rfind(|(_, m)| m.role == ChatRole::Assistant)
+        && message.agent_id == config.agent_id
+        && message.status == ChatMessageStatus::Done
+        && let Some(usage) = &message.usage
+        && usage.provider_id == config.provider_id
+        && usage.model_id == config.model_id
+        && (usage.tokens.total_prompt_tokens > 0 || usage.estimated_context_tokens.is_some())
+    {
+        let prior_fixed = usage.context_fixed_tokens.unwrap_or(fixed_tokens);
+        let occupied = usage.estimated_context_tokens.unwrap_or_else(|| {
+            let completion = if usage.tokens.output_tokens > 0 {
+                usage.tokens.output_tokens
+            } else {
+                estimate_message_tokens(message)
+            };
+            usage.tokens.total_prompt_tokens.saturating_add(completion)
+        });
+        return occupied
+            .saturating_sub(prior_fixed.saturating_sub(fixed_tokens))
+            .saturating_add(fixed_tokens.saturating_sub(prior_fixed))
+            .saturating_add(estimate_messages_tokens(&messages[index + 1..]));
+    }
     estimate_messages_tokens(messages).saturating_add(fixed_tokens)
 }
 
@@ -571,7 +594,10 @@ pub fn needs_compaction_with_fixed(
     config: &CompactionConfig,
     fixed_tokens: u64,
 ) -> bool {
-    projected_request_tokens_with_fixed(messages, fixed_tokens) >= config.soft_limit_tokens()
+    // Compact before the transport would silently drop the oldest messages.
+    messages.len() > MAX_CONTEXT_MESSAGES
+        || projected_request_tokens_with_fixed(messages, config, fixed_tokens)
+            >= config.soft_limit_tokens()
 }
 
 /// Ensure `messages` fit under the global threshold. May call the model for a summary.
@@ -581,15 +607,15 @@ pub async fn ensure_within_threshold<T: Send>(
     agent: &Agent,
     provider: &ModelProvider,
     config: &CompactionConfig,
+    force: bool,
     system_prompt: &str,
     options: &RequestOptions,
     tools: Option<&[ToolDefinition]>,
-    active_task_plan: Option<&ActiveTaskPlanContext>,
-    mut messages: Vec<ChatMessage>,
+    active_task_plan: Option<&TaskPlan>,
+    messages: Vec<ChatMessage>,
     existing_checkpoint: Option<ContextCheckpoint>,
     cancel: Option<&tokio::sync::mpsc::Sender<T>>,
 ) -> AppResult<CompactOutcome> {
-    refresh_active_task_plan_anchor(&mut messages, active_task_plan);
     let fixed_prompt_tokens = fixed_request_tokens(system_prompt, tools);
     if fixed_prompt_tokens >= config.soft_limit_tokens() {
         return Err(AppError::BadRequest(format!(
@@ -597,8 +623,8 @@ pub async fn ensure_within_threshold<T: Send>(
             config.soft_limit_tokens()
         )));
     }
-    let before = projected_request_tokens(&messages, system_prompt, tools);
-    if before < config.soft_limit_tokens() {
+    let before = projected_request_tokens_with_fixed(&messages, config, fixed_prompt_tokens);
+    if !force && messages.len() <= MAX_CONTEXT_MESSAGES && before < config.soft_limit_tokens() {
         return Ok(CompactOutcome {
             messages,
             checkpoint: existing_checkpoint,
@@ -614,9 +640,9 @@ pub async fn ensure_within_threshold<T: Send>(
         client,
         agent,
         provider,
-        system_prompt,
+        fixed_prompt_tokens,
         options,
-        tools,
+        before,
         active_task_plan,
         &messages,
         existing_checkpoint.as_ref(),
@@ -645,10 +671,10 @@ async fn compact_with_summary<T>(
     client: &DynChatClient,
     agent: &Agent,
     provider: &ModelProvider,
-    system_prompt: &str,
+    request_fixed_tokens: u64,
     options: &RequestOptions,
-    tools: Option<&[ToolDefinition]>,
-    active_task_plan: Option<&ActiveTaskPlanContext>,
+    before: u64,
+    active_task_plan: Option<&TaskPlan>,
     messages: &[ChatMessage],
     existing_checkpoint: Option<&ContextCheckpoint>,
     config: &CompactionConfig,
@@ -657,14 +683,13 @@ async fn compact_with_summary<T>(
 where
     T: Send,
 {
-    let before = projected_request_tokens(messages, system_prompt, tools);
     let (covered, tail) = split_for_compaction(messages, DEFAULT_RETAINED_TAIL_GROUPS);
     if covered.is_empty() {
         return Ok(compact_structurally(
             messages.to_vec(),
             existing_checkpoint.cloned(),
             config,
-            fixed_request_tokens(system_prompt, tools),
+            request_fixed_tokens,
             before,
             active_task_plan,
         ));
@@ -739,22 +764,18 @@ where
         created_at: Utc::now(),
         generation,
         source_tokens_estimate: before,
+        task_plan_snapshot: active_task_plan.map(task_plan_snapshot),
     };
 
-    let mut rebuilt = vec![summary_anchor_message(
-        covered,
-        &checkpoint,
-        active_task_plan,
-    )];
+    let mut rebuilt = vec![summary_anchor_message(covered, &checkpoint, true)];
     rebuilt.extend(tail.iter().cloned().map(clear_message_usage));
 
     // If still oversized (huge tail), structurally trim the tail while keeping the summary.
-    let request_fixed_tokens = fixed_request_tokens(system_prompt, tools);
     let target_message_tokens = config
         .target_tokens_after_compact()
         .saturating_sub(request_fixed_tokens)
         .max(1);
-    let after_estimate = projected_request_tokens(&rebuilt, system_prompt, tools);
+    let after_estimate = projected_context_tokens(&rebuilt).saturating_add(request_fixed_tokens);
     let rebuilt = if after_estimate >= config.soft_limit_tokens() {
         trim_messages_to_token_budget(
             rebuilt,
@@ -765,7 +786,7 @@ where
         rebuilt
     };
 
-    let after = projected_request_tokens(&rebuilt, system_prompt, tools);
+    let after = projected_context_tokens(&rebuilt).saturating_add(request_fixed_tokens);
     Ok(CompactOutcome {
         messages: rebuilt,
         checkpoint: Some(checkpoint),
@@ -782,7 +803,7 @@ fn compact_structurally(
     config: &CompactionConfig,
     fixed_prompt_tokens: u64,
     before: u64,
-    active_task_plan: Option<&ActiveTaskPlanContext>,
+    active_task_plan: Option<&TaskPlan>,
 ) -> CompactOutcome {
     let target = config
         .target_tokens_after_compact()
@@ -816,6 +837,7 @@ fn compact_structurally(
         created_at: Utc::now(),
         generation,
         source_tokens_estimate: before,
+        task_plan_snapshot: active_task_plan.map(task_plan_snapshot),
     };
     let covered_for_anchor = if covered.is_empty() {
         messages.as_slice()
@@ -825,7 +847,7 @@ fn compact_structurally(
     let mut rebuilt = vec![summary_anchor_message(
         covered_for_anchor,
         &checkpoint,
-        active_task_plan,
+        true,
     )];
     rebuilt.extend(tail.iter().cloned().map(clear_message_usage));
     let rebuilt =
@@ -839,6 +861,34 @@ fn compact_structurally(
         estimated_tokens_before: before,
         estimated_tokens_after: after,
     }
+}
+
+/// Last-resort retry after a summary was also rejected. Keep the checkpoint
+/// and the latest tool group together. Never change the stored transcript.
+pub(super) fn trim_after_overflow(
+    messages: Vec<ChatMessage>,
+    checkpoint: Option<&ContextCheckpoint>,
+    fixed_tokens: u64,
+) -> AppResult<CompactOutcome> {
+    let before = estimate_messages_tokens(&messages);
+    let prefix = checkpoint.map(|saved| saved.covers_until_message_id);
+    // The first pass leaves at most two recent groups. Dropping the older
+    // one could discard the user's request while retaining only a tool result.
+    let messages = force_fit_messages(messages, (before / 2).max(1), prefix);
+    let after = estimate_messages_tokens(&messages);
+    if after >= before {
+        return Err(AppError::Llm(
+            "上下文已无法进一步缩减，请缩短输入或减少工具定义。".into(),
+        ));
+    }
+    Ok(CompactOutcome {
+        messages,
+        checkpoint: None,
+        reason: CompactReason::StructuralTrim,
+        did_compact: true,
+        estimated_tokens_before: before.saturating_add(fixed_tokens),
+        estimated_tokens_after: after.saturating_add(fixed_tokens),
+    })
 }
 
 fn split_for_compaction(
@@ -1092,15 +1142,20 @@ fn force_fit_messages(
         };
     }
 
+    let latest_user = messages
+        .iter()
+        .rfind(|m| m.role == ChatRole::User)
+        .map(|m| m.id);
     while estimate_messages_tokens(&messages) > budget_tokens && messages.len() > 2 {
         let groups = owned_context_groups(&messages);
         let removable = groups
             .iter()
             .take(groups.len().saturating_sub(1))
             .find(|group| {
-                !group
-                    .iter()
-                    .any(|&index| required_prefix_id.is_some_and(|id| messages[index].id == id))
+                !group.iter().any(|&index| {
+                    let id = Some(messages[index].id);
+                    id == required_prefix_id || id == latest_user
+                })
             });
         let Some(group) = removable else {
             break;
@@ -1227,6 +1282,9 @@ mod tests {
         output_reserve_tokens: u64,
     ) -> CompactionConfig {
         CompactionConfig {
+            agent_id: Uuid::nil(),
+            provider_id: Uuid::nil(),
+            model_id: "test".into(),
             context_size,
             threshold_percent,
             output_reserve_tokens,
@@ -1309,7 +1367,7 @@ mod tests {
         let built = build_llm_messages(
             vec![user, assistant, guidance, first, second, final_answer],
             None,
-            None,
+            true,
         );
 
         let roles: Vec<_> = built.iter().map(|message| message.role.clone()).collect();
@@ -1334,7 +1392,7 @@ mod tests {
         let assistant = tool_call_message(&["call-1", "call-2"]);
         let missing_second = tool_result_message("call-1", "first result");
 
-        let built = build_llm_messages(vec![assistant, missing_second], None, None);
+        let built = build_llm_messages(vec![assistant, missing_second], None, true);
 
         assert_eq!(built.len(), 3);
         assert_eq!(built[0].role, ChatRole::Assistant);
@@ -1350,7 +1408,7 @@ mod tests {
         let user = msg(ChatRole::User, "continue");
         let orphan = tool_result_message("orphan", "stale result");
 
-        let built = build_llm_messages(vec![orphan, user], None, None);
+        let built = build_llm_messages(vec![orphan, user], None, true);
 
         assert_eq!(built.len(), 1);
         assert_eq!(built[0].role, ChatRole::User);
@@ -1389,27 +1447,16 @@ mod tests {
             created_at: Utc::now(),
             generation: 1,
             source_tokens_estimate: 100,
+            task_plan_snapshot: Some(task_plan_snapshot(&test_plan())),
         };
-        let plan = ActiveTaskPlanContext {
-            planning_id: "123456".to_string(),
-            current_step: "Implement compaction".to_string(),
-            steps: vec![
-                "1. [in_progress] Implement compaction".to_string(),
-                "2. [pending] Run tests".to_string(),
-            ],
-        };
-        let built = build_llm_messages(vec![a, b, c.clone()], Some(&checkpoint), Some(&plan));
+        let built = build_llm_messages(vec![a, b, c.clone()], Some(&checkpoint), true);
         assert_eq!(built.len(), 2);
         assert!(
             built[0].attachments.is_empty(),
             "covered images must not be copied into the summary"
         );
         assert!(built[0].content.contains("goal: ship compact"));
-        assert!(
-            built[0]
-                .content
-                .contains(&format!("planning_id: {}", plan.planning_id))
-        );
+        assert!(built[0].content.contains("planning_id: 123456"));
         assert!(
             built[0]
                 .content
@@ -1424,6 +1471,8 @@ mod tests {
         let old_assistant = msg(ChatRole::Assistant, "old answer");
         let mut retained = msg(ChatRole::Assistant, "recent answer");
         retained.usage = Some(ModelUsage {
+            estimated_context_tokens: None,
+            context_fixed_tokens: None,
             tokens: TokenUsage {
                 total_prompt_tokens: 90_000,
                 output_tokens: 5_000,
@@ -1441,12 +1490,13 @@ mod tests {
             created_at: Utc::now(),
             generation: 1,
             source_tokens_estimate: 95_000,
+            task_plan_snapshot: None,
         };
 
         let built = build_llm_messages(
             vec![old_user, old_assistant, retained],
             Some(&checkpoint),
-            None,
+            true,
         );
 
         assert!(built.iter().all(|message| message.usage.is_none()));
@@ -1454,9 +1504,11 @@ mod tests {
     }
 
     #[test]
-    fn context_window_estimate_ignores_historical_model_usage() {
+    fn context_window_estimate_ignores_usage_from_another_agent() {
         let mut recent = msg(ChatRole::Assistant, "recent answer");
         recent.usage = Some(ModelUsage {
+            estimated_context_tokens: None,
+            context_fixed_tokens: None,
             tokens: TokenUsage {
                 total_prompt_tokens: 900_000,
                 input_tokens: 900_000,
@@ -1469,8 +1521,102 @@ mod tests {
             provider_id: Uuid::new_v4(),
             model_id: "test".to_string(),
         });
-        let estimate = projected_request_tokens(&[recent], "system", None);
+        let estimate = projected_request_tokens_with_fixed(
+            &[recent],
+            &test_config(272_000, 85, 32_768),
+            fixed_request_tokens("system", None),
+        );
         assert!(estimate < 100);
+    }
+
+    fn measured_answer(prompt: u64, output: u64) -> ChatMessage {
+        let mut answer = msg(ChatRole::Assistant, "answer");
+        answer.agent_id = Uuid::nil();
+        answer.usage = Some(ModelUsage {
+            tokens: TokenUsage {
+                total_prompt_tokens: prompt,
+                cache_read_tokens: prompt.saturating_sub(1_365),
+                input_tokens: 1_365,
+                output_tokens: output,
+                ..TokenUsage::default()
+            },
+            total_tokens: prompt + output,
+            estimated_context_tokens: None,
+            context_fixed_tokens: Some(12_000),
+            cost_usd: None,
+            image_count: None,
+            provider_id: Uuid::nil(),
+            model_id: "test".into(),
+        });
+        answer
+    }
+
+    #[test]
+    fn measured_context_counts_only_new_input_after_the_last_completion() {
+        let config = test_config(272_000, 85, 32_768);
+        assert_eq!(config.soft_limit_tokens(), 231_200);
+        let mut answer = measured_answer(127_246, 747);
+        answer.tool_calls = tool_call_message(&["tool"]).tool_calls;
+        let history = vec![
+            msg(ChatRole::User, &"x".repeat(940_000)),
+            measured_answer(100_000, 1_000),
+            answer,
+            tool_result_message("tool", &"a".repeat(24_000)),
+        ];
+        let mut messages = build_llm_messages(history, None, true);
+        let expected = 127_993 + 6_000 + 8 + 1;
+        assert_eq!(
+            projected_request_tokens_with_fixed(&messages, &config, 12_000),
+            expected
+        );
+        assert!(!needs_compaction_with_fixed(&messages, &config, 12_000));
+        // System and tool changes contribute only their difference.
+        assert_eq!(
+            projected_request_tokens_with_fixed(&messages, &config, 15_000),
+            expected + 3_000
+        );
+        assert_eq!(
+            projected_request_tokens_with_fixed(&messages, &config, 2_000),
+            expected - 10_000
+        );
+        messages.push(msg(ChatRole::User, "continue"));
+        assert_eq!(
+            projected_request_tokens_with_fixed(&messages, &config, 12_000),
+            expected + 10
+        );
+
+        let mut other_model = config.clone();
+        other_model.model_id = "other".into();
+        assert!(needs_compaction_with_fixed(&messages, &other_model, 12_000));
+        let mut other_provider = config.clone();
+        other_provider.provider_id = Uuid::new_v4();
+        assert!(needs_compaction_with_fixed(
+            &messages,
+            &other_provider,
+            12_000
+        ));
+    }
+
+    #[test]
+    fn measured_context_triggers_at_threshold_even_if_local_estimate_is_small() {
+        let config = test_config(272_000, 80, 32_768);
+        assert_eq!(config.soft_limit_tokens(), 217_600);
+        let mut messages = vec![measured_answer(217_000, 590)];
+        assert!(!needs_compaction_with_fixed(&messages, &config, 12_000));
+        messages.push(msg(ChatRole::User, "continue"));
+        assert!(needs_compaction_with_fixed(&messages, &config, 12_000));
+    }
+
+    #[test]
+    fn fallback_counts_tool_arguments_once_and_skips_opaque_replay_data() {
+        let mut call = tool_call_message(&["tool"]);
+        let estimate = estimate_message_tokens(&call);
+        call.openai_response_items = vec![
+            serde_json::json!({"type":"function_call","call_id":"tool","name":"lookup","arguments":"{}"}),
+            serde_json::json!({"type":"reasoning","encrypted_content":"x".repeat(200_000)}),
+        ];
+        assert_eq!(estimate_message_tokens(&call), estimate);
+        assert!(estimate > 8);
     }
 
     #[test]
@@ -1501,6 +1647,7 @@ mod tests {
             created_at: Utc::now(),
             generation: 1,
             source_tokens_estimate: 100,
+            task_plan_snapshot: None,
         };
 
         let summary_input = build_summarizer_messages(&covered, Some(&checkpoint));
@@ -1614,11 +1761,7 @@ mod tests {
 
     #[test]
     fn emergency_trim_preserves_active_plan_inside_summary_anchor() {
-        let plan = ActiveTaskPlanContext {
-            planning_id: "123456".to_string(),
-            current_step: "Keep the plan ID".to_string(),
-            steps: vec!["1. [in_progress] Keep the plan ID".to_string()],
-        };
+        let plan = task_plan_snapshot(&test_plan());
         let summary = msg(
             ChatRole::User,
             &render_summary_anchor_content(&"s".repeat(4_000), Some(&plan)),
@@ -1630,36 +1773,55 @@ mod tests {
             trim_messages_to_token_budget(vec![summary, latest.clone()], 800, Some(summary_id));
 
         assert_eq!(trimmed.first().map(|message| message.id), Some(summary_id));
+        assert!(trimmed[0].content.contains("planning_id: 123456"));
         assert!(
             trimmed[0]
                 .content
-                .contains(&format!("planning_id: {}", plan.planning_id))
-        );
-        assert!(
-            trimmed[0]
-                .content
-                .contains("current_step: Keep the plan ID")
+                .contains("current_step: Implement compaction")
         );
     }
 
     #[test]
-    fn refreshing_summary_anchor_is_idempotent() {
-        let plan = ActiveTaskPlanContext {
-            planning_id: "123456".to_string(),
-            current_step: "Keep one plan block".to_string(),
-            steps: vec!["1. [in_progress] Keep one plan block".to_string()],
-        };
-        let mut messages = vec![msg(
-            ChatRole::User,
-            &render_summary_anchor_content("summary", Some(&plan)),
-        )];
+    fn structural_compaction_replaces_the_previous_plan_snapshot() {
+        let config = test_config(8_000, 90, 2_000);
+        let original = msg(ChatRole::User, "goal");
+        let outcome = compact_structurally(
+            vec![original.clone()],
+            None,
+            &config,
+            0,
+            100,
+            Some(&test_plan()),
+        );
+        let checkpoint = outcome.checkpoint.as_ref();
+        assert!(outcome.messages[0].content.contains("planning_id: 123456"));
+        assert_eq!(
+            build_llm_messages(vec![original.clone()], checkpoint, true),
+            outcome.messages
+        );
+        let hidden = build_llm_messages(vec![original], checkpoint, false);
+        assert!(!hidden[0].content.contains(ACTIVE_TASK_PLAN_PREFIX));
 
-        refresh_active_task_plan_anchor(&mut messages, Some(&plan));
-        let once = messages[0].content.clone();
-        refresh_active_task_plan_anchor(&mut messages, Some(&plan));
+        let next =
+            compact_structurally(outcome.messages, outcome.checkpoint, &config, 0, 100, None);
+        assert!(!next.messages[0].content.contains(ACTIVE_TASK_PLAN_PREFIX));
+        assert!(next.checkpoint.unwrap().task_plan_snapshot.is_none());
+    }
 
-        assert_eq!(messages[0].content, once);
-        assert_eq!(once.matches(SUMMARY_ANCHOR_PREFIX).count(), 1);
-        assert_eq!(once.matches(ACTIVE_TASK_PLAN_PREFIX).count(), 1);
+    fn test_plan() -> TaskPlan {
+        TaskPlan {
+            conversation_id: Uuid::new_v4(),
+            planning_id: Uuid::new_v4(),
+            public_id: "123456".into(),
+            conversation_message_id: None,
+            explanation: None,
+            plan: vec![crate::domain::TaskPlanItem {
+                step: "Implement compaction".into(),
+                status: TaskPlanItemStatus::InProgress,
+            }],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            active: true,
+        }
     }
 }

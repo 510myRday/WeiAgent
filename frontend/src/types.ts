@@ -189,6 +189,7 @@ export type TokenUsage = {
 };
 
 export type ModelUsage = TokenUsage & {
+  estimated_context_tokens?: number;
   total_tokens: number;
   cost_usd?: number | null;
   image_count?: number;
@@ -197,6 +198,8 @@ export type ModelUsage = TokenUsage & {
 };
 
 export type ConversationUsage = TokenUsage & {
+  estimated?: boolean;
+  context_size?: number;
   total_tokens: number;
   cost_usd?: number | null;
   image_count?: number;
@@ -485,6 +488,7 @@ export type UiMessageItem = UiMessage;
 export type StreamEvent =
   | { event: 'user'; data: ChatMessage; sequence?: number }
   | { event: 'assistant'; data: ChatMessage; sequence?: number }
+  | { event: 'context_usage'; data: { total_tokens: number; context_size: number; estimated: boolean }; sequence?: number }
   | { event: 'usage'; data: ModelUsage; sequence?: number }
   | { event: 'context_compacted'; data: ContextCompactionEvent; sequence?: number }
   | { event: 'delta'; data: string; sequence?: number }

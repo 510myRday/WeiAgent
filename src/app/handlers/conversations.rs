@@ -291,6 +291,7 @@ pub async fn compress_conversation_context(
         Some(ThinkingLevel::Off),
     );
     let options = request_options(&settings, Some(ThinkingLevel::Off));
+    let active_task_plan = state.store.read_task_plan(conversation_id).await?;
     let outcome = crate::app::context_compress::force_compact::<()>(
         &state.llm_registry.client_for(&prepared.provider)?,
         &prepared.agent,
@@ -299,7 +300,7 @@ pub async fn compress_conversation_context(
         &prepared.system_prompt,
         &options,
         None,
-        None,
+        active_task_plan.as_ref(),
         prepared.messages_for_llm,
         prepared.checkpoint,
         None,
@@ -836,6 +837,14 @@ fn agent_event_to_sse(event: &AgentRunEvent) -> Event {
         AgentRunEvent::User(message) => json_event("user", message),
         AgentRunEvent::Assistant(message) => json_event("assistant", message),
         AgentRunEvent::Usage(usage) => json_event("usage", usage),
+        AgentRunEvent::ContextUsage {
+            total_tokens,
+            context_size,
+            estimated,
+        } => json_event(
+            "context_usage",
+            &serde_json::json!({"total_tokens": total_tokens, "context_size": context_size, "estimated": estimated}),
+        ),
         AgentRunEvent::ContextCompacted(event) => json_event("context_compacted", event),
         AgentRunEvent::Delta(delta) => json_event("delta", &serde_json::json!({ "text": delta })),
         AgentRunEvent::ReasoningDelta(delta) => {

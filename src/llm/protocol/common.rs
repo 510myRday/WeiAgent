@@ -12,9 +12,9 @@ use crate::{
         client::{ChatClient, ChatStream, RequestOptions},
         http::{
             DEFAULT_MODEL_LIST_TIMEOUT, LlmHttp, StreamLineParser, StreamLogContext,
-            add_openrouter_attribution, is_retryable_status, is_rotatable_status,
-            is_subscription_limit, log_request, parse_retry_after, read_response_body_limited,
-            retry_delay, spawn_log, stream_response,
+            add_openrouter_attribution, is_context_overflow, is_retryable_status,
+            is_rotatable_status, is_subscription_limit, log_request, parse_retry_after,
+            read_response_body_limited, retry_delay, spawn_log, stream_response,
         },
         keys::ApiKeyCycle,
         types::{ChatCompletionOutput, ToolCall, ToolDefinition, normalize_tool_call_arguments},
@@ -164,11 +164,15 @@ fn log_stream_open_error(context: &StreamLogContext, error: &AppError) {
 }
 
 fn upstream_error_body(
-    provider: &ModelProvider,
+    provider_type: &ProviderType,
     status: reqwest::StatusCode,
     body: String,
 ) -> String {
-    if provider.provider_type != ProviderType::ChatGptSubscription {
+    // Retain a safe machine-readable error through subscription redaction.
+    if is_context_overflow(&body) {
+        return "context_length_exceeded".to_string();
+    }
+    if *provider_type != ProviderType::ChatGptSubscription {
         return body;
     }
     // Avoid retaining OAuth diagnostics or any rejected bearer credentials.
@@ -281,7 +285,7 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
         };
 
         if !status.is_success() {
-            let body = upstream_error_body(provider, status, body);
+            let body = upstream_error_body(&provider.provider_type, status, body);
             let error = format!("upstream returned {status}: {body}");
             spawn_log(
                 &self.http.logger(),
@@ -313,6 +317,11 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
         let parsed = payload
             .and_then(|value| {
                 metrics.merge_missing(&metrics_from_payloads(std::slice::from_ref(&value)));
+                if let Some(error) = value.get("error")
+                    && is_context_overflow(&error.to_string())
+                {
+                    return Err(AppError::Llm("context_length_exceeded".into()));
+                }
                 self.adapter.parse_response(&value)
             })
             .and_then(|output| {
@@ -436,9 +445,9 @@ impl<A: ProtocolAdapter> ChatClient for ProtocolClient<A> {
                         .await
                         .unwrap_or_else(|_| "failed to read error body".to_string());
                     let limit = is_subscription_limit(status, &body);
-                    let body = upstream_error_body(&provider, status, body);
+                    let body = upstream_error_body(&provider.provider_type, status, body);
                     let error = AppError::Llm(format!("upstream returned {status}: {body}"));
-                    if request_number < max_requests && !limit
+                    if request_number < max_requests && !limit && !is_context_overflow(&body)
                         && (is_retryable_status(status)
                             || (api_keys.has_alternatives() && is_rotatable_status(status)))
                     {
@@ -571,9 +580,17 @@ pub(crate) fn parse_sse_data_line(line: &str) -> AppResult<SseData> {
     if data == "[DONE]" {
         return Ok(SseData::Done);
     }
-    serde_json::from_str(data)
-        .map(SseData::Json)
-        .map_err(|error| AppError::Llm(format!("invalid SSE JSON: {error}")))
+    let value: Value = serde_json::from_str(data)
+        .map_err(|error| AppError::Llm(format!("invalid SSE JSON: {error}")))?;
+    if let Some(error) = value
+        .get("error")
+        .or_else(|| value.pointer("/response/error"))
+        && !error.is_null()
+        && is_context_overflow(&error.to_string())
+    {
+        return Err(AppError::Llm("context_length_exceeded".into()));
+    }
+    Ok(SseData::Json(value))
 }
 
 pub(crate) fn message_tool_calls(message: &ChatMessage) -> AppResult<Vec<ToolCall>> {
@@ -764,6 +781,27 @@ impl serde::Serialize for LogValue<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_redaction_and_sse_preserve_only_the_overflow_signal() {
+        let body = r#"{"error":{"code":"context_length_exceeded","message":"private details"}}"#;
+        let sanitized = upstream_error_body(
+            &ProviderType::ChatGptSubscription,
+            reqwest::StatusCode::BAD_REQUEST,
+            body.into(),
+        );
+        assert_eq!(sanitized, "context_length_exceeded");
+        let line = format!(r#"data: {{"type":"response.failed","response":{body}}}"#);
+        assert!(
+            matches!(parse_sse_data_line(&line),Err(AppError::Llm(message)) if message == sanitized)
+        );
+        assert!(
+            parse_sse_data_line(
+                r#"data: {"type":"response.output_text.delta","delta":"context_length_exceeded"}"#
+            )
+            .is_ok()
+        );
+    }
 
     #[test]
     fn request_log_omits_nested_images_and_caps_multibyte_text() {

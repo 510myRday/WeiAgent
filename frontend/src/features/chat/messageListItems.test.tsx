@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import type { AppSettings, UiMessageItem } from '../../types';
 import { FeedbackProvider } from '../../components/ui';
 import { I18nProvider } from '../../i18n';
+import { appendTextDeltaToAssistant, toUiMessageItems, upsertToolOnAssistant } from '../../hooks/conversationMessages';
 import { MessageListItem } from './messageListItems';
 
 const settings: AppSettings = {
@@ -98,7 +99,7 @@ function renderMessage(
   return { onRestart, ...result };
 }
 
-test('includes the final tool after reasoning and text in the original tool group', () => {
+test('keeps each tool group in order around visible replies, including single calls', () => {
   const { container } = renderMessage(assistantMessage({
     blocks: [
       { type: 'tool', tool: { call_id: '1', name: 'web_search', arguments: {}, status: 'completed' } },
@@ -110,14 +111,61 @@ test('includes the final tool after reasoning and text in the original tool grou
     ],
   }));
 
-  const group = container.querySelector('.message-tool-group')!;
-  expect(group.querySelector('.message-tool-group__count')).toHaveTextContent('3');
-  expect(group.querySelector('.message-tool-group__meta')).toHaveTextContent('2 个成功，1 个失败');
-  expect(group.nextElementSibling).toHaveClass('message-reasoning');
+  const groups = container.querySelectorAll('.message-tool-group');
+  expect(groups).toHaveLength(2);
+  const [first, second] = Array.from(groups);
+  expect(first.querySelector('.message-tool-group__count')).toHaveTextContent('2');
+  expect(first.querySelector('.message-tool-group__meta')).toHaveTextContent('1 个成功，1 个失败');
+  expect(first.nextElementSibling).toHaveClass('message-reasoning');
+  expect(second.previousElementSibling).toHaveTextContent('正在收尾');
+  expect(second.nextElementSibling).toHaveTextContent('已经改好了');
+  expect(second.querySelector('.message-tool-group__count')).toHaveTextContent('1');
+  expect(second.querySelector('.message-tool-group__meta')).toHaveTextContent('1 项已完成');
   expect(container.querySelector('.message-bubble > .message-tool')).toBeNull();
-  fireEvent.click(group.querySelector('button')!);
-  expect(Array.from(group.querySelectorAll('.message-tool__name-label'), (node) => node.textContent))
-    .toEqual(['web_search', 'web_extract', 'task_planning']);
+  fireEvent.click(first.querySelector('button')!);
+  expect(first.querySelector('button')).toHaveAttribute('aria-expanded', 'true');
+  expect(second.querySelector('button')).toHaveAttribute('aria-expanded', 'false');
+  expect(Array.from(first.querySelectorAll('.message-tool__name-label'), (node) => node.textContent))
+    .toEqual(['web_search', 'web_extract']);
+  fireEvent.click(second.querySelector('button')!);
+  expect(second.querySelector('.message-tool__name-label')).toHaveTextContent('task_planning');
+});
+
+test('keeps streamed tool updates in their original group across a text delta', () => {
+  const first = { call_id: '1', name: 'web_search', arguments: {}, status: 'running' as const };
+  let message = upsertToolOnAssistant(assistantMessage({ content: '' }), first);
+  message = appendTextDeltaToAssistant(message, '开始核对');
+  message = upsertToolOnAssistant(message, { ...first, call_id: '2', name: 'web_extract' });
+  message = upsertToolOnAssistant(message, { ...first, status: 'completed' });
+  const { container } = renderMessage(message, { isSending: true });
+
+  const groups = container.querySelectorAll('.message-tool-group');
+  expect(groups).toHaveLength(2);
+  expect(groups[0].querySelector('button')).toHaveAttribute('aria-expanded', 'false');
+  expect(groups[0].nextElementSibling).toHaveTextContent('开始核对');
+  expect(groups[1].querySelector('button')).toHaveAttribute('aria-expanded', 'true');
+  expect(groups[1].querySelector('.message-tool.is-active')).toHaveTextContent('web_extract');
+});
+
+test('replays consecutive tools together until the next visible reply', () => {
+  const step = (id: string, content: string) => assistantMessage({
+    id,
+    content,
+    tool_calls: [{ id, type: 'function', function: { name: 'web_search', arguments: '{}' } }],
+  });
+  const [message] = toUiMessageItems([
+    step('1', '开始查找'),
+    step('2', '  '),
+    step('3', '<weiagent_plan_ready>{}</weiagent_plan_ready>'),
+    step('4', '再次查找'),
+    step('5', '最后核对'),
+  ]);
+  const { container } = renderMessage(message);
+  const groups = container.querySelectorAll('.message-tool-group');
+  expect(Array.from(groups, group => group.querySelector('.message-tool-group__count')?.textContent))
+    .toEqual(['3', '1', '1']);
+  expect(Array.from(groups, group => group.previousElementSibling?.textContent))
+    .toEqual(['开始查找', '再次查找', '最后核对']);
 });
 
 test('keeps the final running tool accessible in the expanded group', () => {

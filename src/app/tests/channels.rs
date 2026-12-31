@@ -54,6 +54,72 @@ fn write_valid_png(path: &std::path::Path) {
     std::fs::write(path, bytes).unwrap();
 }
 
+#[tokio::test]
+async fn channel_screenshot_is_available_to_t3_with_a_text_only_model() {
+    use crate::domain::{
+        ImageSource,
+        channels::{ChannelMedia, MediaKind},
+    };
+    let (state, group, channel) = channel_test_state().await;
+    let agent = group.coordinator_agent_id;
+    let mut tools = state.store.read_agent_tools_config(agent).await.unwrap();
+    tools.coding_agent.enabled = true;
+    tools.coding_agent.mcp_server_id = Some(Uuid::new_v4());
+    state
+        .store
+        .update_agent_tools_config(agent, tools)
+        .await
+        .unwrap();
+    let dir = state
+        .store
+        .terminal_workspace_dir
+        .join("media/inbound")
+        .join(channel.id.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("screen.png");
+    write_valid_png(&path);
+    let media = ChannelMedia {
+        path: path.to_string_lossy().into_owned(),
+        kind: MediaKind::Image,
+    };
+    let request =
+        crate::app::channels::commands::request(&state, &channel, "按图修改", &[media], None)
+            .await
+            .unwrap();
+    let prepared = chat::prepare_chat(
+        &state,
+        channel.conversation_id,
+        &request.content,
+        &request.attachments,
+        request.thinking_level,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        prepared
+            .messages_for_llm
+            .last()
+            .unwrap()
+            .attachments
+            .is_empty()
+    );
+    let user = prepared.user_message;
+    state
+        .store
+        .append_conversation_messages(channel.conversation_id, std::slice::from_ref(&user))
+        .await
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let saved = state
+        .store
+        .delegation_attachments(channel.conversation_id, user.id)
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(matches!(&saved[0].source, ImageSource::Base64 { data } if !data.is_empty()));
+}
+
 fn channel_input(key: &str, text: &str) -> crate::domain::channels::ChannelInput {
     crate::domain::channels::ChannelInput {
         key: key.into(),

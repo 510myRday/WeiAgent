@@ -220,6 +220,7 @@ impl LlmHttp {
                     match read_response_body_limited(response, options.timeout).await {
                         Ok(body) => {
                             if is_subscription_limit(status, &body)
+                                || (!status.is_success() && is_context_overflow(&body))
                                 || (!is_retryable_status(status)
                                     && !(keys.has_alternatives() && is_rotatable_status(status)))
                                 || request_number >= max_requests
@@ -300,6 +301,35 @@ async fn wait_before_retry(
         on_retry(request_number, max_retries, &reason);
     }
     tokio::time::sleep(retry_delay(request_number, retry_after)).await;
+}
+
+/// Match input-window rejections only. Output length stops, HTTP 413 alone,
+/// rate limits and subscription quotas do not imply that history is too long.
+pub(crate) fn is_context_overflow(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "context window exceeded",
+        "context length exceeded",
+        "prompt_too_long",
+        "maximum context length",
+        "exceeds the context window",
+        "exceeds the model's context window",
+        "input exceeds the context",
+        "prompt is too long",
+        "prompt too long",
+        "input_too_long",
+        "input token count exceeds",
+        "context length limit exceeded",
+        "input is too long for the model",
+        "上下文长度超限",
+        "超出上下文窗口",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+        || (text.contains("input token count") && text.contains("exceeds the maximum"))
+        || (text.contains("input") && text.contains("context window") && text.contains("too long"))
 }
 
 /// A ChatGPT plan limit needs user action or a reset, not an immediate retry.

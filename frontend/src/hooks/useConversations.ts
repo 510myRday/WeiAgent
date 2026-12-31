@@ -100,7 +100,8 @@ function modelUsageToConversationUsage(usage: ModelUsage): ConversationUsage {
     total_prompt_tokens: usage.total_prompt_tokens,
     uncached_input_tokens: usage.uncached_input_tokens,
     cache_hit_ratio: usage.cache_hit_ratio,
-    total_tokens: promptTokens + usage.output_tokens,
+    total_tokens: usage.estimated_context_tokens ?? (promptTokens + usage.output_tokens),
+    estimated: usage.estimated_context_tokens !== undefined,
     cost_usd: usage.cost_usd,
     image_count: usage.image_count,
   };
@@ -146,6 +147,7 @@ export function useConversations({
   const [planModeStreamingInteraction, setPlanModeStreamingInteraction] = useState<PlanModeEvent | null>(null);
   const [pendingMessages, setPendingMessages] = useState<PendingChatMessage[]>([]);
   const [conversationUsage, setConversationUsage] = useState<ConversationUsage>(EMPTY_USAGE);
+  const usageRevisionRef = useRef(0);
   const loadChatIdRef = useRef(0);
   const olderMessagesRequestIdRef = useRef(0);
   const olderMessagesCursorRef = useRef('');
@@ -202,6 +204,23 @@ export function useConversations({
     sweepStaleToolStartTimes();
   }, []);
 
+  // An older history page, cancellation or previous run may resolve after a
+  // newer usage event. Only the current conversation and generation can write.
+  const refreshUsage = useCallback(async (conversationId: string, generation: number) => {
+    const revision = usageRevisionRef.current;
+    if (generation !== sendRequestIdRef.current) return;
+    try {
+      const snapshot = await readConversationUsage(conversationId);
+      if (generation === sendRequestIdRef.current
+        && revision === usageRevisionRef.current
+        && conversationId === activeConversationIdRef.current) {
+        setConversationUsage(snapshot);
+      }
+    } catch {
+      // Retain the last live reading when the snapshot endpoint is unavailable.
+    }
+  }, []);
+
   // Pages begin at a user turn. When a silent refresh overlaps a transcript
   // expanded by the reader, replace only its tail and keep the older cursor.
   const replaceTail = useCallback((page: ConversationMessagePage, items: UiMessageItem[]) => {
@@ -223,6 +242,7 @@ export function useConversations({
     if (foregroundRequestRef.current?.conversationId === conversationId
       && suppressNextLoadConversationIdRef.current !== conversationId) return false;
     const sendGeneration = sendRequestIdRef.current;
+    const usageRevision = usageRevisionRef.current;
     const loadStartedAtMs = Date.now();
     resumeRequestIdRef.current += 1;
     olderMessagesRequestIdRef.current += 1;
@@ -250,7 +270,6 @@ export function useConversations({
         // Keep the live optimistic/streamed messages instead of replacing them
         // with a snapshot that predates the send.
         setMessages((current) => mergeLoadedAndLiveMessages(nextMessages, current, loadStartedAtMs));
-        setConversationUsage(page.usage ?? EMPTY_USAGE);
         olderMessagesCursorRef.current = page.next_cursor ?? '';
         setHasOlderMessages(page.has_more);
         // Do not let the caller resume a second stream over the active send.
@@ -262,7 +281,7 @@ export function useConversations({
         olderMessagesCursorRef.current = page.next_cursor ?? '';
         setHasOlderMessages(page.has_more);
       }
-      setConversationUsage(page.usage ?? EMPTY_USAGE);
+      if (usageRevision === usageRevisionRef.current) setConversationUsage(page.usage ?? EMPTY_USAGE);
       return true;
     } catch (cause) {
       if (requestId === loadChatIdRef.current) {
@@ -280,6 +299,7 @@ export function useConversations({
     ++resumeRequestIdRef.current;
     clearIndex();
     setMessages([]);
+    usageRevisionRef.current += 1;
     setConversationUsage(EMPTY_USAGE);
     setHasOlderMessages(false);
     setIsLoadingOlderMessages(false);
@@ -298,7 +318,6 @@ export function useConversations({
       const page = await readConversationMessages(conversationId, cursor);
       if (requestId !== olderMessagesRequestIdRef.current) return false;
       setMessages((current) => [...toUiMessageItems(page.messages), ...current]);
-      if (page.usage) setConversationUsage(page.usage);
       olderMessagesCursorRef.current = page.next_cursor ?? '';
       setHasOlderMessages(page.has_more);
       return true;
@@ -424,6 +443,7 @@ export function useConversations({
     setActiveConversationId(conversationId);
     writePersistedConversationId(activeAgentId, conversationId);
     setMessages([]);
+    usageRevisionRef.current += 1;
     setConversationUsage(EMPTY_USAGE);
     setHasOlderMessages(false);
     setIsLoadingOlderMessages(false);
@@ -447,6 +467,7 @@ export function useConversations({
     sendAbortControllerRef.current = null;
     activeRunIdRef.current = '';
     foregroundRequestRef.current = null;
+    const cancelGeneration = sendRequestIdRef.current;
     if (runId) {
       setRunningConversationIds((current) => {
         const next = new Set(current);
@@ -455,11 +476,7 @@ export function useConversations({
       });
       void cancelMessageRun(runId)
         .then(async () => {
-          try {
-            setConversationUsage(await readConversationUsage(conversationId));
-          } catch {
-            // Usage refresh will retry when the conversation is opened again.
-          }
+          await refreshUsage(conversationId, cancelGeneration);
           if (agentId) void loadConversationsForAgent(agentId);
         })
         .catch((cause) => {
@@ -472,7 +489,7 @@ export function useConversations({
     setRunPhase('idle');
     setIsSending(false);
     setRetryStatus(null);
-  }, [setRunningConversationIds, flushPendingDelta, loadConversationsForAgent, runCancelledMessage]);
+  }, [setRunningConversationIds, flushPendingDelta, loadConversationsForAgent, refreshUsage, runCancelledMessage]);
 
   const handleStreamEvent = useCallback(
     (evt: StreamEvent) => {
@@ -600,11 +617,18 @@ export function useConversations({
         ));
         return;
       }
+      if (evt.event === 'context_usage') {
+        usageRevisionRef.current += 1;
+        setConversationUsage((current) => ({ ...current, ...evt.data }));
+        return;
+      }
       if (evt.event === 'usage') {
-        setConversationUsage(modelUsageToConversationUsage(evt.data));
+        usageRevisionRef.current += 1;
+        setConversationUsage((current) => ({ ...modelUsageToConversationUsage(evt.data), context_size: current.context_size }));
         return;
       }
       if (evt.event === 'context_compacted') {
+        usageRevisionRef.current += 1;
         const event = evt.data as ContextCompactionEvent;
         setConversationUsage((current) => applyContextCompactionUsage(current, event));
         setMessages((current) => [...current, {
@@ -626,7 +650,11 @@ export function useConversations({
         // zero again.
         setRetryStatus(null);
         const msg = toUiMessage(evt.data as Parameters<typeof toUiMessage>[0]);
-        if (msg.usage) setConversationUsage(modelUsageToConversationUsage(msg.usage));
+        if (msg.usage) {
+          usageRevisionRef.current += 1;
+          const snapshot = modelUsageToConversationUsage(msg.usage);
+          setConversationUsage((current) => ({ ...snapshot, context_size: current.context_size }));
+        }
         setMessages((current) => mergeAssistantEvent(current, msg));
         return;
       }
@@ -793,12 +821,21 @@ export function useConversations({
         return [...current, { id: '', agent_id: run.agent_id ?? agentId, conversation_id: run.conversation_id, role: 'assistant' as const, content: '', status: 'streaming' as const, created_at: new Date().toISOString(), clientId: genClientId() }];
       });
     }
+    let lastSequence = 0;
+    let receivedSnapshot = false;
     try {
       await streamRunEvents(
         run.id,
         0,
         (event) => {
           if (requestId !== sendRequestIdRef.current) return;
+          if (event.sequence !== undefined) {
+            if (event.sequence <= lastSequence) return;
+            lastSequence = event.sequence;
+          }
+          if (event.event === 'context_usage') receivedSnapshot = false;
+          if (event.event === 'usage' || event.event === 'context_compacted'
+            || (event.event === 'assistant' && event.data.usage)) receivedSnapshot = true;
           handleStreamEvent(event);
         },
         controller.signal,
@@ -812,12 +849,8 @@ export function useConversations({
           replaceTail(page, toUiMessageItems(page.messages));
         }
       }
-      try {
-        const usage = await readConversationUsage(run.conversation_id);
-        if (requestId === sendRequestIdRef.current) setConversationUsage(usage);
-      } catch {
-        // Usage refresh is best-effort: a failed request here must not break
-        // the finished run, so keep the previous usage snapshot.
+      if (!receivedSnapshot || agentId.startsWith('group:')) {
+        await refreshUsage(run.conversation_id, requestId);
       }
       if (requestId === sendRequestIdRef.current) {
         setRunningConversationIds((current) => {
@@ -853,7 +886,7 @@ export function useConversations({
         setRunPhase('idle');
       }
     }
-  }, [replaceTail, setRunningConversationIds, flushPendingDelta, handleStreamEvent, loadConversationsForAgent, rememberRun, runInterruptedMessage]);
+  }, [refreshUsage, replaceTail, setRunningConversationIds, flushPendingDelta, handleStreamEvent, loadConversationsForAgent, rememberRun, runInterruptedMessage]);
 
   const takeNextPendingMessage = useCallback((conversationId: string) => {
     const queue = pendingMessagesRef.current;
@@ -1107,11 +1140,7 @@ export function useConversations({
         if (createMeta.cancelled) {
           void cancelMessageRun(run.id)
             .then(async () => {
-              try {
-                setConversationUsage(await readConversationUsage(conversationId));
-              } catch {
-                // Usage refresh will retry when the conversation is opened again.
-              }
+              if (!foregroundRequestRef.current) await refreshUsage(conversationId, sendRequestIdRef.current);
               void loadConversationsForAgent(agentId);
             })
             .catch((cause) => {
@@ -1165,11 +1194,8 @@ export function useConversations({
         }
         activeStreamRef.current = { agentId, conversationId, responderId: mentionAgentIds?.[0] ?? agentId };
         if (persistedRestartId) {
-          try {
-            setConversationUsage(await readConversationUsage(conversationId));
-          } catch {
-            // The final run refresh below will update the usage summary.
-          }
+          await refreshUsage(conversationId, requestId);
+          if (requestId !== sendRequestIdRef.current) return;
         }
         await followRun(run, agentId, controller, requestId, false);
       } catch (cause) {
@@ -1205,6 +1231,7 @@ export function useConversations({
       followRun,
       imageAttachmentTitleNote,
       imageOnlyConversationTitle,
+      refreshUsage,
       loadConversationsForAgent,
       loadMessages,
       locale,
@@ -1242,6 +1269,8 @@ export function useConversations({
     conversationId: string,
     event: ContextCompactionEvent,
   ) => {
+    if (activeConversationIdRef.current !== conversationId) return;
+    usageRevisionRef.current += 1;
     setConversationUsage((current) => applyContextCompactionUsage(current, event));
     setMessages((current) => {
       if (current.some((item) => (

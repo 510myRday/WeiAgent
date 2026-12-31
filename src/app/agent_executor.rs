@@ -66,6 +66,11 @@ pub enum AgentRunEvent {
     User(ChatMessage),
     Assistant(ChatMessage),
     Usage(ModelUsage),
+    ContextUsage {
+        total_tokens: u64,
+        context_size: u32,
+        estimated: bool,
+    },
     ContextCompacted(ContextCompactionEvent),
     Delta(String),
     ReasoningDelta(String),
@@ -171,20 +176,22 @@ async fn ensure_messages_within_context(
     runtime: &AgentRuntime<'_>,
     messages: &mut Vec<ChatMessage>,
     tools: Option<&[ToolDefinition]>,
-    active_task_plan: Option<&crate::app::context_compress::ActiveTaskPlanContext>,
+    active_task_plan: Option<&TaskPlan>,
     compaction: &mut CompactionState,
+    recovery: usize,
 ) -> AppResult<()> {
-    crate::app::context_compress::refresh_active_task_plan_anchor(messages, active_task_plan);
     let fixed_tokens = if tools.is_some() {
         compaction.fixed_tokens_with_tools
     } else {
         compaction.fixed_tokens_without_tools
     };
-    if !crate::app::context_compress::needs_compaction_with_fixed(
-        messages,
-        &compaction.config,
-        fixed_tokens,
-    ) {
+    if recovery == 0
+        && !crate::app::context_compress::needs_compaction_with_fixed(
+            messages,
+            &compaction.config,
+            fixed_tokens,
+        )
+    {
         return Ok(());
     }
 
@@ -198,21 +205,30 @@ async fn ensure_messages_within_context(
     )
     .await?;
 
-    let outcome = crate::app::context_compress::ensure_within_threshold(
-        runtime.client,
-        &runtime.prepared.agent,
-        &runtime.prepared.provider,
-        &compaction.config,
-        &runtime.prepared.system_prompt,
-        &runtime.options,
-        tools,
-        active_task_plan,
-        std::mem::take(messages),
-        compaction.checkpoint.clone(),
-        runtime.events.as_ref(),
-    )
-    .await?;
-
+    use crate::app::context_compress::{ensure_within_threshold, trim_after_overflow};
+    let outcome = if recovery >= 2 {
+        trim_after_overflow(
+            std::mem::take(messages),
+            compaction.checkpoint.as_ref(),
+            fixed_tokens,
+        )?
+    } else {
+        ensure_within_threshold(
+            runtime.client,
+            &runtime.prepared.agent,
+            &runtime.prepared.provider,
+            &compaction.config,
+            recovery == 1,
+            &runtime.prepared.system_prompt,
+            &runtime.options,
+            tools,
+            active_task_plan,
+            std::mem::take(messages),
+            compaction.checkpoint.clone(),
+            runtime.events.as_ref(),
+        )
+        .await?
+    };
     *messages = outcome.messages;
     if outcome.did_compact {
         let before_tokens = outcome.estimated_tokens_before;
@@ -346,29 +362,17 @@ pub async fn run_agent(
         } else {
             None
         };
-        let active_task_plan_context = active_task_plan
-            .as_ref()
-            .map(crate::app::context_compress::ActiveTaskPlanContext::from_task_plan);
-        let has_active_task_plan = active_task_plan_context.is_some();
-        let tools = runtime.frozen_tools.definitions.clone();
-        ensure_messages_within_context(
+        let has_active_task_plan = active_task_plan.is_some();
+        let output = match request_with_recovery(
             &runtime,
             &mut messages,
-            tools.as_deref(),
-            active_task_plan_context.as_ref(),
+            runtime.frozen_tools.definitions.as_deref(),
+            active_task_plan.as_ref(),
             &mut compaction,
+            iteration,
         )
-        .await?;
-        emit(
-            &events,
-            AgentRunEvent::Phase {
-                phase: AgentRunPhase::WaitingForModel,
-                iteration,
-                call_id: None,
-            },
-        )
-        .await?;
-        let output = match run_llm_iteration(&runtime, &messages, tools).await {
+        .await
+        {
             Ok(output) => output,
             Err(error) => {
                 if events.as_ref().is_some_and(|sender| sender.is_closed()) {
@@ -382,13 +386,17 @@ pub async fn run_agent(
             }
         };
 
+        let usage = model_usage(
+            runtime.prepared,
+            &output,
+            compaction.fixed_tokens_with_tools,
+        );
         let tool_calls = output.output.tool_calls;
         if runtime.prepared.chat_only && !tool_calls.is_empty() {
             let error = AppError::BadRequest("仅对话模式禁止调用工具".into());
             persist_run_failure(&runtime, &error).await;
             return Err(error);
         }
-        let usage = model_usage(runtime.prepared, &output.output.usage);
         let assistant_message = ChatMessage {
             id: output.message_id,
             agent_id: runtime.prepared.agent.id,
@@ -698,28 +706,21 @@ async fn finalize_after_budget(
     } else {
         None
     };
-    let active_task_plan_context = active_task_plan
-        .as_ref()
-        .map(crate::app::context_compress::ActiveTaskPlanContext::from_task_plan);
-    ensure_messages_within_context(
+    let output = request_with_recovery(
         runtime,
         messages,
         None,
-        active_task_plan_context.as_ref(),
+        active_task_plan.as_ref(),
         compaction,
+        max_llm_iterations,
     )
     .await?;
-    emit(
-        runtime.events,
-        AgentRunEvent::Phase {
-            phase: AgentRunPhase::WaitingForModel,
-            iteration: max_llm_iterations,
-            call_id: None,
-        },
-    )
-    .await?;
-    let output = run_llm_iteration(runtime, messages, None).await?;
 
+    let usage = model_usage(
+        runtime.prepared,
+        &output,
+        compaction.fixed_tokens_without_tools,
+    );
     let mut content = output.output.content;
     if content.trim().is_empty() {
         content = format!(
@@ -741,7 +742,7 @@ async fn finalize_after_budget(
         tool_calls: None,
         tool_call_id: None,
         attachments: Vec::new(),
-        usage: Some(model_usage(runtime.prepared, &output.output.usage)),
+        usage: Some(usage),
         shortcut_actions: Vec::new(),
         system_event: None,
     };
@@ -1379,15 +1380,85 @@ struct IterationOutput {
     message_id: Uuid,
     created_at: chrono::DateTime<Utc>,
     output: ChatCompletionOutput,
+    prompt_estimate: u64,
+}
+
+fn classify_input_error(error: AppError) -> AppError {
+    if matches!(&error, AppError::Llm(message) if crate::llm::http::is_context_overflow(message)) {
+        AppError::ContextOverflow
+    } else {
+        error
+    }
+}
+
+/// Retry only the rejected model call, never the tools that produced its input.
+async fn request_with_recovery(
+    runtime: &AgentRuntime<'_>,
+    messages: &mut Vec<ChatMessage>,
+    tools: Option<&[ToolDefinition]>,
+    plan: Option<&TaskPlan>,
+    compaction: &mut CompactionState,
+    iteration: usize,
+) -> AppResult<IterationOutput> {
+    for recovery in 0..=2 {
+        ensure_messages_within_context(runtime, messages, tools, plan, compaction, recovery)
+            .await?;
+        let fixed = if tools.is_some() {
+            compaction.fixed_tokens_with_tools
+        } else {
+            compaction.fixed_tokens_without_tools
+        };
+        let prompt = crate::app::context_compress::projected_request_tokens_with_fixed(
+            messages,
+            &compaction.config,
+            fixed,
+        );
+        let context_size = compaction.config.context_size;
+        emit(
+            runtime.events,
+            AgentRunEvent::ContextUsage {
+                total_tokens: prompt,
+                context_size,
+                estimated: true,
+            },
+        )
+        .await?;
+        emit(
+            runtime.events,
+            AgentRunEvent::Phase {
+                phase: AgentRunPhase::WaitingForModel,
+                iteration,
+                call_id: None,
+            },
+        )
+        .await?;
+        match run_llm_iteration(
+            runtime,
+            messages,
+            tools.map(<[_]>::to_vec),
+            prompt,
+            context_size,
+        )
+        .await
+        {
+            Err(AppError::ContextOverflow) => continue,
+            result => return result,
+        }
+    }
+    Err(AppError::Llm(
+        "自动压缩和进一步裁剪后仍超出模型上下文，请缩短输入或减少工具定义。".into(),
+    ))
 }
 
 async fn run_llm_iteration(
     runtime: &AgentRuntime<'_>,
     messages: &[ChatMessage],
     tools: Option<Vec<ToolDefinition>>,
+    prompt: u64,
+    context_size: u32,
 ) -> AppResult<IterationOutput> {
     if runtime.use_streaming_llm {
-        stream_llm_iteration(runtime, messages, tools).await
+        stream_llm_iteration(runtime, messages, tools, prompt, context_size).await
     } else {
         let completion = runtime.client.complete(
             &runtime.prepared.agent,
@@ -1399,16 +1470,17 @@ async fn run_llm_iteration(
         );
         let output = if let Some(sender) = runtime.events {
             tokio::select! {
-                result = completion => result?,
+                result = completion => result.map_err(classify_input_error)?,
                 _ = sender.closed() => {
                     return Err(AppError::Llm("stream client disconnected".to_string()));
                 }
             }
         } else {
-            completion.await?
+            completion.await.map_err(classify_input_error)?
         };
         validate_tool_call_sizes(&output.tool_calls)?;
         Ok(IterationOutput {
+            prompt_estimate: prompt,
             message_id: Uuid::new_v4(),
             created_at: Utc::now(),
             output,
@@ -1551,6 +1623,8 @@ async fn stream_llm_iteration(
     runtime: &AgentRuntime<'_>,
     messages: &[ChatMessage],
     tools: Option<Vec<ToolDefinition>>,
+    prompt: u64,
+    context_size: u32,
 ) -> AppResult<IterationOutput> {
     let mut acc = StreamAccumulator {
         message_id: Uuid::new_v4(),
@@ -1577,8 +1651,12 @@ async fn stream_llm_iteration(
             runtime.options.clone(),
             tools,
         )
-        .await?;
+        .await
+        .map_err(classify_input_error)?;
 
+    let mut live_prompt = prompt;
+    let mut live_output = super::context_compress::TextTokenEstimate::default();
+    let mut last_update = Instant::now();
     loop {
         let next = if let Some(sender) = runtime.events {
             tokio::select! {
@@ -1596,8 +1674,36 @@ async fn stream_llm_iteration(
         };
         let event = match event {
             Ok(event) => event,
-            Err(error) => return Err(fail_stream(runtime, &acc, error).await),
+            Err(error) => {
+                // Once output is visible, replaying the request would duplicate it.
+                if !acc.persisted && acc.openai_response_items.is_empty() && calls.is_empty() {
+                    return Err(classify_input_error(error));
+                }
+                return Err(fail_stream(runtime, &acc, error).await);
+            }
         };
+        // Accumulate across chunks so a stream of one-character deltas is not
+        // rounded up to one token per event. Publish at most five estimates/s.
+        if let StreamEvent::TextDelta(text)
+        | StreamEvent::ReasoningDelta(text)
+        | StreamEvent::ToolCallArgsDelta {
+            arguments: text, ..
+        } = &event
+        {
+            live_output.push(text);
+            if last_update.elapsed() >= Duration::from_millis(200) {
+                emit(
+                    runtime.events,
+                    AgentRunEvent::ContextUsage {
+                        total_tokens: live_prompt.saturating_add(live_output.tokens()),
+                        context_size,
+                        estimated: true,
+                    },
+                )
+                .await?;
+                last_update = Instant::now();
+            }
+        }
         match event {
             StreamEvent::TextDelta(delta) => {
                 append_delta_and_persist(runtime, &mut acc, delta, StreamDeltaKind::Text).await?;
@@ -1685,7 +1791,23 @@ async fn stream_llm_iteration(
                 }
             }
             StreamEvent::Usage(value) => {
-                usage = value;
+                usage = value.normalized();
+                if usage.total_prompt_tokens > 0 {
+                    live_prompt = usage
+                        .total_prompt_tokens
+                        .saturating_add(usage.output_tokens);
+                    live_output = Default::default();
+                    emit(
+                        runtime.events,
+                        AgentRunEvent::ContextUsage {
+                            total_tokens: live_prompt,
+                            context_size,
+                            estimated: false,
+                        },
+                    )
+                    .await?;
+                    last_update = Instant::now();
+                }
             }
             StreamEvent::FinishedWithToolCalls => {
                 finished_with_tool_calls = Some(true);
@@ -1730,6 +1852,7 @@ async fn stream_llm_iteration(
     }
 
     Ok(IterationOutput {
+        prompt_estimate: prompt,
         message_id: acc.message_id,
         created_at: acc.created_at,
         output: ChatCompletionOutput {
@@ -2049,8 +2172,31 @@ fn partial_assistant(
     }
 }
 
-fn model_usage(prepared: &PreparedChat, tokens: &TokenUsage) -> ModelUsage {
-    let tokens = tokens.clone().normalized();
+fn model_usage(prepared: &PreparedChat, result: &IterationOutput, fixed_tokens: u64) -> ModelUsage {
+    use super::context_compress::estimate_text_tokens;
+    let output = &result.output;
+    let tokens = output.usage.clone().normalized();
+    // Keep local estimates separate from billing and the provider's counters.
+    let estimated_context_tokens = (tokens.total_prompt_tokens == 0 || tokens.output_tokens == 0)
+        .then(|| {
+            let prompt = if tokens.total_prompt_tokens > 0 {
+                tokens.total_prompt_tokens
+            } else {
+                result.prompt_estimate
+            };
+            let completion = if tokens.output_tokens > 0 {
+                tokens.output_tokens
+            } else {
+                estimate_text_tokens(&output.content)
+                    + estimate_text_tokens(&output.reasoning_content)
+                    + output
+                        .tool_calls
+                        .iter()
+                        .map(|call| estimate_text_tokens(&call.function.arguments))
+                        .sum::<u64>()
+            };
+            prompt.saturating_add(completion)
+        });
     let config = prepared
         .provider
         .model_configs
@@ -2071,6 +2217,8 @@ fn model_usage(prepared: &PreparedChat, tokens: &TokenUsage) -> ModelUsage {
     let total_tokens = tokens.total_tokens();
     ModelUsage {
         tokens,
+        context_fixed_tokens: Some(fixed_tokens),
+        estimated_context_tokens,
         total_tokens,
         cost_usd,
         image_count: None,

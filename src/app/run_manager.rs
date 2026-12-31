@@ -459,7 +459,7 @@ fn run_event_size(event: &AgentRunEvent) -> usize {
                     .sum::<usize>()
         }
         AgentRunEvent::Usage(usage) => usage.model_id.len(),
-        AgentRunEvent::ContextCompacted(_) => 0,
+        AgentRunEvent::ContextCompacted(_) | AgentRunEvent::ContextUsage { .. } => 0,
         AgentRunEvent::Delta(delta)
         | AgentRunEvent::ReasoningDelta(delta)
         | AgentRunEvent::Error(delta) => delta.len(),

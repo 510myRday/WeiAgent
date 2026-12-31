@@ -471,3 +471,25 @@ test('an IME confirmation never submits a message or accepts a mention', async (
   expect(input).toHaveValue('@');
   expect(onSend).not.toHaveBeenCalled();
 });
+
+test('the ring uses the live model window and labels estimates until measured usage arrives', () => {
+  const defaults = getComposerDefaults();
+  const { rerender } = renderComposer({
+    isSending: true, usage: { ...usage, total_tokens: 136000, context_size: 272000, estimated: true },
+  });
+  const ring = screen.getByRole('img', { name: /上下文 预估/ });
+  expect(screen.getByRole('tooltip')).toHaveTextContent('50%');
+  expect(screen.getByRole('tooltip')).toHaveTextContent('预估');
+  expect(screen.getByRole('tooltip')).toHaveTextContent('已用 136,000，共 272,000');
+  const progress = ring.querySelector('.context-usage-ring__progress')!;
+  expect(Number(progress.getAttribute('stroke-dashoffset'))).toBeCloseTo(Number(progress.getAttribute('stroke-dasharray')) / 2);
+  rerender(
+    <I18nProvider>
+      <FeedbackProvider>
+        <ChatComposer {...defaults} isSending usage={{ ...usage, total_tokens: 68000, context_size: 272000, estimated: false }} />
+      </FeedbackProvider>
+    </I18nProvider>,
+  );
+  expect(screen.getByRole('tooltip')).toHaveTextContent('25%');
+  expect(screen.getByRole('tooltip')).not.toHaveTextContent('预估');
+});

@@ -10,6 +10,9 @@ use super::{ChatMessage, ConversationUsage};
 pub struct ContextCheckpoint {
     /// Dense task-state summary used as the LLM prefix after compaction.
     pub summary: String,
+    /// Bounded plan state at compaction. Later changes belong to the tool history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_plan_snapshot: Option<String>,
     /// Inclusive boundary: messages up to and including this id are represented by `summary`.
     pub covers_until_message_id: Uuid,
     pub created_at: DateTime<Utc>,

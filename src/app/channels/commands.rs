@@ -1,9 +1,13 @@
 use crate::{
-    app::{AppState, handlers::conversations},
+    app::{
+        AppState,
+        attachments::{agent_supports_image_input, read_local_image},
+        handlers::conversations,
+    },
     domain::{
         AgentResponse, AssistantTaskStatus, AssistantTaskView, ChatShortcutAction,
-        ChatShortcutKind, Conversation, CreateConversationRequest, ImageAttachment, ImageSource,
-        McpServer, RunTaskRequest, SendMessageRequest, SkillManifest,
+        ChatShortcutKind, Conversation, CreateConversationRequest, ImageAttachment, McpServer,
+        RunTaskRequest, SendMessageRequest, SkillManifest,
         channels::{Channel, ChannelMedia, ChannelQuote, ChannelTarget},
     },
     error::{AppError, AppResult},
@@ -407,6 +411,17 @@ pub async fn request(
     media: &[ChannelMedia],
     quote: Option<&ChannelQuote>,
 ) -> AppResult<SendMessageRequest> {
+    build_request(state, channel, text, media, quote, false).await
+}
+
+async fn build_request(
+    state: &AppState,
+    channel: &Channel,
+    text: &str,
+    media: &[ChannelMedia],
+    quote: Option<&ChannelQuote>,
+    guidance: bool,
+) -> AppResult<SendMessageRequest> {
     let normalized = text
         .strip_prefix("//")
         .map(|s| format!("/{s}"))
@@ -550,29 +565,41 @@ pub async fn request(
             request.content = format!("{prefix}\n\n{}", content.trim());
         }
     }
-    let supports_images = channel_agent_supports_images(state, agent_id).await?;
+    let supports_images = media.iter().any(|item| item.kind.is_image())
+        && agent_supports_image_input(state, agent_id, !guidance && !request.plan_mode).await?;
+    let inbound = if supports_images {
+        let workspace = tokio::fs::canonicalize(&state.store.terminal_workspace_dir).await?;
+        Some(super::media::inbound_directory(&workspace, channel.id))
+    } else {
+        None
+    };
     let mut attachments = Vec::new();
     let mut media_notes = Vec::new();
     for item in media {
-        let path = std::path::Path::new(&item.path);
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("attachment")
-            .to_string();
         media_notes.push(format!("[用户发送的{}：{}]", item.kind.label(), item.path));
-        if item.kind.is_image() && supports_images && attachments.len() < 3 {
+        if let Some(directory) = &inbound
+            && item.kind.is_image()
+            && attachments.len() < 3
+        {
+            let path = tokio::fs::canonicalize(&item.path).await?;
+            if !path
+                .parent()
+                .is_some_and(|parent| crate::fsutil::paths_equal(parent, directory))
+                || !tokio::fs::metadata(&path).await?.is_file()
+            {
+                return Err(AppError::BadRequest("无效的渠道图片路径".into()));
+            }
+            let (media_type, source) = read_local_image(&path).await?;
             attachments.push(ImageAttachment {
                 id: Uuid::new_v4().to_string(),
-                name,
-                media_type: mime_guess::from_path(path)
-                    .first_or_octet_stream()
-                    .essence_str()
-                    .to_string(),
+                name: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                media_type,
                 is_mask: false,
-                source: ImageSource::Local {
-                    path: item.path.clone(),
-                },
+                source,
             });
         }
     }
@@ -619,7 +646,7 @@ pub async fn guide(
             "用法：「/guide」「/引导」 内容".into(),
         ));
     }
-    let request = request(state, channel, text, media, quote).await?;
+    let request = build_request(state, channel, text, media, quote, true).await?;
     conversations::steer_run(
         State(state.clone()),
         Path(run_id),
@@ -630,18 +657,6 @@ pub async fn guide(
     )
     .await?;
     Ok("✅ 已引导当前任务，执行过程会参考这条内容。".into())
-}
-
-async fn channel_agent_supports_images(state: &AppState, agent_id: Uuid) -> AppResult<bool> {
-    let agent = state.store.get_agent(agent_id).await?;
-    let provider = state
-        .store
-        .get_model_provider(agent.model_provider_id)
-        .await?;
-    Ok(provider
-        .model_configs
-        .iter()
-        .any(|config| config.model_id == agent.model_id && config.multimodal))
 }
 
 async fn tasks_inbox_reply(state: &AppState, args: &str) -> AppResult<String> {

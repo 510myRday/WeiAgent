@@ -94,6 +94,12 @@ impl TokenUsage {
 pub struct ModelUsage {
     #[serde(flatten)]
     pub tokens: TokenUsage,
+    /// Local estimate of the system prompt and tools already included in this
+    /// request's measured prompt. Used only to account for later changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_fixed_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_context_tokens: Option<u64>,
     pub total_tokens: u64,
     pub cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +110,8 @@ pub struct ModelUsage {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ConversationUsage {
+    #[serde(default)]
+    pub estimated: bool,
     #[serde(flatten)]
     pub tokens: TokenUsage,
     pub total_tokens: u64,

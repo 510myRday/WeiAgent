@@ -95,6 +95,7 @@ function parseEvent(raw: string): StreamEvent | undefined {
     event === 'user'
     || event === 'assistant'
     || event === 'usage'
+    || event === 'context_usage'
     || event === 'context_compacted'
     || event === 'phase'
     || event === 'retry'

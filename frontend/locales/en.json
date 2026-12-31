@@ -507,6 +507,8 @@
       "connection": "Connection interrupted, retrying",
       "request": "Request failed, retrying"
     },
+    "estimatedTokens": "~{used} (estimate)",
+    "contextUsageEstimatedTitle": "Context usage (estimate)",
     "contextUsageTitle": "Context usage",
     "contextUsageUsed": "{percent}% used ({remaining}% left)",
     "contextUsageStats": "Used {used} of {limit}",

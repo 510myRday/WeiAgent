@@ -51,7 +51,6 @@ import {
 import { useImageAttachments } from './useImageAttachments';
 import { AttachmentImage } from './AttachmentImage';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
-import { ToolDisclosure } from './ToolDisclosure';
 import { ToolCallGroup } from './ToolCallGroup';
 import { classifyRetryReason } from './retryReason';
 import { getMessageActionState } from './messageActionState';
@@ -169,13 +168,17 @@ function groupToolBlocks(blocks: AssistantBlock[]): MessageBlockRow[] {
   const rows: MessageBlockRow[] = [];
   let tools: ToolCallState[] = [];
   for (const [sourceIndex, block] of blocks.entries()) {
-    if (block.type !== 'tool') {
-      rows.push({ type: block.type, content: block.content, sourceIndex });
+    if (block.type === 'text') {
+      const content = stripPlanModeProtocol(block.content);
+      if (!content) continue;
+      rows.push({ type: 'text', content, sourceIndex });
+      tools = [];
+    } else if (block.type === 'reasoning') {
+      rows.push({ type: 'reasoning', content: block.content, sourceIndex });
     } else if (block.tool.name === 'plan_mode_interaction') {
       rows.push({ type: 'plan', tool: block.tool });
       tools = [];
     } else {
-      // Keep one disclosure at the first call, even across reasoning and text updates.
       if (!tools.length) rows.push({ type: 'tools', tools });
       tools.push(block.tool);
     }
@@ -978,8 +981,6 @@ function MessageContent({
               );
             }
             if (row.type === 'text') {
-              const blockContent = stripPlanModeProtocol(row.content);
-              if (!blockContent) return null;
               const isStreamingTail = isActiveStreaming && row.sourceIndex === blocks.length - 1;
               return (
                 <div
@@ -987,9 +988,9 @@ function MessageContent({
                   className={`message-markdown${isStreamingTail ? ' streaming-content' : ''}`}
                 >
                   {isStreamingTail ? (
-                    <StreamingMarkdown content={blockContent} />
+                    <StreamingMarkdown content={row.content} />
                   ) : (
-                    <MarkdownContent content={blockContent} />
+                    <MarkdownContent content={row.content} />
                   )}
                 </div>
               );
@@ -1007,25 +1008,13 @@ function MessageContent({
                 onRevise={onPlanModeRevise}
               />;
             }
-            const [tool] = row.tools;
-            if (row.tools.length > 1) {
-              return (
-                <ToolCallGroup
-                  key={`tool-group-${tool.call_id}`}
-                  agentId={agentId}
-                  tools={row.tools}
-                  mcpServers={mcpServers}
-                  onApprove={(tool, decision) => handleApprove(tool, decision)}
-                />
-              );
-            }
             return (
-              <ToolDisclosure
-                key={tool.call_id}
+              <ToolCallGroup
+                key={`tool-group-${row.tools[0].call_id}`}
                 agentId={agentId}
-                tool={tool}
+                tools={row.tools}
                 mcpServers={mcpServers}
-                onApprove={(decision) => handleApprove(tool, decision)}
+                onApprove={handleApprove}
               />
             );
           })}

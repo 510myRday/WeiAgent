@@ -106,7 +106,8 @@ fn latest_usage_snapshot(usage: &ModelUsage) -> ConversationUsage {
 
     ConversationUsage {
         tokens: usage.tokens.clone(),
-        total_tokens: context_tokens,
+        total_tokens: usage.estimated_context_tokens.unwrap_or(context_tokens),
+        estimated: usage.estimated_context_tokens.is_some(),
         cost_usd: usage.cost_usd,
         image_count: usage.image_count,
     }
@@ -1028,6 +1029,7 @@ fn latest_usage(conn: &Connection, conversation_id: Uuid) -> AppResult<Conversat
         let ChatSystemEvent::ContextCompacted(event) = event;
         return Ok(ConversationUsage {
             total_tokens: event.after_tokens,
+            estimated: true,
             ..ConversationUsage::default()
         });
     }
@@ -1328,6 +1330,7 @@ mod tests {
             created_at: Utc::now(),
             generation: 1,
             source_tokens_estimate: 100,
+            task_plan_snapshot: None,
         };
         write_checkpoint_conn(&mut conn, conversation, &checkpoint).unwrap();
         conn.execute(

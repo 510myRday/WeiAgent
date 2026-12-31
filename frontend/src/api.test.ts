@@ -194,3 +194,12 @@ test('consumer failure cancels and releases the stream without dispatching a fak
   expect(cancel).toHaveBeenCalledOnce();
   expect(body.locked).toBe(false);
 });
+
+test('context updates are decoded from the run stream with their sequence', async () => {
+  const data = { total_tokens: 134020, context_size: 272000, estimated: true };
+  const payload = 'id: 17\nevent: context_usage\ndata: ' + JSON.stringify(data) + '\n\nid: 18\nevent: done\ndata: ok\n\n';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(payload)));
+  const events: StreamEvent[] = [];
+  await streamRunEvents('run-1', 0, (event) => events.push(event));
+  expect(events[0]).toEqual({ event: 'context_usage', sequence: 17, data });
+});

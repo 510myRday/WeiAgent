@@ -137,7 +137,7 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   draftKey,
   supportsImages,
   usage,
-  contextSize,
+  contextSize: configuredContextSize,
   onUnsupportedImage,
   onSend,
   onSteer,
@@ -158,6 +158,10 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
   isCompressing = false,
 }: ChatComposerProps, ref) {
   const { t, locale } = useI18n();
+  const contextSize = (isSending && usage.context_size) || configuredContextSize || DEFAULT_CONTEXT_SIZE;
+  const usedTokens = formatTokenCount(usage.total_tokens, locale);
+  const limitTokens = formatTokenCount(Math.max(1, contextSize), locale);
+  const usageLabel = usage.estimated ? t('chat.estimatedTokens', { used: usedTokens }) : usedTokens;
   const { toast } = useFeedback();
   const [draft, setDraft] = useState('');
   const [mentionAgentIds, setMentionAgentIds] = useState<string[]>([]);
@@ -718,10 +722,10 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                 used={usage.total_tokens}
                 limit={contextSize}
                 label={t('chat.contextUsage', {
-                  used: formatTokenCount(usage.total_tokens, locale),
-                  limit: formatTokenCount(Math.max(1, contextSize), locale),
+                  used: usageLabel,
+                  limit: limitTokens,
                 })}
-                detailTitle={t('chat.contextUsageTitle')}
+                detailTitle={usage.estimated ? t('chat.contextUsageEstimatedTitle') : t('chat.contextUsageTitle')}
                 detailUsed={t('chat.contextUsageUsed', {
                   percent: formatUsagePercent(usage.total_tokens, contextSize),
                   remaining: Math.max(
@@ -730,8 +734,8 @@ export const ChatComposer = memo(forwardRef<ChatComposerHandle, ChatComposerProp
                   ),
                 })}
                 detailStats={t('chat.contextUsageStats', {
-                  used: formatTokenCount(usage.total_tokens, locale),
-                  limit: formatTokenCount(Math.max(1, contextSize), locale),
+                  used: usedTokens,
+                  limit: limitTokens,
                 })}
               />
             </div>
@@ -968,14 +972,11 @@ function ContextUsageRing({
 }
 
 function formatTokenCount(value: number, locale: string): string {
-  return new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
-    notation: value >= 10_000 ? 'compact' : 'standard',
-    maximumFractionDigits: 1,
-  }).format(value);
+  return value.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
 }
 
 function formatUsagePercent(used: number, limit: number): number {
   const safeLimit = Math.max(1, Math.floor(limit) || DEFAULT_CONTEXT_SIZE);
   const safeUsed = Math.max(0, used);
-  return Math.min(100, Math.round((safeUsed / safeLimit) * 100));
+  return safeUsed >= safeLimit ? 100 : Math.min(99, Math.round((safeUsed / safeLimit) * 100));
 }

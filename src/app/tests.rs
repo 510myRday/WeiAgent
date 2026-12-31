@@ -1377,6 +1377,7 @@ async fn message_run_completes_and_replays_events_without_an_initial_subscriber(
 }
 
 pub(super) struct ScriptedChatClient {
+    planning_requests: Mutex<Vec<Vec<ChatMessage>>>,
     outputs: std::sync::Mutex<std::collections::VecDeque<ChatCompletionOutput>>,
     complete_calls: std::sync::atomic::AtomicUsize,
 }
@@ -1384,6 +1385,7 @@ pub(super) struct ScriptedChatClient {
 impl ScriptedChatClient {
     fn new(outputs: Vec<ChatCompletionOutput>) -> Self {
         Self {
+            planning_requests: Mutex::new(Vec::new()),
             outputs: std::sync::Mutex::new(outputs.into()),
             complete_calls: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -1396,14 +1398,24 @@ impl ChatClient for ScriptedChatClient {
         &self,
         _agent: &Agent,
         _provider: &ModelProvider,
-        _messages: &[ChatMessage],
+        messages: &[ChatMessage],
         _system_prompt: &str,
         _options: crate::llm::client::RequestOptions,
         tools: Option<Vec<ToolDefinition>>,
     ) -> AppResult<ChatCompletionOutput> {
         if let Some(list) = &tools {
-            // Three terminal tools, three web-search tools, and one Skill tool.
-            assert_eq!(list.len(), 7);
+            if list
+                .iter()
+                .any(|tool| tool.function.name == "task_planning")
+            {
+                self.planning_requests
+                    .lock()
+                    .unwrap()
+                    .push(messages.to_vec());
+            } else {
+                // Three terminal tools, three web-search tools, and one Skill tool.
+                assert_eq!(list.len(), 7);
+            }
         }
         self.complete_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1609,6 +1621,7 @@ async fn manual_compaction_uses_the_checkpoint_tail_without_a_synthetic_user_tur
         created_at: chrono::Utc::now(),
         generation: 1,
         source_tokens_estimate: 50,
+        task_plan_snapshot: None,
     };
     state
         .store
@@ -1836,6 +1849,137 @@ fn delayed_echo_command() -> String {
     } else {
         "sleep 0.2; echo background-finished".to_string()
     }
+}
+
+#[tokio::test]
+async fn planning_updates_after_compaction_only_append_to_the_model_request() {
+    use crate::domain::{TaskPlanItem, TaskPlanItemStatus, ThinkingLevel};
+    use crate::llm::protocol::{common::ProtocolAdapter, openai_responses::OpenAiResponsesAdapter};
+
+    let answer = ChatCompletionOutput {
+        content: "summary".into(),
+        reasoning_content: String::new(),
+        openai_response_items: Vec::new(),
+        usage: Default::default(),
+        tool_calls: Vec::new(),
+    };
+    let (app, state, id, _, client) = scripted_test_app(vec![answer.clone()]).await;
+    let covered = chat::prepare_chat(&state, id, "start", &[], ThinkingLevel::Off, None)
+        .await
+        .unwrap()
+        .user_message;
+    let agent = covered.agent_id;
+    state
+        .store
+        .append_conversation_messages(id, &[covered])
+        .await
+        .unwrap();
+    let mut config = state.store.read_agent_tools_config(agent).await.unwrap();
+    config.task_planning.enabled = true;
+    state
+        .store
+        .update_agent_tools_config(agent, config)
+        .await
+        .unwrap();
+    let plan = state
+        .store
+        .create_task_plan(
+            id,
+            Some("check both steps".into()),
+            vec![
+                TaskPlanItem {
+                    step: "first".into(),
+                    status: TaskPlanItemStatus::InProgress,
+                },
+                TaskPlanItem {
+                    step: "second".into(),
+                    status: TaskPlanItemStatus::Pending,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let (status, _) = json_api_request(
+        &app,
+        "POST",
+        &format!("/api/conversations/{id}/context-compress"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let call = |call_id, args| ChatCompletionOutput {
+        content: String::new(),
+        tool_calls: vec![scripted_tool_call(call_id, "task_planning", args)],
+        ..answer.clone()
+    };
+    let complete = |item| {
+        json!({
+            "action": "set_status", "planning_id": plan.public_id(),
+            "item": item, "status": "completed"
+        })
+    };
+    client.outputs.lock().unwrap().extend([
+        call("update", complete(1)),
+        call("finish", complete(2)),
+        call(
+            "create",
+            json!({
+                "action": "create", "explanation": "new task",
+                "plan": [{"step": "third", "status": "in_progress"}]
+            }),
+        ),
+        answer.clone(),
+    ]);
+    run_message(&app, id, json!({"content":"continue","stream":false})).await;
+    let mut replay = chat::prepare_chat(&state, id, "next", &[], ThinkingLevel::Off, None)
+        .await
+        .unwrap();
+
+    // Project both live history and the reloaded turn through the same wire
+    // format as a subscription request, including its developer message.
+    replay.agent.model_id = "gpt-6.3-astra".into();
+    replay.provider.provider_type = ProviderType::ChatGptSubscription;
+    let wire_input = |messages: &[ChatMessage]| {
+        OpenAiResponsesAdapter
+            .build_request(
+                &replay.agent,
+                &replay.provider,
+                messages,
+                true,
+                &replay.system_prompt,
+                &serde_json::Value::Null,
+                state.tool_registry.definitions(&replay.tools_config),
+                None,
+            )
+            .unwrap()["input"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let requests = client.planning_requests.lock().unwrap();
+    let inputs: Vec<_> = requests
+        .iter()
+        .map(|messages| wire_input(messages))
+        .collect();
+    assert_eq!(inputs.len(), 4);
+    assert!(
+        inputs[0][1]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("current_step: first")
+    );
+    for (pair, active) in inputs.windows(2).zip([true, false, true]) {
+        assert_eq!(pair[1].len(), pair[0].len() + 2);
+        assert!(pair[1].starts_with(&pair[0]));
+        let tool = pair[1].last().unwrap();
+        assert_eq!(tool["type"], "function_call_output");
+        let result: serde_json::Value =
+            serde_json::from_str(tool["output"].as_str().unwrap()).unwrap();
+        let stdout: serde_json::Value =
+            serde_json::from_str(result["stdout"].as_str().unwrap()).unwrap();
+        assert_eq!(stdout["active"], active);
+    }
+    assert!(wire_input(&replay.messages_for_llm).starts_with(&inputs[3]));
 }
 
 #[tokio::test]
@@ -3966,6 +4110,7 @@ async fn covered_missing_images_do_not_block_the_next_turn_or_disappear_from_sto
                 created_at: chrono::Utc::now(),
                 generation: 1,
                 source_tokens_estimate: 100,
+                task_plan_snapshot: None,
             },
         )
         .await
@@ -4231,6 +4376,7 @@ async fn cron_rebinding_cannot_invalidate_its_source_conversation() {
 }
 
 mod channels;
+mod context_usage;
 pub(super) use channels::channel_test_state;
 
 #[tokio::test]

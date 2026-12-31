@@ -507,6 +507,8 @@
       "connection": "连接中断，正在重试",
       "request": "请求失败，正在重试"
     },
+    "estimatedTokens": "预估 {used}",
+    "contextUsageEstimatedTitle": "上下文占用（预估）",
     "contextUsageTitle": "上下文占用",
     "contextUsageUsed": "{percent}% 已用（剩余 {remaining}%）",
     "contextUsageStats": "已用 {used}，共 {limit}",
