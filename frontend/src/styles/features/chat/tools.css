@@ -1,18 +1,11 @@
-/* Consecutive tool calls share one compact disclosure so long tool loops do
-   not turn an assistant message into a wall of repeated rows. */
 .message-tool-group {
   min-width: 0;
-  margin: var(--space-1-half) 0;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--surface-subtle) 72%, transparent);
   color: var(--color-message-muted);
   overflow: hidden;
 }
-
-.message-tool-group:first-child { margin-top: 0; }
-
-.message-tool-group:last-child { margin-bottom: 0; }
 
 .message-tool-group.is-active { border-color: var(--color-primary-border); }
 
@@ -111,7 +104,6 @@
 
 .message-tool {
   min-width: 0;
-  margin: var(--space-1) 0;
   color: var(--color-message-muted);
 }
 

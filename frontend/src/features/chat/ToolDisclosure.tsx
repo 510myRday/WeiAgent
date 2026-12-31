@@ -38,7 +38,11 @@ function statusLabel(
   tool: ToolCallState,
   t: (path: string, vars?: Record<string, string | number>) => string,
 ): string {
-  if (tool.status === 'pending_approval') return t('toolCard.approvalTitle');
+  if (tool.status === 'pending_approval') {
+    return t(tool.name === 't3_code_config' || tool.name === 't3_code_delegate'
+      ? 'group.approvalRequired'
+      : 'toolCard.approvalTitle');
+  }
   if (tool.status === 'running') {
     return isTerminalTool(tool.name)
       ? t('toolCard.executingTitle')
@@ -187,11 +191,6 @@ export function ToolDisclosure({
     : statusLabel(displayTool, t);
   const tone = statusTone(displayTool);
   const toneClass = tone === 'default' ? '' : ` is-${tone}`;
-  const toolNameLabel = tool.name === 't3_code_delegate' ? t('tools.codingAgent.delegate')
-    : tool.name === 't3_code_config' ? t('tools.codingAgent.agentConfigTitle')
-    : tool.name === 'multi_file_operation' || tool.name === 'multi_edit_file'
-    ? t('toolCard.toolNames.multiFileOperation')
-    : tool.name;
   const canStopProcess = tool.status === 'running' && process?.status === 'running' && Boolean(processId);
 
   async function handleStopProcess() {
@@ -222,9 +221,9 @@ export function ToolDisclosure({
           <span className="message-tool__identity">
             <StatusIcon tool={displayTool} />
             <span className="message-tool__title">{label}</span>
-            <code className="message-tool__name">
+            <code className="message-tool__name" translate="no" title={tool.name}>
               <ToolIcon toolName={tool.name} mcpServers={mcpServers} />
-              <span className="message-tool__name-label">{toolNameLabel}</span>
+              <span className="message-tool__name-label">{tool.name}</span>
             </code>
             {isBackgroundTerminal(tool) ? (
               <span className="message-tool__background-badge">{t('toolCard.backgroundBadge')}</span>

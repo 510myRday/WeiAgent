@@ -98,6 +98,43 @@ function renderMessage(
   return { onRestart, ...result };
 }
 
+test('includes the final tool after reasoning and text in the original tool group', () => {
+  const { container } = renderMessage(assistantMessage({
+    blocks: [
+      { type: 'tool', tool: { call_id: '1', name: 'web_search', arguments: {}, status: 'completed' } },
+      { type: 'tool', tool: { call_id: '2', name: 'web_extract', arguments: {}, status: 'error' } },
+      { type: 'reasoning', content: '检查结果' },
+      { type: 'text', content: '正在收尾' },
+      { type: 'tool', tool: { call_id: '3', name: 'task_planning', arguments: {}, status: 'completed' } },
+      { type: 'text', content: '已经改好了' },
+    ],
+  }));
+
+  const group = container.querySelector('.message-tool-group')!;
+  expect(group.querySelector('.message-tool-group__count')).toHaveTextContent('3');
+  expect(group.querySelector('.message-tool-group__meta')).toHaveTextContent('2 个成功，1 个失败');
+  expect(group.nextElementSibling).toHaveClass('message-reasoning');
+  expect(container.querySelector('.message-bubble > .message-tool')).toBeNull();
+  fireEvent.click(group.querySelector('button')!);
+  expect(Array.from(group.querySelectorAll('.message-tool__name-label'), (node) => node.textContent))
+    .toEqual(['web_search', 'web_extract', 'task_planning']);
+});
+
+test('keeps the final running tool accessible in the expanded group', () => {
+  const { container } = renderMessage(assistantMessage({
+    content: '',
+    status: 'streaming',
+    blocks: [
+      { type: 'tool', tool: { call_id: '1', name: 'web_search', arguments: {}, status: 'completed' } },
+      { type: 'reasoning', content: '检查结果' },
+      { type: 'tool', tool: { call_id: '2', name: 'task_planning', arguments: {}, status: 'running' } },
+    ],
+  }));
+
+  expect(container.querySelector('.message-tool-group__toggle')).toHaveAttribute('aria-expanded', 'true');
+  expect(container.querySelector('.message-tool-group .message-tool.is-active')).toHaveTextContent('task_planning');
+});
+
 test('keeps an approved plan structured after execution', () => {
   const plan = {
     status: 'ready',

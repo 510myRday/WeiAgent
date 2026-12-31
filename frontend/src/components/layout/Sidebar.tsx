@@ -5,6 +5,7 @@ import type { AppSettings, TaskWorkspaceView, AvatarIcon, NavKey, SettingsSectio
 import { useI18n } from '../../i18n';
 import { settingsNavigation } from './settingsNavigation';
 import { AvatarBadge } from '../AvatarPicker';
+import { UnreadCountBadge } from '../UnreadCountBadge';
 import { AvatarPopover, Button, Dialog, IconButton, useFeedback } from '../ui';
 import { userErrorMessage } from '../../utils/userError';
 
@@ -155,7 +156,7 @@ export function Sidebar({ activeNav, conversationTab = 'chat', chatUnreadCount =
             onClick={() => openPage(key)}
             icon={<Icon size={20} />}
             label={t(`nav.${key}`)}
-            showUnread={unread > 0}
+            unreadCount={unread}
           />
         ))}
         <span className="rail-group-label">{t('workspace.manage')}</span>
@@ -248,20 +249,23 @@ function NavButton({
   onClick,
   icon,
   label,
-  showUnread = false,
+  unreadCount = 0,
 }: {
   active: boolean;
   className?: string;
   onClick: () => void;
   icon: ReactNode;
   label: string;
-  showUnread?: boolean;
+  unreadCount?: number;
 }) {
+  const { t } = useI18n();
   return (
-    <IconButton className={className} variant="rail" active={active} type="button" onClick={onClick} label={label} aria-current={active ? 'page' : undefined}>
+    <IconButton className={className} variant="rail" active={active} type="button" onClick={onClick} label={label}
+      aria-current={active ? 'page' : undefined}
+      aria-description={unreadCount > 0 ? t('conversation.unreadCount', { count: unreadCount }) : undefined}>
       {icon}
-      {showUnread ? <span className="nav-unread-dot" aria-label={label} title={label} /> : null}
       <span className="rail-nav-label">{label}</span>
+      <UnreadCountBadge count={unreadCount} />
     </IconButton>
   );
 }

@@ -140,9 +140,30 @@ test('groups everyday work before capability management', () => {
   expect([...container.querySelectorAll('nav button')].slice(0, 7).map((button) => button.getAttribute('aria-label'))).toEqual(['Chats', 'Tasks', 'Agents', 'Tools', 'Skills', 'Monitor', 'Settings']);
   const group = screen.getByRole('button', { name: 'Chats' });
   expect(group).toHaveAttribute('aria-current', 'page');
-  expect(group.querySelector('.nav-unread-dot')).toBeInTheDocument();
+  expect(within(group).getByText('2')).toBeVisible();
   fireEvent.click(group);
   expect(navigate).toHaveBeenCalledWith('groups');
+});
+
+test('the Chats badge totals both modes, caps the display and clears when read', () => {
+  localStorage.setItem('weiagent-locale', 'en');
+  const sidebar = (chat: number, groups: number) => (
+    <I18nProvider><FeedbackProvider>
+      <Sidebar activeNav="tasks" chatUnreadCount={chat} groupUnreadCount={groups}
+        settings={settings} onNavChange={vi.fn()} onSettingsSave={vi.fn()} />
+    </FeedbackProvider></I18nProvider>
+  );
+  const { rerender } = render(sidebar(2, 3));
+  const chats = screen.getByRole('button', { name: 'Chats' });
+  expect(within(chats).getByText('5')).toBeVisible();
+  rerender(sidebar(99, 3));
+  expect(within(chats).getByText('99+')).toHaveAttribute('title', '102 unread conversations');
+  expect(chats).toHaveAttribute('aria-description', '102 unread conversations');
+  rerender(sidebar(2, 0));
+  expect(within(chats).getByText('2')).toBeVisible();
+  rerender(sidebar(0, 0));
+  expect(chats).toHaveTextContent(/^Chats$/);
+  expect(chats).not.toHaveAttribute('aria-description');
 });
 
 test('quick navigation mirrors the rail and keeps nested chat and task views searchable', async () => {

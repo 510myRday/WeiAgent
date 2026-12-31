@@ -1096,7 +1096,7 @@
       "parameters": "查看参数",
       "functionDetailsTitle": "模型可用函数（{count}）",
       "delegateFunctionDesc": "委派任务、发送附件、查询进度、追加指令和管理线程。",
-      "configFunctionDesc": "查询资源和模型。创建项目、修改默认设置需确认。",
+      "configFunctionDesc": "查询资源和模型。注册、移除项目或修改默认设置需确认。移除项目会保留磁盘上的文件。",
       "capabilitiesLoading": "正在读取 T3 Code 项目和提供商...",
       "capabilitiesFailed": "无法读取 T3 Code 配置，请检查运行状态和授权。",
       "runtimeTitle": "T3 Code 运行环境",
@@ -2000,9 +2000,6 @@
     "rejected": "已拒绝",
     "interrupted": "执行已中断",
     "executionError": "执行错误",
-    "toolNames": {
-      "multiFileOperation": "多文件操作"
-    },
     "duration": "运行时间：{ms}\u00a0ms",
     "commandTitle": "终端命令",
     "diffRequest": "拟议修改（按请求内容）",

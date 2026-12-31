@@ -23,7 +23,7 @@ interface McpAgentToolSettingsProps {
 }
 
 function toolLabel(tool: McpTool) {
-  return tool.title || tool.name;
+  return tool.title?.trim() || tool.name;
 }
 
 export function McpAgentToolSettings({
@@ -220,7 +220,7 @@ export function McpAgentToolSettings({
                   <div className={`setting-row mcp-agent-tool-row${tool.enabled ? '' : ' is-disabled'}`} key={tool.tool_id}>
                     <div className="setting-info mcp-agent-tool-copy">
                       <label>{toolLabel(tool)}</label>
-                      <code>{tool.name}</code>
+                      {toolLabel(tool) !== tool.name && <code>{tool.name}</code>}
                       <McpToolDetails description={tool.description || t('tools.mcp.noToolDescription')} inputSchema={tool.input_schema} />
                     </div>
                     <label className="toggle-switch mcp-tool-toggle" title={tool.enabled ? t('tools.enabled') : t('tools.disabled')}>

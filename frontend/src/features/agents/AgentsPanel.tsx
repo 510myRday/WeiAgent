@@ -381,6 +381,7 @@ export function AgentsPanel({
             eyebrow={t('agentConfig.title')}
             title={activeAgent ? agentDisplayName(activeAgent, t) : t('agentConfig.newTitle')}
             description={activeAgent ? agentDisplayDescription(activeAgent, t) : t('agentConfig.workspaceCreateHint')}
+            descriptionLines={1}
             actions={(
               <>
                 {showAutoSaveStatus ? <AutoSaveIndicator status={displayedAutoSaveStatus} t={t} onRetry={() => void flushAgentSaveNow()} /> : null}

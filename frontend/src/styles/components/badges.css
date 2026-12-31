@@ -57,6 +57,8 @@
 
 .unread-count-badge {
   display: inline-flex;
+  flex: none;
+  white-space: nowrap;
   min-width: 19px;
   height: 19px;
   align-items: center;

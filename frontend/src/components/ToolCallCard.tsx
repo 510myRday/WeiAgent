@@ -413,10 +413,17 @@ export function ToolCallCard({
 
   if (status === 'pending_approval' && onApprove) {
     if (toolName === 't3_code_config' || toolName === 't3_code_delegate') {
+      const { justification, command, ...parameters } = args;
+      const label = typeof justification === 'string' ? justification.trim() : '';
+      // T3 also includes the action label in the command for text-only clients.
+      const prefix = `${label} · `;
+      const payload = typeof command === 'string' && command.trim()
+        ? command
+        : formatToolArguments(parameters);
+      const details = label && payload?.startsWith(prefix) ? payload.slice(prefix.length) : payload;
       return <ToolCardSection className="tool-card--approval tool-card--config">
-        <strong>{t(toolName === 't3_code_config' ? 'tools.codingAgent.agentConfigTitle' : 'tools.codingAgent.delegate')}</strong>
-        <p>{String(args.justification ?? '')}</p>
-        <pre>{String(args.command ?? formatToolArguments(args))}</pre>
+        {label && <strong>{label}</strong>}
+        {details && details !== label && <pre className="tool-card__approval-arguments">{formatToolOutput(details)}</pre>}
       </ToolCardSection>;
     }
     return (

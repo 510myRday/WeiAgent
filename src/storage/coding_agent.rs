@@ -134,6 +134,42 @@ fn write_coding_agent_row(
 }
 
 impl Store {
+    pub(crate) async fn clear_removed_coding_project(
+        &self,
+        server_id: Uuid,
+        project_id: &str,
+    ) -> AppResult<()> {
+        let _guard = self.tool_settings_lock.lock().await;
+        let project_id = project_id.to_owned();
+        self.database
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let default_server = read_coding_agent_config_conn(&tx)?
+                    .mcp_server_id
+                    .map(|id| id.to_string());
+                // An explicit null selects automatic mode instead of inheriting a different project.
+                tx.execute(
+                    "UPDATE coding_agent_tool_settings
+                     SET config_json = json_set(config_json, '$.project_id', NULL), updated_at = ?1
+                     WHERE json_extract(config_json, '$.project_id') = ?2
+                       AND COALESCE(json_extract(config_json, '$.mcp_server_id'), ?3) = ?4",
+                    params![
+                        now_rfc3339(),
+                        project_id,
+                        default_server,
+                        server_id.to_string()
+                    ],
+                )?;
+                tx.execute(
+                    "DELETE FROM coding_agent_threads WHERE mcp_server_id = ?1 AND project_id = ?2",
+                    params![server_id.to_string(), project_id],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+    }
+
     pub async fn read_coding_agent_thread(
         &self,
         conversation_id: Uuid,

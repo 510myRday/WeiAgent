@@ -5,7 +5,6 @@ type PaneHeaderProps = {
   title?: ReactNode;
   description?: ReactNode;
   descriptionLines?: number;
-  fullWidthDescription?: boolean;
   eyebrow?: ReactNode;
   leading?: ReactNode;
   actions?: ReactNode;
@@ -18,7 +17,6 @@ export function PaneHeader({
   title,
   description,
   descriptionLines,
-  fullWidthDescription,
   eyebrow,
   leading,
   actions,
@@ -38,10 +36,7 @@ export function PaneHeader({
         {title ? <h2>{title}</h2> : null}
         {description ? (
           <p
-            className={[
-              descriptionLines && 'pane-description-clamped',
-              fullWidthDescription && 'pane-description-wide',
-            ].filter(Boolean).join(' ') || undefined}
+            className={descriptionLines ? 'pane-description-clamped' : undefined}
             style={descriptionLines ? { WebkitLineClamp: descriptionLines } : undefined}
             title={descriptionLines && typeof description === 'string' ? description : undefined}
           >

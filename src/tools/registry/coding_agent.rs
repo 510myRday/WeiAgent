@@ -261,12 +261,13 @@ impl AgentTool for T3CodeConfigTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["get", "update", "providers", "models", "projects", "project_read", "project_create", "worktrees", "environment"],
-                        "description": "get settings; update defaults; providers lists instances; models searches model ids and options; projects lists projects; project_read shows details; project_create registers a directory after confirmation; worktrees lists branch refs for a thread; environment reads system load and preferences."
+                        "enum": ["get", "update", "providers", "models", "projects", "project_read", "project_create", "project_delete", "worktrees", "environment"],
+                        "description": "get settings; update defaults; providers lists instances; models searches model ids and options; projects lists projects; project_read shows details; project_create registers a directory; project_delete removes one explicit project registration after confirmation and keeps the folder on disk. List projects first and never infer a deletion target from defaults; worktrees lists branch refs for a thread; environment reads system load and preferences."
                     },
                     "query":{"type":"string","maxLength":200,"description":"Search models or worktrees."},
                     "title":{"type":"string","maxLength":200,"description":"Required for project_create."},
-                    "workspace_root":{"type":"string","description":"Absolute folder for project_create."},
+                    "workspace_root":{"type":"string","description":"Absolute folder for project_create, or the exact registered path for project_delete instead of project."},
+                    "force":{"type":"boolean","description":"Only for project_delete. Default false. Set true only if the user explicitly requests deletion of all T3 threads in this project as well. Never retry automatically with force."},
                     "create_if_missing":{"type":"boolean","description":"Create missing directory on project_create. Default false."},
                     "thread":{"type":"string","description":"Thread id for worktrees."},
                     "cursor":{"type":"integer","minimum":0},
@@ -278,7 +279,7 @@ impl AgentTool for T3CodeConfigTool {
                     "project": {
                         "type": "string",
                         "maxLength": 512,
-                        "description": "For update: T3 project id, title, or workspace root. Empty string clears this override."
+                        "description": "For update: T3 project id, title, or workspace root. Empty string clears this override. For project_delete: explicit project id or exact workspace root from projects."
                     },
                     "provider": {
                         "type": "string",
@@ -315,7 +316,7 @@ impl AgentTool for T3CodeConfigTool {
     async fn execute(&self, arguments: Value, context: ToolExecutionContext) -> ToolResult {
         if matches!(
             arguments["action"].as_str(),
-            Some("update" | "project_create")
+            Some("update" | "project_create" | "project_delete")
         ) {
             return operations::confirm(arguments, &context, true).await;
         }
@@ -2373,7 +2374,9 @@ mod tests {
                         let args = &params["arguments"];
                         let value = match params["name"].as_str().unwrap() {
                             "orchestrator_capabilities" => json!({"providers": [{"providerInstanceId": "codex", "driverKind": "codex", "models": [{"id": "gpt-5"}], "runtimeModes": ["approval-required"]}], "inheritedProviderInstanceId": "codex", "inheritedModel": "gpt-5"}),
-                            "t3_project_list" => json!({"projects": [{"id": "project-a", "title": "Project A"}]}),
+                            "t3_project_list" => json!({"projects": [{"id": "project-a", "title": "Project A", "workspaceRoot": "/work/alpha"}]}),
+                            "t3_project_delete" if args["force"] != true => json!({"_tag":"OrchestratorMcpFailure","code":"invalid_request","message":"Project is not empty"}),
+                            "t3_project_delete" => json!({"deleted":true}),
                             "t3_project_create" | "t3_project_read" | "t3_environment_read" | "t3_worktree_list" |
                             "t3_thread_list" | "t3_thread_search" | "t3_thread_organize" | "t3_thread_transfer" |
                             "t3_attachment_discard" => json!({"ok":true}),
@@ -2593,6 +2596,116 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn project_delete_never_infers_a_default_or_runs_without_approval() {
+        let fixture = t3_fixture().await;
+        for args in [
+            json!({"action":"project_delete"}),
+            json!({"action":"project_delete","project":" "}),
+            json!({"action":"project_delete","project":"project-a","workspace_root":"/work/alpha"}),
+            json!({"action":"project_delete","project":"Project A"}),
+            json!({"action":"project_delete","project":"project-a","force":"true"}),
+        ] {
+            assert!(matches!(
+                T3CodeConfigTool
+                    .execute(args, fixture.context.clone())
+                    .await,
+                ToolResult::Error { .. }
+            ));
+        }
+        let args = json!({"action":"project_delete","project":"project-a","force":true});
+        assert!(matches!(
+            T3CodeConfigTool
+                .execute(args, fixture.context.clone())
+                .await,
+            ToolResult::Rejected { .. }
+        ));
+        assert!(
+            !fixture
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c["name"] == "t3_project_delete")
+        );
+    }
+
+    #[tokio::test]
+    async fn project_delete_confirms_exact_path_and_only_clears_bindings_after_success() {
+        let fixture = t3_fixture().await;
+        let mut ctx = fixture.context.clone();
+        let binding = explicit_thread_binding(
+            ctx.conversation_id,
+            fixture.server_id,
+            "project-a",
+            "thread-1",
+            "Test".into(),
+        );
+        ctx.store
+            .upsert_coding_agent_thread(&binding)
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        ctx.event_sender = Some(tx);
+        for force in [false, true] {
+            let args = if force {
+                json!({"action":"project_delete","project":"project-a","force":true})
+            } else {
+                json!({"action":"project_delete","workspace_root":"/work/alpha"})
+            };
+            let submit = T3CodeConfigTool.execute(args, ctx.clone());
+            let approve = async {
+                let super::super::ToolExecutionEvent::ApprovalRequired {
+                    approval_id,
+                    command,
+                    ..
+                } = rx.recv().await.unwrap();
+                assert!(command.contains("/work/alpha") && command.contains("project-a"));
+                assert!(command.contains(&format!("\"force\":{force}")));
+                ctx.approval_manager.resolve(
+                    &approval_id,
+                    ctx.agent_id,
+                    crate::domain::ApprovalDecision::Approve,
+                );
+            };
+            let (result, _) = tokio::join!(submit, approve);
+            if force {
+                assert!(matches!(result, ToolResult::Completed { .. }));
+            } else {
+                assert!(
+                    matches!(result, ToolResult::Error { message } if message.contains("not empty"))
+                );
+            }
+            let config = ctx
+                .store
+                .read_agent_tools_config(ctx.agent_id)
+                .await
+                .unwrap();
+            assert_eq!(config.coding_agent.project_id.is_none(), force);
+            assert_eq!(
+                ctx.store
+                    .read_coding_agent_thread(ctx.conversation_id, fixture.server_id, "project-a")
+                    .await
+                    .unwrap()
+                    .is_none(),
+                force
+            );
+        }
+        let calls = fixture.calls.lock().unwrap();
+        let deletes: Vec<_> = calls
+            .iter()
+            .filter(|c| c["name"] == "t3_project_delete")
+            .map(|c| &c["arguments"])
+            .collect();
+        assert_eq!(
+            deletes,
+            vec![
+                &json!({"projectId":"project-a","force":false}),
+                &json!({"projectId":"project-a","force":true})
+            ]
+        );
     }
 
     #[tokio::test]

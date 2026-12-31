@@ -52,7 +52,7 @@ Use `surface-card` for a frame and `surface-inset` for padding. The `form-card` 
 
 - Page titles use 24px, pane titles 18px and subheadings 16px. At 560px and below page and pane titles use 21px and 17px.
 - Use 15px for reading, 14px for body text, 13px for form labels and descriptions, 12px for secondary text and 11px for compact metadata. Choose a unitless line-height token from `foundation/type.css`.
-- Limit natural-language blocks with `--prose-width`. Keep the surrounding reading canvas, code, tables, media and editable fields independent. Use balanced headings and pretty wrapping for settled prose.
+- Let UI descriptions and hints wrap across the available column, leaving room for adjacent actions. All `PaneHeader` variants follow this rule. Reserve `--prose-width` for reading text and centered empty states. Use balanced headings and pretty wrapping for descriptions.
 - Keep fixed quantities together with `\u00a0` in translations. Preserve user text, commands, file paths and copyable values. Check narrow columns in both languages, especially around the 920px navigation breakpoint.
 
 ## Appearance and responsive layouts

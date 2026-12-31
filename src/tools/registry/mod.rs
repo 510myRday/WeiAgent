@@ -583,6 +583,7 @@ mod tests {
                 "projects",
                 "project_read",
                 "project_create",
+                "project_delete",
                 "worktrees",
                 "environment"
             ])

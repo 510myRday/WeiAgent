@@ -148,8 +148,7 @@
 }
 
 .coding-agent-card-summary span span {
-  text-wrap: balance;
-  max-width: var(--prose-width);
+  text-wrap: pretty;
   display: block;
   margin-top: var(--space-1);
   color: var(--color-muted);
@@ -261,7 +260,7 @@
 
 .coding-agent-pairing__summary span {
   grid-column: 2 / -1;
-  text-wrap: balance;
+  text-wrap: pretty;
   min-width: 0;
   color: var(--color-muted);
   font-size: var(--font-size-label);
@@ -421,8 +420,6 @@
   padding: var(--space-2-half) 0;
 }
 
-.coding-agent-execution-card .setting-info { max-width: var(--prose-width); }
-
 .coding-agent-execution-card .setting-row > select,
 .coding-agent-execution-card .setting-row > .timeout-input {
   width: 280px;
@@ -507,7 +504,6 @@
 
 .coding-agent-settings-form .card-body > .muted,
 .coding-agent-pairing__note {
-  max-width: var(--prose-width);
   text-wrap: pretty;
 }
 

@@ -13,6 +13,18 @@ pub(super) fn needs_confirmation(args: &Value) -> bool {
 }
 
 pub(super) async fn confirm(args: Value, ctx: &ToolExecutionContext, config: bool) -> ToolResult {
+    let deletion = if config && args["action"] == "project_delete" {
+        match ProjectDeletion::prepare(&args, ctx).await {
+            Ok(target) => Some(target),
+            Err(err) => {
+                return ToolResult::Error {
+                    message: err.to_string(),
+                };
+            }
+        }
+    } else {
+        None
+    };
     let english = ctx
         .store
         .read_settings()
@@ -24,6 +36,14 @@ pub(super) async fn confirm(args: Value, ctx: &ToolExecutionContext, config: boo
             "Change this agent's coding defaults",
         ),
         Some("project_create") => ("注册 T3 项目", "Register T3 project"),
+        Some("project_delete") if args["force"] == true => (
+            "移除 T3 项目并永久删除其全部线程，保留磁盘文件",
+            "Remove the T3 project and permanently delete all its threads. Files stay on disk.",
+        ),
+        Some("project_delete") => (
+            "移除 T3 空项目，保留磁盘文件",
+            "Remove the empty T3 project. Files stay on disk.",
+        ),
         Some("fork") => ("复制线程上下文到新线程", "Fork T3 thread"),
         Some("archive") => ("归档 T3 线程", "Archive T3 thread"),
         Some("cancel") => ("取消编程任务", "Cancel coding task"),
@@ -35,10 +55,14 @@ pub(super) async fn confirm(args: Value, ctx: &ToolExecutionContext, config: boo
         ),
     };
     let label = if english { en } else { zh };
+    let details = match &deletion {
+        Some(target) => json!({"project": target.project, "force": target.force}),
+        None => args.clone(),
+    };
     super::super::run_with_approval(
         ctx,
         Uuid::new_v4().to_string(),
-        format!("{label} · {args}"),
+        format!("{label} · {details}"),
         None,
         CODING_AGENT_RUNTIME,
         if config {
@@ -53,7 +77,9 @@ pub(super) async fn confirm(args: Value, ctx: &ToolExecutionContext, config: boo
         "",
         None,
         async |_| {
-            let result = if config {
+            let result = if let Some(target) = deletion {
+                target.execute(ctx).await
+            } else if config {
                 execute_config_inner(args, ctx).await
             } else {
                 execute_inner(args, ctx).await
@@ -64,6 +90,105 @@ pub(super) async fn confirm(args: Value, ctx: &ToolExecutionContext, config: boo
         },
     )
     .await
+}
+
+struct ProjectDeletion {
+    server_id: Uuid,
+    project: CodingAgentProject,
+    force: bool,
+}
+
+impl ProjectDeletion {
+    async fn prepare(args: &Value, ctx: &ToolExecutionContext) -> AppResult<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DeleteArgs {
+            action: String,
+            project: Option<String>,
+            workspace_root: Option<String>,
+            #[serde(default)]
+            force: bool,
+        }
+        let request: DeleteArgs = serde_json::from_value(args.clone())?;
+        if request.action != "project_delete"
+            || request.project.is_some() == request.workspace_root.is_some()
+        {
+            return Err(invalid(
+                "Specify exactly one project id or workspace_root for project_delete",
+            ));
+        }
+        let path_only = request.workspace_root.is_some();
+        let selector = text(
+            request.project.or(request.workspace_root).as_deref(),
+            "project",
+            4096,
+        )?;
+        let (_, server_id) = connection(ctx).await?;
+        let caps = load_capabilities(&ctx.mcp_manager, server_id).await?;
+        let mut matches = caps.projects.into_iter().filter(|p| {
+            (!path_only && p.id == selector) || p.workspace_root.as_deref() == Some(&selector)
+        });
+        let project = matches.next().ok_or_else(|| {
+            invalid("T3 project not found. Use projects to check its id and workspace root.")
+        })?;
+        if matches.next().is_some() {
+            return Err(invalid(
+                "Ambiguous T3 project path. Specify a unique project id.",
+            ));
+        }
+        Ok(Self {
+            server_id,
+            project,
+            force: request.force,
+        })
+    }
+
+    async fn execute(self, ctx: &ToolExecutionContext) -> AppResult<ToolResult> {
+        // Never re-resolve a path to a different project after the user approves.
+        let (_, server_id) = connection(ctx).await?;
+        if server_id != self.server_id
+            || !load_capabilities(&ctx.mcp_manager, server_id)
+                .await?
+                .projects
+                .contains(&self.project)
+        {
+            return Err(invalid(
+                "The T3 connection or project changed. Check projects and confirm again.",
+            ));
+        }
+        if ctx
+            .store
+            .delegations(None, true)
+            .await?
+            .iter()
+            .any(|job| job.server_id == server_id && job.project.id == self.project.id)
+        {
+            return Err(invalid(
+                "This T3 project still has pending delegations. Finish or cancel them before removal.",
+            ));
+        }
+        let response = call_tool(
+            ctx,
+            server_id,
+            "t3_project_delete",
+            json!({
+                "projectId": self.project.id, "force": self.force
+            }),
+        )
+        .await?;
+        ctx.store
+            .clear_removed_coding_project(server_id, &self.project.id)
+            .await
+            .map_err(|err| {
+                AppError::Database(format!(
+                    "T3 project removed, but local project settings could not be cleared: {err}"
+                ))
+            })?;
+        Ok(done(
+            "project_delete",
+            json!({"project": self.project, "result": response}),
+        ))
+    }
 }
 
 fn invalid(msg: &str) -> AppError {

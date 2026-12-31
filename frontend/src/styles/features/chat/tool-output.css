@@ -149,6 +149,16 @@
   box-shadow: var(--shadow-xs);
 }
 
+.tool-card__approval-arguments {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  font-size: var(--font-size-label);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tool-card__approval-context {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -173,12 +183,6 @@
     height: calc(100dvh - 20px);
   }
   .terminal-output-modal__body { padding: var(--space-2); }
-}
-
-.message-tool + .message-markdown,
-.message-markdown + .message-tool,
-.message-reasoning + .message-tool {
-  margin-top: var(--space-4);
 }
 
 .tool-card__output-shell .tool-card__output--command {

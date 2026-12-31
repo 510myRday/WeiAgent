@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 
@@ -8,13 +8,20 @@ import {
   readAgentToolsConfig,
   readEnvironmentRuntime,
   readToolDefaults,
+  updateAgentToolsConfig,
 } from '../../api';
 import type { AgentToolsSettings } from '../../toolTypes';
 import { FeedbackProvider } from '../../components/ui';
 import { I18nProvider } from '../../i18n';
+import { useChatTools } from '../chat/useChatTools';
 import { TerminalToolSettings } from './TerminalToolSettings';
+import { mergeToolsConfig } from './web-search/utils';
 
 vi.mock('../../api', () => ({
+  AGENT_SKILLS_CONFIG_CHANGED_EVENT: 'skills-changed',
+  AGENT_TOOLS_CONFIG_CHANGED_EVENT: 'tools-changed',
+  readAgentMcpConfig: async () => ({ effective: [] }),
+  readAgentSkillsConfig: async () => ({ effective: [] }),
   installEnvironmentComponent: vi.fn(),
   listToolProcesses: vi.fn(),
   pickDirectory: vi.fn(),
@@ -183,4 +190,64 @@ test('agent overview follows global enabled state and locks local controls', asy
   await user.click(inheritance);
   expect(enabled).toBeEnabled();
   expect(edit).toBeEnabled();
+});
+
+function mockTerminalSettings(terminal: AgentToolsSettings['overrides']['terminal']) {
+  const defaults = structuredClone(toolDefaults);
+  let overrides: AgentToolsSettings['overrides'] = {
+    version: 1, terminal, web_search: { source_overrides: [] },
+    task_planning: {}, image_generation: {}, coding_agent: {},
+  };
+  const read = () => ({ defaults, overrides, effective: mergeToolsConfig(defaults, overrides) });
+  vi.mocked(readAgentToolsConfig).mockImplementation(async () => read());
+  vi.mocked(updateAgentToolsConfig).mockImplementation(async (_, next) => {
+    overrides = next;
+    return read();
+  });
+}
+
+function openChat() {
+  return renderHook(() => useChatTools('agent-1', false), {
+    wrapper: ({ children }) => <I18nProvider><FeedbackProvider>{children}</FeedbackProvider></I18nProvider>,
+  });
+}
+
+test('terminal enabled inheritance survives autosave, opening chat and returning to tools', async () => {
+  const user = userEvent.setup();
+  const permission = { permission_mode: 'full_access' as const, approval_grants: [] };
+  mockTerminalSettings({ ...permission, enabled: true });
+  const overview = (
+    <I18nProvider><FeedbackProvider>
+      <TerminalToolSettings scope="agent" agentId="agent-1" />
+    </FeedbackProvider></I18nProvider>
+  );
+  async function inheritance() {
+    const row = (await screen.findByText('终端')).closest('.agent-tool-row') as HTMLElement;
+    return within(row).getByRole('checkbox', { name: '跟随默认设置' });
+  }
+
+  const tools = render(overview);
+  await user.click(await inheritance());
+  await waitFor(() => expect(updateAgentToolsConfig).toHaveBeenCalledWith(
+    'agent-1', expect.objectContaining({ terminal: permission }),
+  ));
+  tools.unmount();
+
+  const chat = openChat();
+  await waitFor(() => expect(chat.result.current.agentTools).not.toBeNull());
+  chat.unmount();
+  render(overview);
+  expect(await inheritance()).toBeChecked();
+  expect(updateAgentToolsConfig).toHaveBeenCalledTimes(1);
+});
+
+test.each([{}, { enabled: false }])('changing terminal access in chat preserves enabled settings %j', async (enabled) => {
+  const terminal = { ...enabled, permission_mode: 'full_access' as const, approval_grants: [] };
+  mockTerminalSettings(terminal);
+  const chat = openChat();
+  await waitFor(() => expect(chat.result.current.agentTools).not.toBeNull());
+  await act(() => chat.result.current.handleTerminalPermissionModeChange('request_approval'));
+  expect(updateAgentToolsConfig).toHaveBeenLastCalledWith('agent-1', expect.objectContaining({
+    terminal: { ...terminal, permission_mode: 'request_approval' },
+  }));
 });

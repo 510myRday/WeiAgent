@@ -12,14 +12,14 @@ const functions = [
   {
     name: 't3_code_config',
     description: 'tools.codingAgent.configFunctionDesc',
-    actions: ['get', 'update', 'providers', 'models', 'projects', 'project_read', 'project_create', 'worktrees', 'environment'],
-    params: ['action', 'project', 'provider', 'model', 'model_options', 'runtime_mode', 'timeout_seconds', 'query', 'title', 'workspace_root', 'create_if_missing', 'thread', 'cursor', 'limit'],
+    actions: ['get', 'update', 'providers', 'models', 'projects', 'project_read', 'project_create', 'project_delete', 'worktrees', 'environment'],
+    params: ['action', 'project', 'provider', 'model', 'model_options', 'runtime_mode', 'timeout_seconds', 'query', 'title', 'workspace_root', 'create_if_missing', 'force', 'thread', 'cursor', 'limit'],
   },
 ] as const;
 
 // Classify the local integration only. These labels never grant permission to invoke an MCP tool.
 const integrated = new Set([
-  'orchestrator_capabilities', 't3_project_list', 't3_project_read', 't3_environment_read',
+  'orchestrator_capabilities', 't3_project_list', 't3_project_read', 't3_project_delete', 't3_environment_read',
   't3_thread_search', 't3_thread_interrupt', 't3_thread_wait', 't3_pending_request',
   't3_attachment_prepare_upload', 't3_attachment_discard', 't3_thread_send_attachments',
 ]);

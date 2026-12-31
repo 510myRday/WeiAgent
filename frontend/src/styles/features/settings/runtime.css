@@ -94,7 +94,6 @@
 .runtime-row label { font-weight: var(--font-weight-emphasis); }
 
 .runtime-row p {
-  max-width: var(--prose-width);
   margin: var(--space-1) 0 0;
   font-size: var(--font-size-ui);
 }

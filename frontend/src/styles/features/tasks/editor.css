@@ -15,14 +15,12 @@
 
 .task-detail { container: task-detail / inline-size; }
 
-/* Keep failure messages clear of the save indicator and its retry button. */
+/* Keep notifications above the run history and clear of the sticky actions. */
 body:has(.tasks-main > .task-detail) .toast-viewport {
-  top: auto;
-  bottom: calc(var(--mobile-nav-height, 0px) + var(--space-4));
+  top: var(--header-height);
 }
 
 .task-detail .task-detail-header {
-  --prose-width: 100%;
   --label-gap: 0;
   position: sticky;
   top: 0;

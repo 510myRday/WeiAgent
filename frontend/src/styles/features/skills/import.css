@@ -11,7 +11,6 @@
 .skills-import-panel > .form-field { min-width: 0; }
 
 .skills-import-panel > p {
-  max-width: var(--prose-width);
   margin-top: calc(-1 * var(--space-half));
 }
 

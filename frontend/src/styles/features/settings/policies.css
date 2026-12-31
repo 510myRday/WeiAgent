@@ -58,7 +58,6 @@
 .settings-field-pair__label--right { grid-area: right-label; }
 
 .settings-field-pair__hint {
-  max-width: var(--prose-width);
   grid-area: hint;
   margin: 0;
   color: var(--color-muted);

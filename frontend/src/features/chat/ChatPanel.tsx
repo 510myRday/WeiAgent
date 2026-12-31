@@ -43,6 +43,7 @@ import { DEFAULT_CONTEXT_SIZE } from '../../modelDefaults';
 import { useConversations, usePageVisibility } from '../../hooks';
 import { AUTO_SAVE_DELAY_MS } from '../../hooks/useSerializedAutoSave';
 import { AgentListItem, useAgentList, agentDisplayName } from '../../components/AgentListItem';
+import { UnreadCountBadge } from '../../components/UnreadCountBadge';
 import { Button, IconButton, ListItem, PaneHeader, SearchInput, Tabs, useDismissiblePopover, useFeedback } from '../../components/ui';
 import { Menu } from '../../components/ui/Menu';
 import {
@@ -1230,8 +1231,8 @@ export function ChatPanel({
             value={isGroupMode ? 'groups' : 'chat'}
             onChange={onModeChange}
             items={[
-              { key: 'chat', label: t('nav.chat'), count: chatUnreadCount || undefined },
-              { key: 'groups', label: t('nav.groups'), count: groupUnreadCount || undefined },
+              { key: 'chat', label: <>{t('nav.chat')}<UnreadCountBadge count={chatUnreadCount} /></> },
+              { key: 'groups', label: <>{t('nav.groups')}<UnreadCountBadge count={groupUnreadCount} /></> },
             ]}
           />
         )}
@@ -1282,7 +1283,7 @@ export function ChatPanel({
                     title={(
                       <span className="agent-list-title">
                         <span>{group.name}</span>
-                        {unread > 0 && <span className="unread-count-badge">{unread}</span>}
+                        <UnreadCountBadge count={unread} />
                       </span>
                     )}
                     subtitle={group.active_task_count

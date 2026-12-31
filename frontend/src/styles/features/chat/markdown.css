@@ -79,6 +79,8 @@
 
 .message-row.user .message-markdown { white-space: pre-wrap; }
 
+.message-row.assistant .message-markdown { --prose-width: 100%; }
+
 .message-bubble > *,
 .message-markdown > *,
 .message-reasoning__content > *,

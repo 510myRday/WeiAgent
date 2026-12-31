@@ -176,7 +176,6 @@
 .agent-tools-overview__header p {
   margin: 0;
   color: var(--color-muted);
-  max-width: var(--prose-width);
   font-size: var(--font-size-ui);
   line-height: var(--line-height-normal);
 }
@@ -214,7 +213,6 @@
 
 .agent-tool-row__body small {
   color: var(--color-muted);
-  max-width: var(--prose-width);
   font-size: var(--font-size-ui);
   line-height: var(--line-height-normal);
 }

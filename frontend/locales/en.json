@@ -1527,7 +1527,7 @@
       "parameters": "Show parameters",
       "functionDetailsTitle": "Model functions ({count})",
       "delegateFunctionDesc": "Delegate work, attach files, track progress and manage threads.",
-      "configFunctionDesc": "Inspect resources and models. New projects and settings changes need confirmation.",
+      "configFunctionDesc": "Inspect resources and models. Registering or removing projects and changing defaults require confirmation. Project removal keeps files on disk.",
       "capabilitiesLoading": "Reading T3 Code projects and providers...",
       "capabilitiesFailed": "Check that T3 Code is running and authorized.",
       "runtimeTitle": "T3 Code runtime",
@@ -2000,9 +2000,6 @@
     "rejected": "Rejected",
     "interrupted": "Execution interrupted",
     "executionError": "Execution error",
-    "toolNames": {
-      "multiFileOperation": "Multi-file operation"
-    },
     "duration": "Duration: {ms}\u00a0ms",
     "commandTitle": "Terminal command",
     "diffRequest": "Requested changes",

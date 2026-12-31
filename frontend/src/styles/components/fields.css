@@ -1,7 +1,7 @@
 .card-description,
 .setting-desc,
 .form-field-hint {
-  max-width: var(--prose-width);
+  overflow-wrap: anywhere;
   margin: 0;
   color: var(--color-muted);
   font-size: var(--font-size-ui);

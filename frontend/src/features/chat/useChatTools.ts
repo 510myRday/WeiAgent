@@ -36,29 +36,10 @@ export function useChatTools(agentId: string, group: boolean) {
       if (current() && request === skillRequest) setSkills(value);
     }
 
-    async function loadTools(initial = false) {
+    async function loadTools() {
       const request = ++toolRequest;
       const settings = await readAgentToolsConfig(agentId);
-      if (!current() || request !== toolRequest) return;
-      const { terminal } = settings.overrides;
-      // Migrate older agent overrides once, never on a group coordinator's behalf.
-      if (!initial || group || terminal.permission_mode === undefined || terminal.enabled !== undefined) {
-        setAgentTools(settings);
-        return;
-      }
-      const overrides = {
-        ...settings.overrides,
-        terminal: { ...terminal, enabled: settings.effective.terminal.enabled },
-      };
-      setAgentTools({ ...settings, overrides });
-      try {
-        const saved = await updateAgentToolsConfig(agentId, overrides);
-        if (current() && request === toolRequest) setAgentTools(saved);
-      } catch (error) {
-        if (current()) toast.error(userErrorMessage(error, {
-          summary: t('tools.terminal.saveFailed'), recovery: t('error.retryConnection'),
-        }));
-      }
+      if (current() && request === toolRequest) setAgentTools(settings);
     }
 
     // Independent reads: a slow MCP lookup must not delay the permission UI.
@@ -66,7 +47,7 @@ export function useChatTools(agentId: string, group: boolean) {
       if (current()) setMcpServers(mcp.effective);
     }).catch(() => undefined);
     void loadSkills().catch(() => undefined);
-    void loadTools(true).catch(() => undefined);
+    void loadTools().catch(() => undefined);
     function onConfigChange(event: Event) {
       if ((event as CustomEvent<{ agentId?: string }>).detail?.agentId !== agentId) return;
       const refresh = event.type === AGENT_SKILLS_CONFIG_CHANGED_EVENT ? loadSkills : loadTools;
@@ -79,7 +60,7 @@ export function useChatTools(agentId: string, group: boolean) {
       window.removeEventListener(AGENT_SKILLS_CONFIG_CHANGED_EVENT, onConfigChange);
       window.removeEventListener(AGENT_TOOLS_CONFIG_CHANGED_EVENT, onConfigChange);
     };
-  }, [agentId, group, t, toast]);
+  }, [agentId, group]);
 
   const shortcutItems = useMemo(() => {
     const items: ComposerShortcutItem[] = [];
@@ -118,7 +99,7 @@ export function useChatTools(agentId: string, group: boolean) {
       ...agentTools.overrides,
       terminal: {
         ...agentTools.overrides.terminal,
-        enabled: agentTools.overrides.terminal.enabled ?? agentTools.effective.terminal.enabled,
+        // Enabled state and access mode inherit independently.
         permission_mode: mode,
       },
     };

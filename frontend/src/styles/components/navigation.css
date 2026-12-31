@@ -289,18 +289,32 @@
 .conversation-mode-tabs .ui-tab {
   min-width: 0;
   padding-inline: var(--space-1);
-  gap: var(--space-1);
 }
 
-.nav-unread-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  z-index: 2;
-  width: 8px;
-  height: 8px;
-  border: 2px solid var(--surface-rail);
-  border-radius: 50%;
-  background: var(--color-danger);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-danger) 18%, transparent);
+.conversation-mode-tabs .ui-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: normal;
+}
+
+.conversation-mode-tabs:has(.unread-count-badge) .ui-tab { flex: auto; }
+
+@media (min-width: 1220px) {
+  .sidebar-nav .unread-count-badge {
+    margin-inline: auto var(--space-1);
+  }
+}
+
+@media (max-width: 1219px) {
+  .sidebar-nav .icon-button-rail:has(.unread-count-badge) {
+    display: grid;
+    align-content: center;
+    column-gap: var(--space-half);
+  }
+  .sidebar-nav .unread-count-badge {
+    grid-area: 1 / 2;
+    padding-inline: var(--space-half);
+  }
+  .sidebar-nav .rail-nav-label { grid-column: 1 / 3; }
 }

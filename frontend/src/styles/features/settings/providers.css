@@ -5,7 +5,6 @@
 
 .provider-welcome p,
 .provider-save-hint {
-  max-width: var(--prose-width);
   margin: var(--space-1) 0 0;
   font-size: var(--font-size-ui);
   line-height: var(--line-height-normal);

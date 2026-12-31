@@ -5,6 +5,7 @@ import { ShieldCheck } from 'lucide-react';
 import type { Agent } from '../types';
 import { useI18n } from '../i18n';
 import { AvatarBadge } from './AvatarPicker';
+import { UnreadCountBadge } from './UnreadCountBadge';
 import { ListItem } from './ui';
 
 type Translate = (path: string, params?: Record<string, string | number>) => string;
@@ -68,15 +69,7 @@ export function AgentListItem({
                   {t('agentConfig.builtinBadge')}
                 </span>
               ) : null}
-              {unreadCount > 0 ? (
-                <span
-                  className="unread-count-badge"
-                  aria-label={t('conversation.unreadCount', { count: unreadCount })}
-                  title={t('conversation.unreadCount', { count: unreadCount })}
-                >
-                  {unreadCount > 99 ? '99+' : unreadCount}
-                </span>
-              ) : null}
+              <UnreadCountBadge count={unreadCount} />
             </span>
           ) : null}
         </span>

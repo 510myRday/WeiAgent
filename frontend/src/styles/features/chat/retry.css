@@ -1,9 +1,4 @@
 /* Auto-retry status inside assistant waiting bubble */
-.message-row.assistant.is-retrying .message-bubble {
-  width: min(100%, 520px);
-  min-width: 0;
-}
-
 .message-retry-status {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);

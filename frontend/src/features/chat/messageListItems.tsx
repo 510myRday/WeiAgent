@@ -160,40 +160,25 @@ type RetryStatus = {
 };
 
 type MessageBlockRow =
-  | { type: 'reasoning'; block: Extract<AssistantBlock, { type: 'reasoning' }>; sourceIndex: number }
-  | { type: 'text'; block: Extract<AssistantBlock, { type: 'text' }>; sourceIndex: number }
-  | { type: 'plan'; tool: ToolCallState; sourceIndex: number }
-  | { type: 'tool'; block: Extract<AssistantBlock, { type: 'tool' }>; sourceIndex: number }
-  | { type: 'tool-group'; tools: ToolCallState[]; sourceIndex: number };
+  | { type: 'reasoning'; content: string; sourceIndex: number }
+  | { type: 'text'; content: string; sourceIndex: number }
+  | { type: 'plan'; tool: ToolCallState }
+  | { type: 'tools'; tools: ToolCallState[] };
 
 function groupToolBlocks(blocks: AssistantBlock[]): MessageBlockRow[] {
   const rows: MessageBlockRow[] = [];
-  let index = 0;
-  while (index < blocks.length) {
-    const block = blocks[index];
-    if (block.type === 'tool' && block.tool.name === 'plan_mode_interaction') {
-      rows.push({ type: 'plan', tool: block.tool, sourceIndex: index });
-      index += 1;
-      continue;
+  let tools: ToolCallState[] = [];
+  for (const [sourceIndex, block] of blocks.entries()) {
+    if (block.type !== 'tool') {
+      rows.push({ type: block.type, content: block.content, sourceIndex });
+    } else if (block.tool.name === 'plan_mode_interaction') {
+      rows.push({ type: 'plan', tool: block.tool });
+      tools = [];
+    } else {
+      // Keep one disclosure at the first call, even across reasoning and text updates.
+      if (!tools.length) rows.push({ type: 'tools', tools });
+      tools.push(block.tool);
     }
-    if (block.type === 'tool') {
-      const tools: ToolCallState[] = [block.tool];
-      let nextIndex = index + 1;
-      while (nextIndex < blocks.length) {
-        const nextBlock = blocks[nextIndex];
-        if (nextBlock.type !== 'tool' || nextBlock.tool.name === 'plan_mode_interaction') break;
-        tools.push(nextBlock.tool);
-        nextIndex += 1;
-      }
-      rows.push(tools.length > 1
-        ? { type: 'tool-group', tools, sourceIndex: index }
-        : { type: 'tool', block, sourceIndex: index });
-      index = nextIndex;
-      continue;
-    }
-    if (block.type === 'reasoning') rows.push({ type: 'reasoning', block, sourceIndex: index });
-    if (block.type === 'text') rows.push({ type: 'text', block, sourceIndex: index });
-    index += 1;
   }
   return rows;
 }
@@ -831,15 +816,12 @@ function MessageContent({
   // newest assistant bubble owns transient loading indicators in that case.
   const isActiveStreaming = isActiveStreamingMessage(message, isLastMessage, runPhase);
   const displayContent = stripPlanModeProtocol(shortcutPresentation(message).content);
-  const tools = blocks
-    .filter((block): block is Extract<NonNullable<UiMessage['blocks']>[number], { type: 'tool' }> => block.type === 'tool')
-    .map((block) => block.tool);
   const showRetryStatus = Boolean(retryStatus) && runPhase !== 'compacting_context';
   const emptyStreaming = (
     isActiveStreaming
     && !message.content
     && !message.reasoning_content
-    && tools.length === 0
+    && !blocks.some((block) => block.type === 'tool')
     && !showRetryStatus
   );
   const waitingAfterTool = (
@@ -990,13 +972,13 @@ function MessageContent({
               return (
                 <ReasoningDisclosure
                   key={`reasoning-${row.sourceIndex}`}
-                  content={row.block.content}
+                  content={row.content}
                   isStreaming={isActiveStreaming && row.sourceIndex === blocks.length - 1}
                 />
               );
             }
             if (row.type === 'text') {
-              const blockContent = stripPlanModeProtocol(row.block.content);
+              const blockContent = stripPlanModeProtocol(row.content);
               if (!blockContent) return null;
               const isStreamingTail = isActiveStreaming && row.sourceIndex === blocks.length - 1;
               return (
@@ -1025,10 +1007,11 @@ function MessageContent({
                 onRevise={onPlanModeRevise}
               />;
             }
-            if (row.type === 'tool-group') {
+            const [tool] = row.tools;
+            if (row.tools.length > 1) {
               return (
                 <ToolCallGroup
-                  key={`tool-group-${row.tools[0].call_id}`}
+                  key={`tool-group-${tool.call_id}`}
                   agentId={agentId}
                   tools={row.tools}
                   mcpServers={mcpServers}
@@ -1038,11 +1021,11 @@ function MessageContent({
             }
             return (
               <ToolDisclosure
-                key={row.block.tool.call_id}
+                key={tool.call_id}
                 agentId={agentId}
-                tool={row.block.tool}
+                tool={tool}
                 mcpServers={mcpServers}
-                onApprove={(decision) => handleApprove(row.block.tool, decision)}
+                onApprove={(decision) => handleApprove(tool, decision)}
               />
             );
           })}

@@ -122,6 +122,18 @@ test('unchecking inheritance enables editing the MCP server tools', async () => 
   expect(onEdit).toHaveBeenCalledWith({ serverId: 'server-1' });
 });
 
+test.each([undefined, '', '   ', 'read_file', ' read_file '])('shows the MCP name once when title is %j', async (title) => {
+  const config = structuredClone(settings);
+  config.effective[0].tools[0].title = title;
+  vi.mocked(readAgentMcpConfig).mockResolvedValue(config);
+  renderSettings({ agentId: 'agent-1', selection: { serverId: 'server-1' } });
+
+  expect(await screen.findByRole('checkbox', { name: 'read_file 已启用' })).toBeChecked();
+  expect(screen.getAllByText('read_file')).toHaveLength(1);
+  expect(screen.getByText('Write file')).toBeVisible();
+  expect(screen.getByText('write_file')).toBeVisible();
+});
+
 test('MCP server editor shows all tools and edits individual switches', async () => {
   const user = userEvent.setup();
   renderSettings({

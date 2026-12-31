@@ -5,7 +5,6 @@
 }
 
 .expandable-description p {
-  max-width: var(--prose-width);
   margin: 0;
   color: var(--color-muted);
   font-size: var(--font-size-ui);

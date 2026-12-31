@@ -1,12 +1,7 @@
 .message-reasoning {
   min-width: 0;
-  margin: var(--space-1) 0;
   color: var(--color-message-muted);
 }
-
-.message-reasoning:first-child { margin-top: 0; }
-
-.message-reasoning:last-child { margin-bottom: 0; }
 
 .message-reasoning__toggle {
   display: flex;
@@ -97,8 +92,6 @@
 .message-reasoning__content ol {
   padding-left: var(--space-5);
 }
-
-.message-reasoning + .message-markdown { margin-top: var(--space-4); }
 
 @keyframes reasoning-pulse {
   70%,

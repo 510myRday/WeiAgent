@@ -699,6 +699,11 @@ async function checkFirstChat(browser, url) {
 async function checkShortcuts(browser, url) {
   const data = fixtures('en');
   const { page, errors } = await mockPage(browser, url, 1280, data, (method, path, body) => {
+    if (method === 'POST' && path === '/api/tasks/1/runs') {
+      const run = { id: 'run-1', task_id: '1', agent_id: 'a', status: 'running', started_at: time };
+      data.set(path, [run]);
+      return run;
+    }
     if (method === 'PATCH' && path === '/api/tasks/1') {
       const updated = { ...data.get(path), ...body };
       data.set(path, updated);
@@ -780,8 +785,107 @@ async function checkShortcuts(browser, url) {
     assert(await pane.evaluate((node) => node.scrollTop > 0));
     assert.equal((await header.boundingBox()).y, top);
     assert(await indicator.isVisible());
+    await page.locator('.task-execution-actions button').click();
+    await page.locator('.toast-success').filter({ hasText: 'Sent to AI' }).waitFor();
+    const toast = await page.locator('.toast-viewport').boundingBox();
+    const toolbar = await header.boundingBox();
+    assert(toast.y >= toolbar.y + toolbar.height && toast.y <= toolbar.y + toolbar.height + 24,
+      'Task notifications should appear just below the sticky toolbar');
+    assert(Math.abs(1280 - toast.x - toast.width) <= 24, 'Task notifications should align right');
     assert.deepEqual(errors, []);
     console.log('Keyboard navigation, task creation, skill import dialog and schedule editor passed');
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkAssistantWidth(browser, url, width) {
+  const data = fixtures('zh');
+  const call = (id) => ({ id, type: 'function', function: { name: 'terminal', arguments: '{}' } });
+  const result = (id) => ({
+    ...messages[0], id: 'result-' + id, role: 'tool', tool_call_id: id,
+    content: JSON.stringify({ exit_code: 0, stdout: 'x'.repeat(240) }),
+  });
+  data.set('/api/conversations/example/messages/page', {
+    has_more: false,
+    messages: [
+      { ...messages[0], role: 'user', content: '测试' },
+      { ...messages[1], content: '', tool_calls: [call('a'), call('b')] },
+      result('a'), result('b'),
+      { ...messages[2], reasoning_content: '检查结果。'.repeat(40), content: '', tool_calls: [call('c')] },
+      result('c'),
+      { ...messages[3], content: '完成' },
+    ],
+  });
+  const { page, errors } = await mockPage(browser, url, width, data);
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(url + '#page=chat&agent=a&view=main', { waitUntil: 'networkidle' });
+    const bubble = page.locator('.message-row.assistant .message-bubble');
+    await bubble.locator(':scope > .message-markdown p').waitFor();
+    const edges = await bubble.evaluate((node) => {
+      const row = node.closest('.message-row');
+      const rect = row.getBoundingClientRect();
+      const inset = row.querySelector('.chat-avatar').offsetWidth + parseFloat(globalThis.getComputedStyle(row).columnGap);
+      return { start: rect.left + inset, end: rect.right - inset };
+    });
+    assert.equal(await bubble.locator('.message-tool-group__count').innerText(), '3');
+    assert.equal(await bubble.locator(':scope > .message-tool').count(), 0);
+    const aligned = () => bubble.evaluate((node, { start, end }) => {
+      const [group, reasoning, text] = node.children;
+      const gap = (before, after) => after.getBoundingClientRect().top - before.getBoundingClientRect().bottom;
+      const sameWidth = [node, ...node.children].every((block) => {
+        const { left, right } = block.getBoundingClientRect();
+        return Math.abs(left - start) <= 1 && Math.abs(right - end) <= 1;
+      });
+      return sameWidth && node.scrollWidth <= node.clientWidth + 1
+        && Math.abs(gap(group, reasoning) - 8) <= 1 && Math.abs(gap(reasoning, text) - 8) <= 1;
+    }, edges);
+    assert(await aligned(), 'Collapsed assistant blocks at ' + width);
+    for (const toggle of ['.message-tool-group__toggle', '.message-reasoning__toggle', '.message-tool__toggle']) {
+      await bubble.locator(toggle).last().click();
+      assert(await aligned(), 'Assistant edges after expanding ' + toggle + ' at ' + width);
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkToolDescriptions(browser, url) {
+  const data = fixtures('zh');
+  const description = '通过桌面端插件编辑设计稿。Create frames, text and components. '.repeat(3);
+  const server = {
+    id: 'remote', name: 'Design', enabled: true, description,
+    tools: [{ tool_id: 'draw', name: 'draw', enabled: true, description: description + 'x'.repeat(120) }],
+  };
+  data.set('/api/agents/a/mcp-config', {
+    defaults: [server], effective: [server],
+    overrides: { servers: [{ server_id: server.id, enabled: true }], tools: [] },
+  });
+  const { page, errors } = await mockPage(browser, url, 1440, data);
+  const checkWidth = async (selector) => {
+    const metrics = await page.locator(selector).evaluate((node) => ({
+      width: node.offsetWidth, available: node.parentElement.clientWidth, scroll: node.scrollWidth,
+    }));
+    assert(metrics.width > 0 && Math.abs(metrics.width - metrics.available) <= 1 && metrics.scroll <= metrics.width + 1,
+      selector + ' should fill its column and wrap: ' + JSON.stringify(metrics));
+  };
+  try {
+    for (const width of [1440, 921, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(url + '?descriptions=' + width + '#page=agents&agent=a&view=main');
+      await page.locator('#agent-config-tab-tools').click();
+      await checkWidth('.mcp-agent-tool-row .agent-tool-row__body small');
+      await page.locator('.mcp-agent-tool-row .agent-tool-edit').click();
+      await page.locator('.mcp-tool-details .expandable-description button').click();
+      await checkWidth('.tool-options .pane-title-block p');
+      await checkWidth('.mcp-tools-toolbar .settings-section-title p');
+      await checkWidth('.mcp-tool-details .expandable-description p');
+      assert(await page.locator('.tool-options').evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        'MCP details overflow at ' + width);
+    }
+    assert.deepEqual(errors, []);
   } finally {
     await page.close();
   }
@@ -790,12 +894,16 @@ async function checkShortcuts(browser, url) {
 async function checkTypography(browser, url, language) {
   const data = fixtures(language);
   const content = [
+    '| 文件 | 说明 |\n| --- | --- |\n| notes.md | Summary |',
     '这是用于测试中英文混排与正文宽度的示例。'.repeat(8),
     '## Summary',
     'Compare the latest changes with the previous report. '.repeat(8),
     '### Details',
     '使用API调用GPT4需要128 GB空间，执行 `npm run build` 查看结果。',
     'Long identifier: `' + 'x'.repeat(140) + '`',
+    '1. First step\n2. Second step',
+    '- Item',
+    '> Summary',
     '```js\nconst value = "' + 'x'.repeat(140) + '";\n```',
   ].join('\n\n');
   data.set('/api/conversations/example/messages/page', { messages: [{ ...messages[0], content }], has_more: false });
@@ -820,21 +928,16 @@ async function checkTypography(browser, url, language) {
     await markdown.locator('pre code').waitFor();
     const metrics = await markdown.evaluate((node) => {
       const style = (selector) => globalThis.getComputedStyle(node.querySelector(selector));
-      const probe = node.ownerDocument.createElement('div');
-      probe.style.width = 'min(40ic, 65ch)';
-      node.append(probe);
-      const limit = probe.clientWidth;
-      probe.remove();
       return {
-        limit,
-        paragraphs: [...node.querySelectorAll(':scope > p')].map((p) => p.clientWidth),
-        code: node.querySelector('pre').clientWidth,
+        width: node.clientWidth,
+        blocks: ['p', 'ol', 'ul', 'blockquote', 'h2', 'h3', '.markdown-table-wrap', '.code-block-wrap']
+          .map((selector) => node.querySelector(':scope > ' + selector).offsetWidth),
         h2: parseFloat(style('h2').fontSize), h3: parseFloat(style('h3').fontSize),
         above: parseFloat(style('h2').marginTop), below: parseFloat(style('h2 + p').marginTop),
       };
     });
-    assert(metrics.paragraphs.length >= 2 && metrics.paragraphs.every((w) => w > 0 && w <= metrics.limit + 1));
-    assert(metrics.code > metrics.limit, 'Fenced code may use the full reading canvas');
+    assert(metrics.width > 0 && metrics.blocks.every((w) => Math.abs(w - metrics.width) <= 1),
+      'Assistant text, tables and fenced code should share the full message width');
     assert(metrics.h2 > metrics.h3 && metrics.above > metrics.below, 'Heading hierarchy and grouping');
     await open('chat', 390);
     await markdown.locator('p > code').nth(1).waitFor();
@@ -1107,6 +1210,9 @@ try {
       checkGroupAvatars(browser, url),
       checkMemoGroupSort(browser, url),
       checkMemoMarkdown(browser, url),
+      checkAssistantWidth(browser, url, 1440),
+      checkAssistantWidth(browser, url, 390),
+      checkToolDescriptions(browser, url),
       checkTypography(browser, url, 'zh'),
       checkTypography(browser, url, 'en'),
       checkFirstChat(browser, url),
